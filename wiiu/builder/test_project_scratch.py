@@ -97,6 +97,42 @@ class ProjectScratchTests(unittest.TestCase):
         self.assertEqual(scratch.inventory(self.root)[0]['status'], 'unleased')
         self.assertTrue(path.exists())
 
+    def test_uncooperative_descendant_and_outside_reader_are_not_deletion_proof(self):
+        ready = Path(self.temp.name) / 'ready'
+        release = Path(self.temp.name) / 'release'
+        done = Path(self.temp.name) / 'done'
+        descendant = (
+            "import pathlib,sys,time; "
+            "ready,release,done=map(pathlib.Path,sys.argv[1:]); "
+            "f=open('payload','w'); f.write('in use'); f.flush(); ready.touch(); "
+            "exec('while not release.exists():\\n time.sleep(0.02)'); "
+            "f.close(); done.touch()"
+        )
+        parent = (
+            "import pathlib,subprocess,sys,time; "
+            "subprocess.Popen([sys.executable,'-c',sys.argv[1],*sys.argv[2:]], "
+            "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
+            "ready=pathlib.Path(sys.argv[2]); "
+            "exec('while not ready.exists():\\n time.sleep(0.02)')"
+        )
+        try:
+            job, status = scratch.run_leased(
+                self.root, [sys.executable, '-c', parent, descendant, str(ready), str(release), str(done)],
+                timeout=5)
+            self.assertEqual(status, 0)
+            self.assertEqual(scratch.inventory(self.root)[0]['status'], 'unleased')
+            with (job / 'payload').open() as outside_reader:
+                self.assertEqual(outside_reader.read(), 'in use')
+                self.assertFalse(scratch.audit_job(self.root, job.name)['deletion_authorized'])
+                self.assertFalse(done.exists())
+        finally:
+            release.touch()
+            deadline = time.monotonic() + 5
+            while ready.exists() and not done.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if ready.exists():
+                self.assertTrue(done.exists(), 'fixture descendant did not exit')
+
     def test_audit_is_bounded_read_only_and_does_not_follow_links(self):
         outside = Path(self.temp.name) / 'outside'
         outside.mkdir()
