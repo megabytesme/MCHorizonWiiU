@@ -8,4 +8,9 @@ stops its service when storage checks fail.
 
 The host test suite covers the preflight, archive contents and supervisor,
 including systemd descendant shutdown in WSL. This is a development candidate;
-catalog registration and publication are separate steps.
+the unsigned catalog entry targets the historical hosted recipe and is not an
+RC70 nightly recipe or a published release. The present checkout differs from
+the historical client 0.7.0 inventory, so its full workflow selection still
+fails client verification. Use an independently verified matching client
+checkout for that tuple. RC70 native reconstruction requires its separate
+nightly recipe and toolchain qualification.
