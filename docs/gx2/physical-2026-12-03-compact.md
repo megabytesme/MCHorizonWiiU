@@ -67,3 +67,24 @@ The RC70 pinned patch lineage includes that patch, but its Rust pass hooks are g
 The subsequent three-minute diagnostic used the verified RC70 package with these markers and a stationary saved view. Serial confirmed the independently enabled C cycle probe and recorded 120 `GPU span` lines, but no `GPU passes` lines; individual pass costs therefore remain unmeasured. The missing compile-time switch explains the absent Rust boundary calls for the documented RC70 build. The session profile SHA-256 is `1d710ded45567602637f55f182d67bf375dac4a5a239c733862bcd4e415bcb59`, and serial SHA-256 is `b81a42e940cc88d56af4137255e77033af08b2a17fd88a84614e7b816028e79a`. Source-verified copies are in `C:\dev\personal\MCHorizonWiiU-artifacts\physical-2026-12-03-gpu-passes` and J:. Phase 6 and 7 files remained stale. The diagnostic marker was removed and the SD returned to profile `4`.
 
 The parser joined 113 GPU endpoint samples to retained HZP frames; seven earlier samples had been evicted. For the 94 matched samples at 204 sections per output, the TV-to-GamePad endpoint envelope had median/p95/p99/max 43.987/56.626/58.891/58.891 ms. These are elapsed command-stream brackets, which can include idle time, not measured busy time. The matching HZP ring contained both complete and partial frames. No pass-specific costs or missing-boundary causes can be determined from these records.
+
+## Instrumented GPU pass run
+
+The separately built profiling candidate WUHB `fb27ba2ab6744bece2874ee090eedd7dc7cee38465509cd3d9974104a684ee94` was staged with the verified RC70 rollback preserved on the SD. It emitted paired pass records during a stationary fixed-75% run. The `gx2-profile.hzp` ring's longest fixed-75% cohort with equal per-display section counts contains sequences 11823–15512: 3,690 playing loops at 209 sections per output over 334.49 seconds, with 3,689 complete and one partial. It is an instrumented workload and is not directly comparable to stock cadence. Its host-loop median/p95 is 99.983/100.308 ms.
+
+The parser joined 193 GPU endpoint samples to that cohort and 31 complete paired pass samples. Median/p95 elapsed pass intervals in milliseconds were:
+
+| Pass | TV | GamePad |
+|---|---:|---:|
+| World setup | 6.598 / 7.234 | 4.098 / 4.600 |
+| Sky | 0.323 / 0.362 | 0.077 / 0.086 |
+| Solid terrain | 19.384 / 19.774 | 8.207 / 8.377 |
+| Entities before translucency | 0.139 / 2.398 | 0.051 / 0.478 |
+| Translucent terrain | 0.390 / 0.412 | 0.259 / 0.266 |
+| Remaining overlays | 1.691 / 1.731 | 0.325 / 0.338 |
+| World composite | 0.882 / 0.926 | 0.180 / 0.189 |
+| HUD and keyboard | 1.039 / 1.337 | 0.544 / 0.830 |
+
+The paired TV-to-GamePad endpoint bracket had median/p95 45.959/48.862 ms; the gap between the TV end and GamePad start was 1.433/1.553 ms and no endpoint overlap was measured. The pass intervals and bracket are elapsed timestamp gaps and can include idle or command starvation; they do not measure GPU utilization or establish shader execution time. Sampling and broader Rust profiling perturb cadence, and the entity tail is based on this sparse sample. The HZP file does not itself identify the binary. The serial log and profile are preserved, SHA-verified on C: and J:, under `physical-2026-12-03-instrumented-gpu`; the session profile hash is `3e26e202bdb10066570f7aa5a8d11224b374cb811f9e72837f8295bab52496e7` and serial hash `363e2eee058e2bcb8e0766f4ff630733ec63b07d0119ab98365906972cc2e15a`. The SD was returned to verified RC70 with profile `4`, and the diagnostic package remains separately preserved.
+
+The `world_setup` GPU interval begins at a top-of-pipeline sample after the WHB clear command and ends at a bottom-of-pipeline boundary after the callback's terrain retirement wait and scaled-target bind. It may include preceding clear work, pipeline latency and idle while the CPU waits; it does not isolate the scaled color-and-depth clear. The Rust CPU `WorldSetup` span covers a different, narrower region. Do not sum these as independent costs or remove depth initialization based on this interval alone.
