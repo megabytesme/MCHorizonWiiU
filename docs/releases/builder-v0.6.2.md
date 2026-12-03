@@ -15,6 +15,6 @@ checks do not delete build data or reclaim VHD space.
 The host tests exercised service reuse across a real bind mount, rejection
 of forged or insufficient supervision, and termination on storage failure
 or caller disconnect. This candidate retains the hosted 0.6.0 recipe contract.
-Its verified workflow requires a reviewed Builder 0.6.2 catalog pin and a
-checkout that matches the selected client inventory. The separate RC70
+The unsigned development catalog pins this builder; its verified workflow
+requires a checkout that matches the selected client inventory. The separate RC70
 nightly recipe and its toolchain qualifications are unchanged.
