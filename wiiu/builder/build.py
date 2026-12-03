@@ -6,12 +6,12 @@ from pathlib import Path
 import subprocess
 import sys
 
+import build_supervision
 import core
 import native
 import nightly
 import rpx
 import source
-import storage_preflight
 
 
 def main(argv=None):
@@ -51,13 +51,14 @@ def main(argv=None):
     verify.add_argument("record", type=Path)
     code_heap = commands.add_parser("inspect-code-heap", help="measure the RPX against the observed Aroma code heap")
     code_heap.add_argument("rpx", type=Path)
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw_argv)
     try:
         if sys.platform == "linux" and args.command in (
             "assemble", "build", "build-game", "build-hosted",
             "assemble-hosted-nightly", "build-hosted-nightly",
         ):
-            storage_preflight.require_wsl_storage()
+            build_supervision.guard(__file__, raw_argv, [args.output])
         if args.command == "verify-output":
             record = core.parse_json(args.record.read_bytes())
             directory = args.record.resolve().parent

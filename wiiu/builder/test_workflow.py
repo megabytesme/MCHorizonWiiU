@@ -66,16 +66,16 @@ class ReleaseSelectionTests(unittest.TestCase):
     def test_new_builder_accepts_only_its_pinned_recipe_contract(self):
         recipe, digest = source.read_recipe(source.MANIFEST)
         hosted, _, _ = native.hosted_inputs(recipe, digest)
-        rule = {**self.args, "builder": "0.6.1",
+        rule = {**self.args, "builder": "0.6.2",
                 "upstream": recipe["upstream"]["commit"]}
         workflow.require_recipe_compatibility(recipe, hosted, rule)
-        for field, value in (("builder", "0.6.0"), ("client", "0.6.0"),
+        for field, value in (("builder", "0.6.1"), ("client", "0.6.0"),
                              ("patch", "0.3.1"), ("toolchain", "1.1.0"),
                              ("upstream", "0" * 40)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "not implemented"):
                 workflow.require_recipe_compatibility(recipe, hosted, {**rule, field: value})
         with self.assertRaisesRegex(ValueError, "not implemented"):
-            workflow.require_recipe_compatibility(recipe, {**hosted, "builder": "0.6.1"}, rule)
+            workflow.require_recipe_compatibility(recipe, {**hosted, "builder": "0.6.2"}, rule)
 
 
 class CacheTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class CacheTests(unittest.TestCase):
                     raise ValueError("low output space")
 
             with patch.object(workflow.sys, "platform", "linux"), \
-                    patch.object(workflow.storage_preflight, "require_wsl_storage"), \
+                    patch.object(workflow.build_supervision, "guard"), \
                     patch.object(workflow.core, "isolated", return_value=cache), \
                     patch.object(workflow, "require_space", side_effect=require_space), \
                     patch.object(workflow, "selection") as selection, \
@@ -134,17 +134,19 @@ class CacheTests(unittest.TestCase):
             cache, output, tmp, cargo = (root / name for name in ("cache", "output", "temp", "cargo"))
             for path in (cache, output, tmp, cargo):
                 path.mkdir()
-            argv = ["--allow-unsigned", "--cache", str(cache), "--supervise", "build",
+            argv = ["--allow-unsigned", "--cache", str(cache), "build",
                     "--output", str(output), "--fixed-path"]
             with patch.object(workflow.sys, "platform", "linux"), \
                     patch.dict(os.environ, {"TMPDIR": str(tmp), "CARGO_HOME": str(cargo)}), \
-                    patch.object(workflow.subprocess, "call", return_value=7) as call, \
+                    patch.object(workflow.build_supervision, "is_wsl", return_value=True), \
+                    patch.object(workflow.build_supervision, "cgroup", return_value="/unmanaged"), \
+                    patch.object(os, "execv", side_effect=OSError("exec unavailable")) as execute, \
                     patch.object(workflow, "selection") as selection:
-                self.assertEqual(workflow.main(argv), 7)
-            command = call.call_args.args[0]
+                self.assertEqual(workflow.main(argv), 1)
+            command = execute.call_args.args[1]
             marker = command.index("--")
-            self.assertEqual(command[marker + 4:], [x for x in argv if x != "--supervise"])
-            for path in (cache, output, tmp, cargo):
+            self.assertEqual(command[marker + 4:], argv)
+            for path in (cache, output, tmp, cargo, Path("/var/tmp").absolute()):
                 self.assertIn(str(path.resolve()), command[:marker])
             selection.assert_not_called()
 
@@ -155,14 +157,15 @@ class CacheTests(unittest.TestCase):
             argv = ["--supervise", "--cache", str(cache), "--supervise", "build",
                     "--output", str(output)]
             with patch.object(workflow.sys, "platform", "linux"), \
-                    patch.object(workflow.subprocess, "call", return_value=0) as call:
+                    patch.object(workflow.build_supervision, "cgroup", return_value="/unmanaged"), \
+                    patch.object(os, "execv", side_effect=OSError("exec unavailable")) as execute:
                 result = workflow.main(argv)
-            self.assertEqual(result, 0)
-            command = call.call_args.args[0]
+            self.assertEqual(result, 1)
+            command = execute.call_args.args[1]
             marker = command.index("--")
             self.assertIn(str(cache), command[:marker])
             self.assertIn(str(output), command[:marker])
-            self.assertEqual(command[marker + 4:], [arg for arg in argv if arg != "--supervise"])
+            self.assertEqual(command[marker + 4:], argv)
             self.assertFalse(cache.exists())
             self.assertFalse(output.exists())
 

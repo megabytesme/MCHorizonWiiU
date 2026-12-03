@@ -4,6 +4,19 @@ The Windows desktop builder uses Python 3.11+ with Tk and an x86-64 Linux enviro
 
 Clone [MCHorizonWiiU](https://github.com/megabytesme/MCHorizonWiiU) inside the Linux filesystem of your WSL distribution. Keep the build cache there. Windows package destinations can use WSL paths such as `/mnt/c/Builds/HorizonWiiU`. The November 20 candidate uses the [hosted Nightly CLI below](#build-the-november-20-hosted-candidate) from `main`.
 
+On this checkout, source preparation and build commands in WSL use a systemd
+user service by default. From the build distribution, check that
+`systemctl --user show-environment` can contact the user manager and
+`command -v python.exe` finds Windows Python through WSL interop. A manager
+reporting `degraded` can still run the supervisor; failed service checks stop
+the build.
+The service checks the WSL root filesystem, its Windows backing volume,
+and the output, cache and temporary filesystems before launch and every
+30 seconds. If a check fails or the caller disconnects, systemd stops the
+build and its descendants in the service. The fixed-path wrapper and lower-level
+builder share the same service when called by the workflow. On native Linux, the workflow
+and fixed-path wrapper accept `--supervise` to enable periodic checks.
+
 ## Build the verified 0.7.0 release
 
 The desktop and direct workflows for Builder 0.6.0 verify that their local

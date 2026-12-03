@@ -1,4 +1,4 @@
-"""Opt-in long-build storage supervisor for a systemd user session.
+"""Long-build storage supervisor for a systemd user session.
 
 Usage: python3 tools/wiiu_build_supervisor.py [--interval SECONDS] -- COMMAND...
 The command receives no stdin. Output and the command's exit status pass through.
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "wiiu" / "builder"))
 from storage_preflight import require_wsl_storage  # noqa: E402
+from build_supervision import cgroup, existing_ancestor, path_scope, scope_address, scope_peer  # noqa: E402
 
 
 def mount_id(path):
@@ -58,16 +60,8 @@ def check_anchor(anchor):
             exists = False
         if anchor["observed"] and not exists:
             raise ValueError(f"storage path disappeared: {path}")
-        probe = resolved
-        while True:
-            try:
-                probe.stat()
-                break
-            except FileNotFoundError:
-                if probe == original or probe == probe.parent:
-                    raise ValueError(f"storage anchor disappeared: {original}")
-                probe = probe.parent
-        if probe.stat().st_dev != anchor["device"] or mount_id(probe) != anchor["mount"]:
+        probe, status = existing_ancestor(resolved)
+        if status.st_dev != anchor["device"] or mount_id(probe) != anchor["mount"]:
             raise ValueError(f"storage mount changed: {probe}")
         stats = os.statvfs(probe)
         if (stats.f_frsize <= 0 or not 0 <= stats.f_bfree <= stats.f_blocks
@@ -77,6 +71,7 @@ def check_anchor(anchor):
         if available < anchor["minimum"]:
             raise ValueError(f"{probe} has {available} bytes available (emergency reserve {anchor['minimum']})")
         anchor["observed"] = anchor["observed"] or exists
+        return path_scope(resolved, probe, status)
     except (OSError, RuntimeError) as error:
         raise ValueError(f"cannot check storage path {path}: {error}") from error
 
@@ -87,16 +82,8 @@ def capture_anchor(path, minimum):
     try:
         path = Path(os.path.abspath(path))
         resolved = path.resolve(strict=False)
-        ancestor = resolved
-        while True:
-            try:
-                ancestor.stat()
-                break
-            except FileNotFoundError:
-                if ancestor == ancestor.parent:
-                    raise ValueError(f"no existing ancestor for {path}")
-                ancestor = ancestor.parent
-        anchor = {"path": str(path), "resolved": str(resolved), "anchor": str(ancestor), "device": ancestor.stat().st_dev,
+        ancestor, status = existing_ancestor(resolved)
+        anchor = {"path": str(path), "resolved": str(resolved), "anchor": str(ancestor), "device": status.st_dev,
                   "mount": mount_id(ancestor), "minimum": minimum, "observed": ancestor == resolved}
         check_anchor(anchor)
         return anchor
@@ -145,6 +132,41 @@ def service(unit, interval, command):
             disconnected.set()
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+            listener.bind(scope_address(unit))
+            listener.listen()
+            return monitor(listener, interval, command, anchors, disconnected)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Build supervisor: storage check failed: {error}", file=sys.stderr, flush=True)
+        return 1
+
+
+def report_scope(listener, timeout, group, anchors):
+    listener.settimeout(max(0.001, timeout))
+    try:
+        peer, _ = listener.accept()
+    except TimeoutError:
+        return
+    with peer:
+        pid, uid, _ = scope_peer(peer)
+        try:
+            if uid != os.getuid() or cgroup(pid) != group:
+                return
+        except FileNotFoundError:
+            return
+        scope = {"invocation": os.environ["INVOCATION_ID"],
+                 "paths": [{"identity": check_anchor(anchor), "minimum": anchor["minimum"]}
+                           for anchor in anchors]}
+        peer.settimeout(0.2)
+        try:
+            peer.sendall(json.dumps(scope).encode())
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+
+
+def monitor(listener, interval, command, anchors, disconnected):
+    group = cgroup()
+    try:
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
     except OSError as error:
         print(f"Build supervisor: cannot start command: {error}", file=sys.stderr, flush=True)
@@ -158,15 +180,11 @@ def service(unit, interval, command):
         if status is not None:
             return status if status >= 0 else 128 - status
         if time.monotonic() >= deadline:
-            try:
-                require_wsl_storage()
-                for anchor in anchors:
-                    check_anchor(anchor)
-            except (ValueError, OSError, subprocess.SubprocessError) as error:
-                print(f"Build supervisor: storage check failed: {error}", file=sys.stderr, flush=True)
-                return 1
+            require_wsl_storage()
+            for anchor in anchors:
+                check_anchor(anchor)
             deadline = time.monotonic() + interval
-        disconnected.wait(min(0.2, max(0, deadline - time.monotonic())))
+        report_scope(listener, min(0.2, deadline - time.monotonic()), group, anchors)
 
 
 def main():
@@ -206,7 +224,7 @@ def run_supervised(interval, command, status_file, anchors):
     unit = "horizon-wiiu-build-" + uuid.uuid4().hex + ".service"
     argv = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--unit=" + unit,
             "--property=KillMode=control-group", "--property=Type=exec",
-            "--same-dir", sys.executable, str(Path(__file__).resolve()),
+            "--same-dir", sys.executable, "-B", str(Path(__file__).resolve()),
             "--service-unit", unit, "--status-file", str(status_file), "--interval", str(interval), "--", *command]
     try:
         runner = subprocess.Popen(argv, stdin=subprocess.PIPE, start_new_session=True)

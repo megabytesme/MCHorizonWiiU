@@ -18,7 +18,9 @@ SPEC.loader.exec_module(prepare_release)
 class BuilderArchiveTests(unittest.TestCase):
     @patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "",
                              "GIT_CONFIG_VALUE_0": "fixture"})
-    def test_archive_contains_wsl_storage_preflight_helper(self):
+    def test_archive_contains_wsl_storage_supervision(self):
+        helpers = ("wiiu/builder/build_supervision.py", "wiiu/builder/storage_preflight.py",
+                   "tools/wiiu_storage_doctor.py", "tools/wiiu_build_supervisor.py")
         with tempfile.TemporaryDirectory() as scratch:
             repository = Path(scratch)
             record = {"notes": "docs/releases/builder-test.md", "artifacts": {}}
@@ -32,7 +34,7 @@ class BuilderArchiveTests(unittest.TestCase):
                 else:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("fixture\n", encoding="utf-8")
-            for name in ("wiiu/builder/storage_preflight.py", "tools/wiiu_storage_doctor.py", "tools/wiiu_build_supervisor.py"):
+            for name in helpers:
                 path = repository / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("fixture helper\n", encoding="utf-8")
@@ -55,9 +57,8 @@ class BuilderArchiveTests(unittest.TestCase):
             with zipfile.ZipFile(BytesIO(archive)) as result:
                 members = set(result.namelist())
             prefix = "mchorizonwiiu-builder-test/"
-            self.assertIn(prefix + "wiiu/builder/storage_preflight.py", members)
-            self.assertIn(prefix + "tools/wiiu_storage_doctor.py", members)
-            self.assertIn(prefix + "tools/wiiu_build_supervisor.py", members)
+            for name in helpers:
+                self.assertIn(prefix + name, members)
 
 
 if __name__ == "__main__":

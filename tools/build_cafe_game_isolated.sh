@@ -2,12 +2,12 @@
 # Give independent build directories the same compiler-visible path.
 set -euo pipefail
 
-supervise=0
+original=("$@")
+supervise=()
 while [[ "${1:-}" == "--supervise" ]]; do
-    supervise=1
+    supervise=(--force)
     shift
 done
-original=("$@")
 
 target=build-game
 case "${1:-}" in
@@ -58,31 +58,16 @@ require_build_space() {
     fi
 }
 
-# Supervise the complete script once, before it creates any build directories.
-# The supervisor anchors missing paths to an existing ancestor and checks for
-# mount or path changes as the destinations appear.
-if (( supervise )); then
-    project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-    tmpdir=${TMPDIR:-/tmp}
-    cargo_home=${CARGO_HOME:-$HOME/.cargo}
-    for path in "$destination" "$tmpdir" "$cargo_home" /var/tmp; do
-        if [[ -e "$path" && ! -d "$path" ]]; then
-            echo "Supervised build path is not a directory: $path" >&2
-            exit 1
-        fi
-    done
-    reserve=$((1024 * 1024 * 1024))
-    exec python3 -B "$project/tools/wiiu_build_supervisor.py" \
-        --check-path "$destination" "$reserve" --check-path "$tmpdir" "$reserve" \
-        --check-path "$cargo_home" "$reserve" --check-path /var/tmp "$reserve" \
-        -- bash "$project/tools/build_cafe_game_isolated.sh" "${original[@]}"
-fi
-
-# Preflight before creating the mount point or output directory. The helper uses
-# python.exe from WSL's PATH for read-only Windows registry and volume queries;
-# missing interop or Windows Python blocks WSL builds with setup guidance.
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-python3 -B "$project/wiiu/builder/storage_preflight.py"
+guard="$project/wiiu/builder/build_supervision.py"
+python3 -B "$guard" "${supervise[@]}" --path "$destination" || {
+    status=$?
+    if (( status != 10 )); then
+        exit "$status"
+    fi
+    exec python3 -B "$guard" --start "${supervise[@]}" --path "$destination" \
+        -- bash "$project/tools/build_cafe_game_isolated.sh" "${original[@]}"
+}
 
 # The build directory is bind-mounted over the compiler path, so output uses
 # the destination volume. Check that volume before creating either directory.

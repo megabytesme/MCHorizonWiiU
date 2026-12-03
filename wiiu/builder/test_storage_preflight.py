@@ -64,7 +64,7 @@ class StoragePreflightTests(unittest.TestCase):
         self.run.mock.assert_not_called()
 
     def test_workflow_stops_before_selection_or_cache_write(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.sys, "platform", "linux"), patch.object(workflow.storage_preflight, "require_wsl_storage", side_effect=ValueError("preflight")), patch.object(workflow, "selection") as selection, patch.object(workflow, "cache_lock") as lock:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.sys, "platform", "linux"), patch.object(workflow.build_supervision, "guard", side_effect=ValueError("preflight")), patch.object(workflow, "selection") as selection, patch.object(workflow, "cache_lock") as lock:
             target = Path(tmp) / "output"
             result = workflow.main(["--allow-unsigned", "--cache", str(Path(tmp) / "cache"), "build", "--output", str(target)])
             self.assertEqual(result, 1)

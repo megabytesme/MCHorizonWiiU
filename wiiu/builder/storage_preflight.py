@@ -14,14 +14,18 @@ GIB = 1024 ** 3
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def require_wsl_storage():
+def is_wsl():
     try:
         release = os.uname().release.casefold()
     except OSError as error:
         raise ValueError(f"cannot determine whether this is WSL: {error}") from error
-    distribution = os.environ.get("WSL_DISTRO_NAME")
-    if "microsoft" not in release and not distribution:
+    return "microsoft" in release or bool(os.environ.get("WSL_DISTRO_NAME"))
+
+
+def require_wsl_storage():
+    if not is_wsl():
         return
+    distribution = os.environ.get("WSL_DISTRO_NAME")
     if not distribution or not distribution.strip():
         raise ValueError("WSL distribution identity is unavailable; start the build inside the selected WSL distribution")
     try:

@@ -33,27 +33,21 @@ class IsolatedBuildScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             base = Path(scratch)
             destination = base / "output space"
-            tmp = base / "tmp"
-            tmp.mkdir()
-            cargo = base / "cargo"
-            cargo.mkdir()
             bindir = base / "bin"
             bindir.mkdir()
             capture = base / "args"
             python = bindir / "python3"
-            python.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n", encoding="utf-8")
+            python.write_text("#!/bin/sh\n[ \"$3\" = --start ] || exit 10\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n", encoding="utf-8")
             python.chmod(0o755)
-            env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
-                       TMPDIR=str(tmp), CARGO_HOME=str(cargo), CAPTURE=str(capture))
+            env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}", CAPTURE=str(capture))
             original = ["--hosted", str(destination), "--source", "path with spaces", "--inputs", str(base)]
             result = subprocess.run(["bash", str(script), "--supervise", "--supervise", *original], env=env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             args = capture.read_text().splitlines()
             marker = args.index("--")
-            self.assertEqual(args[marker + 3:], original)
-            for path in (destination, tmp, cargo, Path("/var/tmp")):
-                self.assertIn(str(path), args[:marker])
+            self.assertEqual(args[marker + 3:], ["--supervise", "--supervise", *original])
+            self.assertIn(str(destination), args[:marker])
 
     def test_low_space_uses_destination_volume_and_creates_nothing(self):
         root = Path(__file__).resolve().parents[2]
@@ -63,6 +57,9 @@ class IsolatedBuildScriptTests(unittest.TestCase):
             destination = base / "not-created" / "build output"
             fake_bin = base / "bin"
             fake_bin.mkdir()
+            python = fake_bin / "python3"
+            python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            python.chmod(0o755)
             args_file = base / "df-args.txt"
             df = fake_bin / "df"
             df.write_text(

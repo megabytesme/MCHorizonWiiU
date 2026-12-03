@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import signal
 import tempfile
@@ -9,6 +10,9 @@ import time
 import sys
 import unittest
 from unittest import mock
+import uuid
+
+import build_supervision
 
 PATH = Path(__file__).resolve().parents[2] / "tools" / "wiiu_build_supervisor.py"
 spec = importlib.util.spec_from_file_location("wiiu_build_supervisor", PATH)
@@ -47,6 +51,7 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(supervisor.service("test.service", 1, ["build"]), 1)
             start.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux supervisor socket required")
     def test_periodic_failure_returns_failure(self):
         stdin = mock.Mock(buffer=io.BytesIO(b'{"environment":{},"anchors":[]}\n'))
         child = mock.Mock()
@@ -215,6 +220,80 @@ class SystemdIntegrationTests(unittest.TestCase):
         process.wait(timeout=5)
         self.assert_descendant_gone(pid)
         process.communicate(timeout=20)
+
+    def storage_paths(self, output):
+        return [(path, build_supervision.RESERVE) for path in [output, *build_supervision.common_paths()]]
+
+    def test_direct_wsl_entrypoints_block_before_writing_when_host_check_fails(self):
+        self.fail.touch()
+        destination = self.directory / "output"
+        cache = self.directory / "cache"
+        build = PATH.parent.parent / "wiiu/builder"
+        script = PATH.parent / "build_cafe_game_isolated.sh"
+        sources = ["--source", str(self.directory), "--output", str(destination)]
+        self.env.update(INVOCATION_ID="a" * 32, HORIZON_BUILD_SUPERVISED="1")
+        for command in (
+            [sys.executable, "-B", str(build / "build.py"), "assemble", *sources],
+            [sys.executable, "-B", str(build / "workflow.py"), "--allow-unsigned",
+             "--cache", str(cache), "build", "--output", str(destination)],
+            ["bash", str(script), "--hosted-nightly", str(destination), "--source", str(self.directory),
+             "--inputs", str(self.directory)],
+        ):
+            with self.subTest(command=command):
+                result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Windows host storage query failed", result.stderr)
+                self.assertFalse(cache.exists())
+                self.assertFalse(destination.exists())
+
+    def test_named_unit_without_a_live_supervisor_cannot_bypass_preflight(self):
+        directory = PATH.parent.parent / "wiiu/builder"
+        unit = "horizon-wiiu-build-" + uuid.uuid4().hex + ".service"
+        result = subprocess.run(["systemd-run", "--user", "--quiet", "--wait", "--pipe",
+                                 f"--unit={unit}", "--setenv=WSL_DISTRO_NAME=supervisor-test",
+                                 sys.executable, "-B", str(directory / "build.py"),
+                                 "assemble", "--source", str(self.directory),
+                                 "--output", str(self.directory / "output")],
+                                env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cannot verify build storage supervision", result.stderr)
+        self.assertFalse((self.directory / "output").exists())
+
+    def test_nested_build_can_only_use_a_covered_destination(self):
+        mount_directory = self.directory / "mount"
+        actual_output = self.directory / "output"
+        mount_directory.mkdir()
+        actual_output.mkdir()
+        recipe = self.directory / "missing-recipe.json"
+        build = PATH.parent.parent / "wiiu/builder/build.py"
+        command = [sys.executable, "-B", str(build), "--manifest", str(recipe),
+                   "assemble", "--source", str(self.directory), "--output", str(mount_directory)]
+        code = "import os,sys; os.execv(sys.argv[1], sys.argv[1:])"
+        process = self.launch(code, *command, check_paths=self.storage_paths(actual_output))
+        _, err = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 1, err)
+        self.assertIn("outside the current build supervisor's coverage", err)
+        self.assertNotIn(recipe.name, err)
+
+        paths = [(mount_directory, 0), *self.storage_paths(actual_output)]
+        process = self.launch(code, *command, check_paths=paths)
+        _, err = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 1, err)
+        self.assertIn("outside the current build supervisor's coverage", err)
+
+        unshare = shutil.which("unshare")
+        if not unshare or subprocess.run([unshare, "--user", "--map-root-user", "--mount", "true"],
+                                        capture_output=True, check=False).returncode:
+            self.skipTest("unprivileged mount namespaces are unavailable")
+        # The production fixed-path wrapper sees the same destination through a bind mount.
+        process = self.launch(code, unshare, "--user", "--map-root-user", "--mount", "sh", "-c",
+                              'set -e; mount --bind "$1" "$2"; shift 2; exec "$@"',
+                              "--", actual_output, mount_directory, *command,
+                              check_paths=self.storage_paths(actual_output))
+        _, err = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 1, err)
+        self.assertIn(recipe.name, err)
+        self.assertNotIn("storage supervision", err)
 
 
 if __name__ == "__main__":

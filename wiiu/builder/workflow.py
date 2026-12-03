@@ -10,35 +10,19 @@ import subprocess
 import sys
 import tempfile
 
+import build_supervision
 import core
 import dependencies
 import native
 import releases
 import source
-import storage_preflight
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 # This builder implements the unchanged hosted recipe contract introduced in 0.6.0.
 HOSTED_RECIPE_BUILDER = "0.6.0"
 MIN_BUILD_SPACE = 8 * 1024**3
 MIN_RESOURCE_SPACE = 3 * 1024**3
-EMERGENCY_SPACE = 1024**3
-
-
-def supervised_build(argv, args):
-    """Start the entire workflow under one supervisor before it writes anything."""
-    paths = [args.output, args.cache, Path(os.environ.get("TMPDIR") or "/tmp"),
-             Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")]
-    if args.fixed_path:
-        paths.append(Path("/var/tmp"))
-    checked = []
-    for path in paths:
-        if path.exists() and not path.is_dir():
-            raise ValueError(f"supervised build path is not a directory: {path}")
-        checked.extend(["--check-path", str(path.absolute()), str(EMERGENCY_SPACE)])
-    command = [sys.executable, "-B", str(core.ROOT / "tools/wiiu_build_supervisor.py"),
-               *checked, "--", sys.executable, "-B", str(Path(__file__).resolve()), *argv]
-    return subprocess.call(command)
+HEAVY_COMMANDS = {"check-source", "prepare-overlays", "prepare", "prepare-resources", "build"}
 
 
 def require_space(path, minimum):
@@ -177,11 +161,15 @@ def add_selection(parser):
     parser.add_argument("--channel", choices=releases.CHANNELS, default="development")
 
 
+def catalog_state():
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "mchorizonwiiu"
+
+
 def selection(args):
     if args.signature and args.public_key:
-        state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "mchorizonwiiu"
         key_id = core.file_digest(args.public_key)
-        catalog, payload = releases.verify_signature(args.catalog, args.signature, args.public_key, state / f"{key_id}.json")
+        catalog, payload = releases.verify_signature(args.catalog, args.signature, args.public_key,
+                                                     catalog_state() / f"{key_id}.json")
     elif args.allow_unsigned and args.catalog.resolve() == releases.CATALOG and not (args.signature or args.public_key):
         catalog, payload = releases.read_catalog(args.catalog)
         if catalog["signing"] != "unsigned-development":
@@ -227,7 +215,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
     add_selection(parser)
-    parser.add_argument("--supervise", action="store_true", help="monitor storage throughout a build (Linux systemd user session)")
+    parser.add_argument("--supervise", action="store_true", help="monitor storage on native Linux as well as WSL")
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/mchorizonwiiu")
     parser.add_argument("--upstream", type=Path, help="use a local Git repository for the exact upstream")
     parser.add_argument("--offline", action="store_true", help="use previously populated caches")
@@ -253,13 +241,16 @@ def main(argv=None):
     try:
         if sys.platform != "linux":
             raise ValueError("run this CLI inside Linux or WSL. On Windows, start desktop.py.")
-        if args.supervise:
-            if args.command != "build":
-                raise ValueError("--supervise is only supported for build")
-            raw_argv = [arg for arg in raw_argv if arg != "--supervise"]
-            return supervised_build(raw_argv, args)
+        if args.command in HEAVY_COMMANDS:
+            paths = [args.cache]
+            if getattr(args, "output", None) is not None:
+                paths.append(args.output)
+            if args.signature and args.public_key:
+                paths.append(catalog_state())
+            build_supervision.guard(__file__, raw_argv, paths, force=args.supervise)
+        elif args.supervise:
+            raise ValueError("--supervise requires a source preparation or build command")
         if args.command in ("prepare", "build", "prepare-resources"):
-            storage_preflight.require_wsl_storage()
             cache = core.isolated(args.cache)
             require_space(cache, MIN_BUILD_SPACE)
             if args.command == "build":
