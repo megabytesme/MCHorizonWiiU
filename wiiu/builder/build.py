@@ -11,6 +11,7 @@ import native
 import nightly
 import rpx
 import source
+import storage_preflight
 
 
 def main(argv=None):
@@ -52,6 +53,11 @@ def main(argv=None):
     code_heap.add_argument("rpx", type=Path)
     args = parser.parse_args(argv)
     try:
+        if sys.platform == "linux" and args.command in (
+            "assemble", "build", "build-game", "build-hosted",
+            "assemble-hosted-nightly", "build-hosted-nightly",
+        ):
+            storage_preflight.require_wsl_storage()
         if args.command == "verify-output":
             record = core.parse_json(args.record.read_bytes())
             directory = args.record.resolve().parent

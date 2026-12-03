@@ -1,15 +1,19 @@
 import copy
 from datetime import datetime, timezone
 import io
+import os
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import core
 import dependencies
 import releases
+import source
+import native
 import workflow
 
 
@@ -59,15 +63,108 @@ class ReleaseSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ABI mismatch"):
                 releases.read_catalog(catalog)
 
+    def test_new_builder_accepts_only_its_pinned_recipe_contract(self):
+        recipe, digest = source.read_recipe(source.MANIFEST)
+        hosted, _, _ = native.hosted_inputs(recipe, digest)
+        rule = {**self.args, "builder": "0.6.1",
+                "upstream": recipe["upstream"]["commit"]}
+        workflow.require_recipe_compatibility(recipe, hosted, rule)
+        for field, value in (("builder", "0.6.0"), ("client", "0.6.0"),
+                             ("patch", "0.3.1"), ("toolchain", "1.1.0"),
+                             ("upstream", "0" * 40)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "not implemented"):
+                workflow.require_recipe_compatibility(recipe, hosted, {**rule, field: value})
+        with self.assertRaisesRegex(ValueError, "not implemented"):
+            workflow.require_recipe_compatibility(recipe, {**hosted, "builder": "0.6.1"}, rule)
+
 
 class CacheTests(unittest.TestCase):
-    def test_reject_low_space_before_creating_output(self):
+    def test_reject_low_available_space_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            target = root / "build"
+            with patch.object(workflow.os, "statvfs", create=True,
+                              return_value=SimpleNamespace(f_bavail=1, f_bfree=99, f_frsize=1024)) as statvfs:
+                with self.assertRaisesRegex(ValueError, "needs at least"):
+                    workflow.require_space(target, 2048)
+            statvfs.assert_called_once_with(root)
+            self.assertFalse(target.exists())
+
+    def test_space_query_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as scratch:
             target = Path(scratch) / "build"
-            with patch.object(workflow.shutil, "disk_usage", return_value=type("Usage", (), {"free": 32})()):
-                with self.assertRaisesRegex(ValueError, "needs at least"):
-                    workflow.require_space(target, workflow.MIN_BUILD_SPACE)
+            with patch.object(workflow.os, "statvfs", create=True,
+                              side_effect=OSError("mount unavailable")):
+                with self.assertRaisesRegex(ValueError, "cannot determine available space"):
+                    workflow.require_space(target, 1)
             self.assertFalse(target.exists())
+
+    def test_build_preflight_runs_before_release_selection_and_cache_creation(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cache = root / "cache"
+            output = root / "output"
+            checked = []
+
+            def require_space(path, minimum):
+                checked.append((path, minimum))
+                if path == output:
+                    raise ValueError("low output space")
+
+            with patch.object(workflow.sys, "platform", "linux"), \
+                    patch.object(workflow.storage_preflight, "require_wsl_storage"), \
+                    patch.object(workflow.core, "isolated", return_value=cache), \
+                    patch.object(workflow, "require_space", side_effect=require_space), \
+                    patch.object(workflow, "selection") as selection, \
+                    patch.object(workflow, "cache_lock") as cache_lock:
+                result = workflow.main(["--allow-unsigned", "--cache", str(cache),
+                                        "build", "--output", str(output)])
+
+            self.assertEqual(result, 1)
+            self.assertEqual(checked, [(cache, workflow.MIN_BUILD_SPACE),
+                                       (output, workflow.MIN_BUILD_SPACE)])
+            selection.assert_not_called()
+            cache_lock.assert_not_called()
+            self.assertFalse(cache.exists())
+            self.assertFalse(output.exists())
+
+    def test_supervised_build_preserves_arguments_and_checks_all_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cache, output, tmp, cargo = (root / name for name in ("cache", "output", "temp", "cargo"))
+            for path in (cache, output, tmp, cargo):
+                path.mkdir()
+            argv = ["--allow-unsigned", "--cache", str(cache), "--supervise", "build",
+                    "--output", str(output), "--fixed-path"]
+            with patch.object(workflow.sys, "platform", "linux"), \
+                    patch.dict(os.environ, {"TMPDIR": str(tmp), "CARGO_HOME": str(cargo)}), \
+                    patch.object(workflow.subprocess, "call", return_value=7) as call, \
+                    patch.object(workflow, "selection") as selection:
+                self.assertEqual(workflow.main(argv), 7)
+            command = call.call_args.args[0]
+            marker = command.index("--")
+            self.assertEqual(command[marker + 4:], [x for x in argv if x != "--supervise"])
+            for path in (cache, output, tmp, cargo):
+                self.assertIn(str(path.resolve()), command[:marker])
+            selection.assert_not_called()
+
+    def test_supervised_fresh_paths_and_repeated_flags(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cache, output = root / "new cache", root / "new output"
+            argv = ["--supervise", "--cache", str(cache), "--supervise", "build",
+                    "--output", str(output)]
+            with patch.object(workflow.sys, "platform", "linux"), \
+                    patch.object(workflow.subprocess, "call", return_value=0) as call:
+                result = workflow.main(argv)
+            self.assertEqual(result, 0)
+            command = call.call_args.args[0]
+            marker = command.index("--")
+            self.assertIn(str(cache), command[:marker])
+            self.assertIn(str(output), command[:marker])
+            self.assertEqual(command[marker + 4:], [arg for arg in argv if arg != "--supervise"])
+            self.assertFalse(cache.exists())
+            self.assertFalse(output.exists())
 
     def test_incomplete_download_preserves_existing_file(self):
         with tempfile.TemporaryDirectory() as scratch:

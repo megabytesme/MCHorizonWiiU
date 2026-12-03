@@ -17,13 +17,21 @@ COMMON = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 DIRECTORIES = {
     "builder": ("wiiu/builder", "tools/catalog-signer", "tools/build_cafe_game_isolated.sh",
                 "tools/check_release.py", "tools/prepare_release.py", "tools/prepare_prebuilt.py",
-                "tools/wiiu_recompress_rpx.py", "catalog", "docs", "README.md", "CONTRIBUTING.md"),
+                "tools/wiiu_recompress_rpx.py", "tools/wiiu_storage_doctor.py",
+                "tools/wiiu_build_supervisor.py",
+                "catalog", "docs", "README.md", "CONTRIBUTING.md"),
     "client": tuple(core.CLIENT_PATHS) + ("wiiu/game-bridge", "wiiu/security", "wiiu/microsoft",
                                           "wiiu/mcp", "docs/mcp", "docs/gx2"),
     "patch": ("patches", "catalog", "wiiu/game-bridge", "wiiu/pregame/src/local_wire.rs",
               "wiiu/security", "wiiu/microsoft", "wiiu/mcp", "docs/mcp/pinned-tools.json"),
     "toolchain": ("patches/toolchain", "catalog/toolchain-cafe-v1.json", "catalog/dependencies-cafe-v1.json", "docs/inputs.md"),
 }
+
+
+def archive_items(kind, record):
+    references = [artifact["path"] for artifact in record["artifacts"].values()
+                  if "commit" in artifact]
+    return (*COMMON, *DIRECTORIES[kind], record["notes"], *references)
 
 
 def main():
@@ -55,8 +63,7 @@ def main():
         receipt = output / f"{name}.json"
         if archive.exists() or receipt.exists():
             raise ValueError("choose a new destination for this release candidate")
-        references = [artifact["path"] for artifact in record["artifacts"].values() if "commit" in artifact]
-        items = (*COMMON, *DIRECTORIES[args.kind], record["notes"], *references)
+        items = archive_items(args.kind, record)
         tree = core.git(ROOT, "ls-tree", "-rz", args.revision, "--", *items).stdout
         if any(not entry.startswith((b"100644 ", b"100755 ")) for entry in tree.split(b"\0") if entry):
             raise ValueError("source archives require ordinary Git blobs")
