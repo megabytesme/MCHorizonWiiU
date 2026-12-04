@@ -90,3 +90,24 @@ pattern and rejection paths. Its WUHB
 is separately staged for physical qualification; no result is assumed.
 The revised fixture source and tests remain in the verified private artifact
 `rc70-world-hiz-fence-20261204` pending physical qualification.
+
+
+## Second physical fixture — HiZ unavailable
+
+The revised WUHB `6ae7553080741cb001469babd48103e5cf8a50359e20ecf6b9c47fc7706f8c14`
+passed the stock TV and GamePad readbacks and both deliberate equal-depth and
+wrong-tail-depth controls. The first HiZ attempt reported `tv_bytes=0
+drc_bytes=0`, with unchanged total allocation `11378688`; the fixture then
+reported FAIL. Thus no HiZ pair was activated and this run cannot establish
+HiZ correctness or performance. The captured serial log SHA-256 is
+`59eaae12bd319979d209f4fb413f75b2326a780e7285ef299178b967b25ee586`,
+mirrored and verified on C: and J: under
+`physical-2026-12-04-hiz-fence-fixture`.
+
+A third separately identified allocation-diagnostic fixture reports the
+individual eligibility, size, budget, allocation and descriptor checks while
+retaining paired rollback. Its WUHB is
+`2c9f994af65b9e9d98c1a02e967a8a6c7ec56872b245fd0442f695eecda68a09`;
+source, host-test results and artifacts are retained on C: and J: under
+`rc70-world-hiz-allocation-20261204`. The cause of the rejection remains
+unknown until its physical receipt is collected.
