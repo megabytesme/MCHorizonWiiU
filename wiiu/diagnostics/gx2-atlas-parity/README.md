@@ -64,7 +64,12 @@ sections per display, produced nonzero audio, moved, saved and recovered the
 bulk heap. Serial confirmed shader selection in the trial and no selection in
 the control. Initial gameplay screenshots matched exactly on both outputs.
 After the stationary dwell, the GamePad images matched; six TV pixels differed
-in a 3-by-2 region, with the cause unresolved. An earlier control failed its
+in a 3-by-2 region of the world image. A second fresh marker-off run exactly
+matched the first control after the dwell, and a second marker-on run exactly
+matched the first trial after the dwell. Both trial logs confirmed selection,
+and all four labs had identical 33-entry input inventories. This is a
+repeatable Cemu parity discrepancy under this fixture; it does not by itself
+distinguish shader behavior from consistently different scene timing. An earlier control failed its
 movement check using forward movement; the fresh paired runs used backward.
 
 The longest consecutive 153-section, complete 75% profile cohorts were
