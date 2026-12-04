@@ -42,3 +42,20 @@ submitted opaque-shader draws at 1440×809 and 641×360 while screen effects
 were also submitted on both outputs; it moved, saved and exited. This proves
 submission in that emulator run, not hardware execution or image parity. The
 package and receipt are mirrored under `opaque-draw-receipt-candidate-20261204`.
+
+`fixture.c` compares the exact stock and opaque-only programs on fixed
+synthetic opaque geometry, with duplicate-stock controls, two atlas phases,
+perspective and affine projections, and distinct TV and GamePad targets. It
+also deliberately applies the opaque-only program to cutout geometry; that
+negative control must differ over at least one tenth of each output. Build it
+against the assembled RC70 terrain source with `build.sh SOURCE NEW_DIRECTORY`.
+The RPX SHA-256 is
+`d8074db28c84d1490b4f363fe79c4ba4ad4654e350cc1e28597ccd2c7c0ef80d`.
+Cemu interpreter on Vulkan and OpenGL each passed all 24 full-output records.
+Opaque comparisons had zero RGBA differences; the wrong-material controls
+changed at least 50,180 pixels per output. This constrains the tested synthetic
+cases; it does not freeze or explain the differing gameplay screenshots, nor
+does it qualify the shader on Wii U. The RPX and logs are mirrored under
+`opaque-parity-fixture-20261204`.
+The fixture uses the older readback fence and is intended for Cemu only;
+do not treat it as a physical test without updating that fence.
