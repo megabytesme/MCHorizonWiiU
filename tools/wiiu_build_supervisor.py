@@ -24,19 +24,15 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "wiiu" / "builder"))
 from storage_preflight import require_wsl_storage  # noqa: E402
-from build_supervision import cgroup, existing_ancestor, path_scope, scope_address, scope_peer  # noqa: E402
+from build_supervision import UNIT, cgroup, existing_ancestor, path_scope, scope_address, scope_peer  # noqa: E402
+import build_closure  # noqa: E402
 
 
 def mount_id(path):
     """Read the kernel mount ID of the opened path, including stacked mounts."""
     fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
     try:
-        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
-            for line in stream:
-                key, sep, value = line.partition(":")
-                if sep and key == "mnt_id" and value.strip().isdigit():
-                    return value.strip()
-        raise ValueError(f"mount identity unavailable for {path}")
+        return build_closure.mount_id(fd)
     finally:
         os.close(fd)
 
@@ -105,7 +101,15 @@ def identity(unit):
             and values.get("MainPID") == str(os.getpid()))
 
 
-def service(unit, interval, command):
+def write_managed_receipt(path, evidence):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as output:
+        json.dump(evidence, output)
+        output.flush()
+        os.fsync(output.fileno())
+
+
+def service(unit, interval, command, invocation_file=None):
     try:
         if not identity(unit):
             raise ValueError("cannot verify transient service identity")
@@ -120,6 +124,8 @@ def service(unit, interval, command):
         require_wsl_storage()
         for anchor in anchors:
             check_anchor(anchor)
+        if invocation_file is not None:
+            write_managed_receipt(invocation_file, build_closure.capture(unit))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
         print(f"Build supervisor: {error}", file=sys.stderr, flush=True)
         return 1
@@ -193,6 +199,7 @@ def main():
     parser.add_argument("--check-path", nargs=2, action="append", default=[], metavar=("PATH", "MIN_BYTES"))
     parser.add_argument("--service-unit", help=argparse.SUPPRESS)
     parser.add_argument("--status-file", help=argparse.SUPPRESS)
+    parser.add_argument("--invocation-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command
@@ -203,10 +210,14 @@ def main():
     if args.service_unit:
         if not args.status_file:
             parser.error("service status channel missing")
-        status = service(args.service_unit, args.interval, command)
+        status = service(args.service_unit, args.interval, command, args.invocation_file)
         try:
-            with open(args.status_file, "x", encoding="ascii") as output:
-                output.write(str(status))
+            if args.invocation_file is None:
+                with open(args.status_file, "x", encoding="ascii") as output:
+                    output.write(str(status))
+            else:
+                write_managed_receipt(args.status_file, {"status": status, "unit": args.service_unit,
+                                      "invocation": os.environ.get("INVOCATION_ID")})
         except OSError as error:
             print(f"Build supervisor: cannot record status: {error}", file=sys.stderr, flush=True)
             return 1
@@ -220,14 +231,21 @@ def main():
         return run_supervised(args.interval, command, Path(directory) / "status", anchors)
 
 
-def run_supervised(interval, command, status_file, anchors):
-    unit = "horizon-wiiu-build-" + uuid.uuid4().hex + ".service"
+def run_supervised(interval, command, status_file, anchors, *, unit=None, invocation_file=None):
+    unit = unit or "horizon-wiiu-build-" + uuid.uuid4().hex + ".service"
+    if not UNIT.fullmatch(unit):
+        raise ValueError("invalid transient build service name")
+    manager_options = [] if invocation_file is None else ["--expand-environment=no"]
     argv = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--unit=" + unit,
             "--property=KillMode=control-group", "--property=Type=exec",
-            "--same-dir", sys.executable, "-B", str(Path(__file__).resolve()),
-            "--service-unit", unit, "--status-file", str(status_file), "--interval", str(interval), "--", *command]
+            "--property=Delegate=no", "--property=Restart=no",
+            *manager_options, "--same-dir", sys.executable, "-B", str(Path(__file__).resolve()),
+            "--service-unit", unit, "--status-file", str(status_file), "--interval", str(interval)]
+    if invocation_file is not None:
+        argv.extend(["--invocation-file", str(invocation_file)])
+    argv.extend(["--", *command])
     try:
-        runner = subprocess.Popen(argv, stdin=subprocess.PIPE, start_new_session=True)
+        runner = subprocess.Popen(argv, stdin=subprocess.PIPE, start_new_session=True, bufsize=0)
         interrupted = [0]
         def interrupt(signum, _frame):
             interrupted[0] = signum
@@ -235,20 +253,28 @@ def run_supervised(interval, command, status_file, anchors):
         previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
             try:
-                runner.stdin.write((json.dumps({"environment": dict(os.environ), "anchors": anchors}) + "\n").encode())
-                runner.stdin.flush()
-            except (BrokenPipeError, ValueError):
-                if not interrupted[0] and not runner.stdin.closed:
-                    raise
+                payload = (json.dumps({"environment": dict(os.environ), "anchors": anchors}) + "\n").encode()
+                if runner.stdin.write(payload) != len(payload):
+                    raise BrokenPipeError("incomplete build supervisor request")
+            except (OSError, ValueError) as error:
+                runner.stdin.close()
+                runner.wait()
+                if interrupted[0]:
+                    return 128 + interrupted[0]
+                print(f"Build supervisor: could not send service request: {error}", file=sys.stderr)
+                return 1
             status = runner.wait()
             if interrupted[0]:
                 return 128 + interrupted[0]
             try:
                 recorded = status_file.read_text(encoding="ascii")
-                if not recorded.isascii() or not recorded.isdecimal() or not 0 <= int(recorded) <= 255:
+                if invocation_file is None:
+                    result = int(recorded) if recorded.isascii() and recorded.isdecimal() else -1
+                else:
+                    result = json.loads(recorded)["status"]
+                if type(result) is not int or not 0 <= result <= 255:
                     raise ValueError("invalid status")
-                result = int(recorded)
-            except (OSError, UnicodeError, ValueError) as error:
+            except (OSError, ValueError, KeyError, TypeError) as error:
                 print(f"Build supervisor: missing or invalid service status: {error}", file=sys.stderr)
                 return 1
             # A successful build does not override a failed systemd transport.

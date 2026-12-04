@@ -1,10 +1,39 @@
-# Storage maintenance design (proposed)
+# Storage maintenance design
 
-This is a design, not an implemented cleanup service. The current scratch
-lease and inventory do not authorize deletion. The build supervisor monitors
-storage in an opt-in systemd user service; neither tool schedules retention or
-establishes that all possible users of a scratch directory have stopped.
-Programme section 7 remains incomplete.
+The managed hosted Nightly builder implements workspace creation, tracked
+execution and artifact promotion. The disposable roots it provisions are
+separate from the scratch lease and inventory. The retention and removal
+workflow below remains proposed. Programme section 7 remains incomplete.
+
+## Implemented build lifecycle
+
+The [managed builder](../builder.md#build-hosted-nightly-in-a-managed-workspace)
+creates a new private ext4 root and a fresh job directory for each run. A
+stable root lock serializes managed builds and stays held through package
+verification and completion. A killed caller releases its lock. A job
+without a valid completed record therefore remains retained even when the
+lock becomes available. Provisioning fails for existing directories.
+
+The transient systemd service records its exact invocation, boot and cgroup
+identity before starting the fixed-path hosted Nightly builder. The caller
+requires a matching successful status, normal systemd transport completion and
+a fresh manager/cgroup closure check on the same boot. An inactive collected
+unit must also have an absent cgroup. Failed and uncertain jobs keep their
+workspace and any available evidence. Completed records contain the artifact
+location and four SHA-256 values, with the files verified again after
+publication. WSL requires a fixed Windows NTFS destination outside the
+distribution image. Windows Python copies, flushes and verifies the packages
+through pinned NTFS directory handles and rejects reparse points. Publication
+renames the open staging handle and preserves any competing destination.
+The caller verifies the packages again from
+WSL before issuing a completion record. The Windows package and the distro
+image may still be on the same physical disk.
+
+The Ubuntu WSL fixture exercises both successful shutdown and caller
+cancellation with a detached child in the service cgroup. The Windows
+fixture independently reopens and hashes published packages and attempts a
+junction swap while the staging directory is open.
+Native Cafe build qualification through this entry point is pending.
 
 ## Scope and trust
 
@@ -48,9 +77,7 @@ an adversarial same-user process.
    those whose locking and descriptor-relative operations have been verified.
 2. Under the root lock, allocate an unpredictable job identity and exclusive
    directory and persist its initial metadata. Record the disposable class,
-   policy version, root and directory identity, and supervisor invocation. The
-   new builder must participate throughout the lifecycle; the current generic
-   `leased_job` and `run_leased` API is not sufficient.
+   policy version, root and directory identity, and supervisor invocation.
 3. Execute the build in a uniquely identified transient systemd service with
    control-group cleanup and no delegation. Keep ownership of the job through
    service shutdown, including cancellation and storage-check failures. Verify

@@ -109,6 +109,45 @@ The local directory contains `HorizonWiiU.rpx`, `HorizonWiiU.wuhb` and
 `build-record.json`. The recipe records its own candidate versions.
 The active `build-hosted` command still uses the 0.7.0 release recipe.
 
+### Build hosted Nightly in a managed workspace
+
+Use this entry point for a fresh disposable fixed-path build. Choose a new
+workspace root on ext4 outside Git checkouts. Under WSL, choose a new
+package directory on a fixed Windows NTFS drive, for example
+`/mnt/c/Builds/HorizonWiiU/candidate`. Create its parent directory beforehand.
+The Windows copy lives outside the distribution image and can be opened
+directly from Windows. On native Linux, use a new directory outside the
+workspace root with a caller-owned ext4 parent. The managed command requires
+cgroup v2 and a systemd 254 or newer user manager. Enable the Cafe environment
+and WSL interop as for the other builder commands.
+
+```sh
+python3 -B tools/wiiu_managed_build.py provision "$managed_root"
+python3 -B tools/wiiu_managed_build.py build \
+  --root "$managed_root" --destination "$package_directory" \
+  --source "$nightly_checkout" --inputs "$cafe_inputs"
+python3 -B wiiu/builder/build.py verify-output "$package_directory/build-record.json"
+```
+
+The root accepts one managed build at a time. The build prints the new job
+path. After the verified systemd invocation finishes and its cgroup closes,
+the builder copies `HorizonWiiU.rpx`, `HorizonWiiU.wuhb`, `build-record.json`
+and `code-heap.json` to a staging directory beside the destination. It
+recomputes the hashes and Aroma heap estimate and checks the published files
+again. On WSL, Windows Python copies and flushes the files through native
+directory handles that reject reparse points. It renames the open staging
+directory without replacing an existing destination and reopens the
+published package from Windows. The WSL caller also reopens and verifies it
+before marking the job complete. Failed or interrupted builds leave the job
+available for inspection. An interrupted package copy may also leave a
+hidden `.partial` directory beside the chosen destination.
+
+Use external inputs and caches as the documented builder expects, and access
+the published packages for Cemu and hardware tests. Leave the managed
+workspace to the builder and its supervised processes. The entry point uses
+cooperative ownership and writes completion records for future retention
+work. [Storage maintenance design](gx2/storage-maintenance-design.md)
+
 
 ### Reuse a fixed-path Cargo cache during development
 
