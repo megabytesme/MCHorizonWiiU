@@ -131,3 +131,16 @@ indicate a substantial submission tradeoff rather than a matched speed test.
 Actual hardware speed and live-game pixel parity remain unqualified. The
 diagnostic package, build record, logs and analysis are mirrored under
 `ordered-opaque-census-20261204`; it is not the gameplay candidate.
+
+### Bounded longest-span planner
+
+`largest_opaque_run.rs` and `rc70-largest-opaque-run.patch` stage an
+independently selected variant on top of the ordered census source. It chooses
+the longest contiguous run of quads whose four vertices all carry the opaque
+flag, sending all other quads through the stock shader. Original order is
+preserved and there are at most three runs per section. The candidate requires
+both existing opaque/ordered markers and `gx2-opaque-largest.enable`. The
+standalone host test checks all 65,536 four-quad vertex-flag patterns, invalid
+sizes and a heavily fragmented stream. The patch applies cleanly to the census
+source. Host correctness and this bound do not prove native gameplay parity or
+performance; consult the session handover for the native build status.

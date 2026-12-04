@@ -1,0 +1,66 @@
+--- a/wiiu/loading_host/ordered_runs.rs
++++ b/wiiu/loading_host/ordered_runs.rs
+@@ -86,3 +86,43 @@
+         assert!(ordered_runs(17 * 4, 8, |i| if i / 4 % 2 == 0 { 8 } else { 0 }).is_none());
+     }
+ }
++
++/// Keep the original order. Any opaque quads outside the longest span use
++/// the ordinary shader, which is safe for opaque and cutout quads alike.
++pub fn largest_opaque_run(
++    vertices: usize,
++    opaque_bit: u16,
++    mut layer: impl FnMut(usize) -> u16,
++) -> Option<Plan> {
++    if opaque_bit == 0 || vertices == 0 || vertices % 4 != 0 {
++        return None;
++    }
++    let quads = u32::try_from(vertices / 4).ok()?;
++    let (mut start, mut length, mut best_start, mut best_length) = (0, 0, 0, 0);
++    for q in 0..quads {
++        let first = q as usize * 4;
++        if (0..4).all(|v| layer(first + v) & opaque_bit != 0) {
++            if length == 0 { start = q; }
++            length += 1;
++            if length > best_length { best_start = start; best_length = length; }
++        } else {
++            length = 0;
++        }
++    }
++    let mut plan = Plan { runs: [Run::default(); MAX_RUNS], len: 0 };
++    let mut push = |first_quad, quad_count, opaque| {
++        if quad_count != 0 {
++            plan.runs[plan.len] = Run { first_quad, quad_count, opaque };
++            plan.len += 1;
++        }
++    };
++    if best_length == 0 {
++        push(0, quads, false);
++    } else {
++        push(0, best_start, false);
++        push(best_start, best_length, true);
++        push(best_start + best_length, quads - best_start - best_length, false);
++    }
++    Some(plan)
++}
++
+--- a/wiiu/loading_host/terrain_translucency.rs
++++ b/wiiu/loading_host/terrain_translucency.rs
+@@ -290,8 +290,16 @@
+         let sorted_bytes = reuse.map_or(stock_sorted_bytes, |(_, bytes)| bytes);
+         let center_bytes =
+             (translucent_count as usize / 4).checked_mul(std::mem::size_of::<[f32; 3]>())?;
++        static BOUNDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        let bounded = *BOUNDED.get_or_init(|| std::path::Path::new(
++            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-opaque-largest.enable",
++        ).is_file());
+         let ordered_solid = allow_ordered
+-            .then(|| super::ordered_runs::ordered_runs(mesh.solid.len(), OPAQUE_LAYER, |i| mesh.solid[i].layer))
++            .then(|| if bounded {
++                super::ordered_runs::largest_opaque_run(mesh.solid.len(), OPAQUE_LAYER, |i| mesh.solid[i].layer)
++            } else {
++                super::ordered_runs::ordered_runs(mesh.solid.len(), OPAQUE_LAYER, |i| mesh.solid[i].layer)
++            })
+             .flatten()
+             .filter(|plan| plan.runs().len() > 1 && plan.runs().iter().any(|run| run.opaque));
+         let ordered_bytes = ordered_solid.as_ref().map_or(0, |plan| {
