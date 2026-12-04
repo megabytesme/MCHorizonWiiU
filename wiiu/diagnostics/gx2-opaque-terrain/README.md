@@ -68,7 +68,7 @@ vertices carry the opaque flag. Invalid or more fragmented streams fall back
 to the ordinary draw; no quad is moved. `rc70-ordered-opaque-runs.patch`
 integrates this behind `gx2-opaque-runs.enable` and the separately selected
 opaque shader. Its resident metadata participates in the checked memory budget.
-The patched source tree is `b9a23a53676b7a02c49c59cba7349b66679f7319`, on
+The patched source tree is `2146ec10b7f8f21ddedb23ab375b343ecfcf2050`, on
 top of the draw-receipt candidate above. Cafe target `cargo check` passed; this
 is not a completed native package or a physical speed result.
 
