@@ -347,14 +347,15 @@ static bool render_pair(Fixture *f, unsigned arm, unsigned level, unsigned order
          if (f->stage.copy_pending) return false;
       }
    }
-   const OSTime prior = GX2GetLastSubmittedTimeStamp();
    WHBGfxFinishRender();
-   const OSTime submitted = GX2GetLastSubmittedTimeStamp();
-   const OSTime retired = GX2GetRetiredTimeStamp();
-   if (submitted <= prior || submitted <= 0 || retired < submitted) {
+   /* WHB can finish an already-submitted stream without advancing the
+    * pre-wait counter. Prove a fresh tail after presentation instead. */
+   const TailReceipt tail = queue_tail(&f->stage.marker, f->stage.last_cycle);
+   if (!tail.complete) {
       OSReport("GX2 ReZ pair retirement unverified\n");
       return false;
    }
+   f->stage.last_cycle = tail.cycle;
    f->pair_open = false;
    if (clocks) for (unsigned out = 0; out < OUTPUTS; ++out)
       clocks[out] = elapsed_cycles(f,out);

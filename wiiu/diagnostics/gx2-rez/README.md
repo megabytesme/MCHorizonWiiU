@@ -108,3 +108,13 @@ passed the 28 Cemu visual records; Cemu could not supply timing values. Its
 WUHB is `c57aedfd45860f9f45de1b87bfff8412aa37867831a1f688985b39db57949984`.
 Artifacts and the emulator receipt are mirrored under
 `gx2-rez-fence-20261204`. Hardware qualification remains pending.
+
+The pair-retirement check also used a pre-wait counter comparison. A further
+revision queues a fresh completion marker after presentation before consuming
+the timing samples. It passed the host completion and draw-stream checks and
+all 28 Cemu visual records. Its RPX SHA-256 is
+`e50177b33e6cae7d1efb6060595df23cca1d4ef7bbabb03f49389f37cf182ee5` and
+its WUHB SHA-256 is
+`52efdf7eb2eba85c07475ed207c0e769f8b062e212120b33ade8e6f14a3f46bf`.
+Evidence is mirrored under `gx2-rez-pair-fence-20261204`. This is the staged
+fixture; actual hardware timing remains unmeasured.
