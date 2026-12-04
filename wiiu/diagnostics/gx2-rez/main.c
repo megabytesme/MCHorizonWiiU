@@ -1,5 +1,5 @@
 #include "terrain.h"
-#include "../gx2-explicit-readback/retire.h"
+#include "readback/retire.h"
 
 #include <coreinit/memdefaultheap.h>
 #include <gx2/context.h>
@@ -351,7 +351,6 @@ static bool render_pair(Fixture *f, unsigned arm, unsigned level, unsigned order
    WHBGfxFinishRender();
    const OSTime submitted = GX2GetLastSubmittedTimeStamp();
    const OSTime retired = GX2GetRetiredTimeStamp();
-   stage_observe(&f->stage,submitted,retired);
    if (submitted <= prior || submitted <= 0 || retired < submitted) {
       OSReport("GX2 ReZ pair retirement unverified\n");
       return false;

@@ -83,3 +83,28 @@ records for the exact RPX. The wrong shader changed 97,682 TV pixels and
 | --- | --- |
 | RPX | `447cebc7da487815f9d6055173fd625e543f3a224007720df079ccc2cac2f93e` |
 | WUHB | `6d02dc235b9477daa6f53881eabc03eaaa04ea0bf44a460a10b35aa071a01995` |
+
+## Physical readback failure
+
+A rebuilt fixture with RPX SHA-256
+`baac8b29243b0e4381b2b2b9d49a44e3089767b9a300ef086de08e03d3f93fd4`
+passed the host draw-stream control and Cemu parity, but its physical stock
+readback returned status 6 before any Re-Z comparison. The fence receipt was
+`before=4 submitted=4 retired=5 complete=1`. The old check incorrectly
+required the pre-wait submitted counter to advance. This is the same failure
+pattern previously observed in the HiZ fixture; it provides no Re-Z parity or
+timing result. The serial capture SHA-256
+`914c995e49f1911f6ea38ce60f0616a214edbc7b5e6be2574f0ab8a4c832cb94`
+is mirrored under `physical-2026-12-04-rez-readback-failure`.
+
+The revised fixture queues a fresh bottom-cycle marker after each readback,
+waits for the GPU and checks the post-wait retirement. When the marker is
+unavailable, it accepts only a separately advanced flushed submission that
+has fully retired. The host test covers the observed counter pattern, a
+missing marker with stale counters, timeout, and stale or lagging retirement.
+The rebuilt RPX
+`9e8a2cb07f232c17ffd375d294088271111794ee60f09d8df2f01a1e34a28359`
+passed the 28 Cemu visual records; Cemu could not supply timing values. Its
+WUHB is `c57aedfd45860f9f45de1b87bfff8412aa37867831a1f688985b39db57949984`.
+Artifacts and the emulator receipt are mirrored under
+`gx2-rez-fence-20261204`. Hardware qualification remains pending.
