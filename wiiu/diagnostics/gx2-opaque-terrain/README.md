@@ -59,3 +59,25 @@ does it qualify the shader on Wii U. The RPX and logs are mirrored under
 `opaque-parity-fixture-20261204`.
 The fixture uses the older readback fence and is intended for Cemu only;
 do not treat it as a physical test without updating that fence.
+
+## Ordered mixed-section experiment
+
+`ordered_runs.rs` partitions the original quad stream into at most 16
+contiguous material runs. A quad receives the opaque shader only if all four
+vertices carry the opaque flag. Invalid or more fragmented streams fall back
+to the ordinary draw; no quad is moved. `rc70-ordered-opaque-runs.patch`
+integrates this behind `gx2-opaque-runs.enable` and the separately selected
+opaque shader. Its resident metadata participates in the checked memory budget.
+The patched source tree is `b9a23a53676b7a02c49c59cba7349b66679f7319`, on
+top of the draw-receipt candidate above. Cafe target `cargo check` passed; this
+is not a completed native package or a physical speed result.
+
+`build.sh SOURCE NEW_DIRECTORY ordered` builds a fixed mixed-section fixture.
+It compares an unsplit stock draw to the ordered shader runs, and includes
+wrong-shader and reversed equal-depth order controls. RPX SHA-256 is
+`b4752154c17075a7f1dcc31aa548dfe9c35ec05282df970002ab9e401c8f8c9d`.
+The exact RPX passed all 20 full-output checks in Cemu Vulkan and OpenGL:
+ordered runs matched stock; each deliberate fault changed pixels. This does
+not prove live-game parity or a speedup. Fixture and emulator logs are
+mirrored under `ordered-opaque-parity-20261204`. The fixture retains the older
+Cemu-only readback fence and is not qualified for hardware.

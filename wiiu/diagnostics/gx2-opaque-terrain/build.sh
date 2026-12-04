@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 2 )); then
-    printf 'Usage: %s ASSEMBLED_RC68_SOURCE NEW_BUILD_DIRECTORY\n' "$0" >&2
+if (( $# < 2 || $# > 3 )); then
+    printf 'Usage: %s ASSEMBLED_SOURCE NEW_BUILD_DIRECTORY [ordered]\n' "$0" >&2
     exit 2
 fi
 fixture="$(cd "$(dirname "$0")" && pwd -P)"
+case "${3:-basic}" in
+    basic) fixture_source="$fixture/fixture.c" ;;
+    ordered) fixture_source="$fixture/ordered_fixture.c" ;;
+    *) echo 'Unknown fixture mode' >&2; exit 2 ;;
+esac
 terrain="$(realpath "$1")/wiiu/gx2_terrain"
 readback="$fixture/../gx2-explicit-readback"
 clear="$fixture/../gx2-tiled-terrain-atlas"
@@ -32,7 +37,7 @@ done
 powerpc-eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -D__WIIU__ -mcpu=750 -meabi -mhard-float \
     -ffunction-sections -fdata-sections -I"$wut/include" -I"$terrain" -I"$readback" \
     -specs="$wut/share/wut.specs" -L"$wut/lib" -Wl,--gc-sections \
-    "$fixture/fixture.c" stock.o opaque.o test_color.o -lwut -o opaque-parity.elf
+    "$fixture_source" stock.o opaque.o test_color.o -lwut -o opaque-parity.elf
 elf2rpl opaque-parity.elf opaque-parity.rpx
 readrpl -h -c -f opaque-parity.rpx >readrpl.txt
 sha256sum opaque-parity.rpx stock.gsh opaque.gsh test_color.gsh
