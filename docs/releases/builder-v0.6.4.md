@@ -18,8 +18,9 @@ The [managed builder guide](../builder.md#retain-completed-managed-workspaces)
 describes enrollment and the standalone command. The
 [development source inventory](../../catalog/builder-source-v0.6.4.json)
 records Git-canonical hashes for the candidate's builder sources. The hosted
-0.6.0 recipe contract still applies. Catalog-driven builds require an approved
-catalog entry for the builder version. The 0.6.4 candidate is unpinned.
+0.6.0 recipe contract still applies. The unsigned development catalog pins
+0.6.4; catalog-driven builds still require the selected historical client
+inventory to match.
 
 Ubuntu WSL fixture tests cover real systemd service closure, NTFS package
 verification, applied retention and rejection of bind-mounted aliases. Native
