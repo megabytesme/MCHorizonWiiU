@@ -13,8 +13,9 @@ WSL both reopen and verify the published files. The package and distribution
 image may share a physical disk.
 
 The [managed builder guide](../builder.md#build-hosted-nightly-in-a-managed-workspace)
-describes the direct Nightly command. The catalog-driven workflow and desktop
-require a future approved 0.6.3 catalog entry. The candidate retains the
+describes the direct Nightly command. The unsigned development catalog pins
+0.6.3; catalog-driven builds still require the selected historical client
+inventory to match. The candidate retains the
 hosted 0.6.0 recipe contract. The [development source inventory](../../catalog/builder-source-v0.6.3.json)
 records Git-canonical source hashes.
 
