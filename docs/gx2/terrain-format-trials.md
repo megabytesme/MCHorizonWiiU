@@ -227,6 +227,18 @@ and both fixed texture phases. Both backends passed all 40 records,
 including an independently visible wrong-sprite control. Physical pixel
 parity and performance remain separate. [Paired atlas fixture](../../wiiu/diagnostics/gx2-atlas-parity/README.md)
 
+For RC70 hosted gameplay, the terrain initialization path builds a packed
+`TerrainAtlasLayout` and requires `horizon_gx2_terrain_set_sprite_grid` to
+succeed before using the terrain resource. That setter requires a cell size
+above two, and the bind path supplies `uMaterial.y = cell_size - 2`, making
+the stock shader select atlas coordinates for that resource. The generic C
+terrain API can also create a resource without setting a sprite grid, in which
+case `uMaterial.y` is zero and the stock shader selects ordinary UVs. A future
+packed-only gameplay trial therefore needs a guarded packed-atlas selection
+and an ordinary-UV fallback; replacing the generic shader everywhere would
+break that API contract. This source reasoning establishes the selection
+precondition only, not physical parity or a GPU speedup.
+
 An isolated Cemu copy of RC 69 replaced only the stock terrain GFD with
 the 126-dword gutter trial. It loaded the original saved view at fixed
 75%, reached 100 sections per display and saved the expected movement.
