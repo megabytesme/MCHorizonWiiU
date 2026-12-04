@@ -67,6 +67,13 @@ After the stationary dwell, the GamePad images matched; six TV pixels differed
 in a 3-by-2 region, with the cause unresolved. An earlier control failed its
 movement check using forward movement; the fresh paired runs used backward.
 
+The longest consecutive 153-section, complete 75% profile cohorts were
+323 control frames over 24.438 seconds (13.176 pairs/s) and 725 trial frames
+over 34.643 seconds (20.899 pairs/s). These are single short emulator windows;
+section counts do not prove the same complete scene, and the difference does
+not establish causation or a physical speedup. The paired analysis receipt
+SHA-256 is `45b002fe7e51a19a1e6fa8a867bbd1de9dca99f2534e998e5d8faa41d80d7991`.
+
 This is Cemu evidence only. Hosted exact parity, the error fallback, Wii U
 shader behavior and performance remain unqualified. In particular, no physical
 speedup is claimed. Package, recipe, patch, input inventories, logs, profile
