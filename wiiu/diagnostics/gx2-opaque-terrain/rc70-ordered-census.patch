@@ -1,0 +1,90 @@
+--- a/wiiu/gx2_terrain/terrain.c
++++ b/wiiu/gx2_terrain/terrain.c
+@@ -1,6 +1,7 @@
+ #include "terrain.h"
+ #include <math.h>
+ #include <stdlib.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <coreinit/cache.h>
+ #include <coreinit/debug.h>
+@@ -61,6 +62,10 @@
+    uint32_t clear_fog_atlas_offset;
+    bool opaque_bound, clear_fog_bound;
+    uint32_t opaque_width, opaque_height, opaque_reported_width[2];
++   struct {
++      uint32_t width, height, calls, next_report, range_calls, packets;
++      uint64_t quads, opaque_quads;
++   } census[2];
+ #endif
+    GX2Texture lightmap;
+    GX2Sampler lightmap_sampler;
+@@ -879,6 +884,43 @@
+    return true;
+ }
+ 
++#ifdef HORIZON_GX2_CLEAR_FOG
++static void opaque_census(HorizonGx2Terrain *t, uint32_t quads, uint32_t packets, bool range)
++{
++   static int enabled = -1;
++   if (enabled < 0) {
++      FILE *f = fopen("/vol/external01/wiiu/apps/HorizonWiiU/gx2-opaque-run-census.enable", "rb");
++      enabled = f != NULL;
++      if (f) fclose(f);
++   }
++   if (!enabled || !quads || !t->opaque_width || !t->opaque_height ||
++       t->clear_fog_bound || t->near_fog_solid) return;
++   for (unsigned i = 0; i < 2; ++i) {
++      if (t->census[i].width && (t->census[i].width != t->opaque_width ||
++          t->census[i].height != t->opaque_height)) continue;
++      if (!t->census[i].width) {
++         t->census[i].width = t->opaque_width;
++         t->census[i].height = t->opaque_height;
++         t->census[i].next_report = 512;
++      }
++      t->census[i].calls++;
++      t->census[i].range_calls += range;
++      t->census[i].packets += packets;
++      t->census[i].quads += quads;
++      if (t->opaque_bound) t->census[i].opaque_quads += quads;
++      if (t->census[i].calls >= t->census[i].next_report) {
++         OSReport("Horizon GX2 opaque run census width=%u height=%u calls=%u range_calls=%u packets=%u quads=%llu opaque_quads=%llu\n",
++                  t->census[i].width, t->census[i].height, t->census[i].calls,
++                  t->census[i].range_calls, t->census[i].packets,
++                  (unsigned long long)t->census[i].quads,
++                  (unsigned long long)t->census[i].opaque_quads);
++         t->census[i].next_report += 512;
++      }
++      return;
++   }
++}
++#endif
++
+ int horizon_gx2_terrain_draw_bound(HorizonGx2Terrain *t, HorizonGx2TerrainSection *s,
+                                   const float clip_rows[16], const float section_origin[4])
+ {
+@@ -892,6 +934,11 @@
+    else
+       horizon_gx2_terrain_draw_quads(t, s->vertex_count);
+ #ifdef HORIZON_GX2_CLEAR_FOG
++   if (!translucent) {
++      uint32_t q = s->vertex_count / 4;
++      opaque_census(t, q, (q + TERRAIN_INDEX_QUADS - 1) / TERRAIN_INDEX_QUADS, false);
++   }
++
+    if (!translucent && t->opaque_bound && !t->clear_fog_bound &&
+        t->opaque_width != t->opaque_reported_width[0] &&
+        t->opaque_width != t->opaque_reported_width[1]) {
+@@ -1052,6 +1099,12 @@
+    if (!bind_section(t, s, clip_rows, section_origin)) return -1;
+    for (uint32_t i = 0; i < range_count; ++i)
+       terrain_draw_indexed_range(&t->quad_indices, ranges[i][0], ranges[i][1]);
++#ifdef HORIZON_GX2_CLEAR_FOG
++   for (uint32_t i = 0; i < range_count; ++i) {
++      uint32_t q = ranges[i][1];
++      opaque_census(t, q, (q + TERRAIN_INDEX_QUADS - 1) / TERRAIN_INDEX_QUADS, true);
++   }
++#endif
+    return 0;
+ }
+ 

@@ -98,3 +98,28 @@ nor identify the source of differences. Matching section counts alone also do
 not establish identical work: the 215-section cohorts differed by 48 indices.
 No speedup is claimed. Package, source recipe, logs, profiles and screenshots
 are mirrored under `ordered-opaque-candidate-20261204`.
+
+### Ordered-run coverage and submission census
+
+The separately marked `rc70-ordered-census.patch` counts submitted solid
+quads and indexed packets by output. This instrumentation adds CPU work and
+logging, so its timings are not performance results. A native relink using
+the unchanged ordered-run Rust archive produced RPX SHA-256
+`d13371b0db02334d603abef0605db56dd7c08e66970dafcae0472f737d2d9307`
+and WUHB SHA-256
+`84b663029e1e44398d528e0cf53b7c9c0b006c00d16361ecbad6a379833117a1`.
+The WUHB contains the exact RPX, and the code-heap inspection passed.
+
+Same-package Cemu control and ordered runs used identical input inventories,
+screen effects and opaque shading, with only the ordered marker differing.
+Both reached 101 sections per output, moved, saved and recovered the heap;
+the trial reported ordered runs on both outputs. During the stationary
+interval, the control counted 41,237,873 solid quads and 113,152 packets per
+output, with 25.93% of quads using the opaque shader. The trial counted
+36,714,462 quads and 381,952 packets per output, with 88.03% opaque. That is
+approximately 3.8 times as many packets per quad. Counts span cumulative
+report boundaries and the live scenes are not identical, so these figures
+indicate a substantial submission tradeoff rather than a matched speed test.
+Actual hardware speed and live-game pixel parity remain unqualified. The
+diagnostic package, build record, logs and analysis are mirrored under
+`ordered-opaque-census-20261204`; it is not the gameplay candidate.
