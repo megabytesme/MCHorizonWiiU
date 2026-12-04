@@ -133,3 +133,31 @@ overlaps; include a bounded camera move and normal save/exit. Record the RC70
 rollback package and restore it after the experiment. If admission, matching,
 visual correctness or lifecycle evidence is missing, retain the result as
 unqualified rather than attributing a timing difference to the trial.
+
+
+## Physical control and marker-on comparison — 4 December
+
+Both arms used WUHB `57690768d5d0ebdfdb5545b66814f230bc12c49e7285b21a73d77df6b55b85d6`,
+fixed 75%, DRS off, render distance 6, simulation distance 5, the same saved
+view, the screen-effects marker and the instance's Minimized-only inactivity
+setting. The user reported correct TV and GamePad visuals and normal save
+and exit in both arms. The marker-on serial reported 215 automatic commands
+and approximately 482,500 omitted logical indices on each output.
+
+Forty consecutive approximately two-second serial windows per arm reported
+215 sections per display, zero partial presentations and zero sampled omission
+masks. Control windows `t_ms=179140–258113` contain 1,526 pairs over 80.980 s
+(18.844 pairs/s); marker-on windows `t_ms=88381–167470` contain 1,290 pairs
+over 81.131 s (15.900 pairs/s). Each interval reported nine section uploads,
+with 1,624,064 control bytes and 1,761,088 trial bytes. These are sampled
+section counts, not proof of identical geometry, scene timing or workload.
+The control's frame ring rolled over before shutdown, so per-frame percentiles
+for that requested interval are unavailable. The trial's longest retained
+complete 215-section cohort was sequences 4344–6467, 2,124 frames over
+127.272 s at 16.681 pairs/s, with frame-interval median/p95/p99
+53.313/85.913/90.091 ms. A single differing-workload A/B is not proof of
+causation, but it supplies no evidence for promoting the candidate.
+
+Raw profiles, serial logs and report receipts are source-hash verified on
+C: and J: under `physical-2026-12-04-quad-{control,trial}-minimized`. The
+verified RC70 package was restored and both trial markers were removed.
