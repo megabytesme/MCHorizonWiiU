@@ -1,0 +1,92 @@
+diff --git a/wiiu/loading_host/CMakeLists.txt b/wiiu/loading_host/CMakeLists.txt
+index 9bad7c2..72958ca 100644
+--- a/wiiu/loading_host/CMakeLists.txt
++++ b/wiiu/loading_host/CMakeLists.txt
+@@ -53,6 +53,22 @@ add_custom_command(OUTPUT "${TERRAIN_OPAQUE_GFD_OBJECT}"
+    VERBATIM)
+ set_source_files_properties("${TERRAIN_OPAQUE_GFD_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+ 
++# Experimental packed-atlas program; selected only after a packed layout is prepared.
++file(READ "${TERRAIN_OPAQUE_SOURCE}" terrain_packed_source)
++string(REPLACE "max(uMaterial.y, 1.0)" "uMaterial.y" terrain_packed_source "${terrain_packed_source}")
++string(REPLACE "mix(vUv.xy, atlas_uv, step(1.0, uMaterial.y))" "atlas_uv" terrain_packed_source "${terrain_packed_source}")
++file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/terrain_packed.frag" CONTENT "${terrain_packed_source}")
++set(TERRAIN_PACKED_GFD_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/terrain_packed_gfd.o")
++add_custom_command(OUTPUT "${TERRAIN_PACKED_GFD_OBJECT}"
++   COMMAND "${CAFEGLSL_COMPILER_EXECUTABLE}" -vs "${TERRAIN_VERTEX_SOURCE}"
++           -ps terrain_packed.frag -o terrain_packed.gsh
++   COMMAND "${POWERPC_OBJCOPY_EXECUTABLE}"
++      -I binary -O elf32-powerpc -B powerpc:common terrain_packed.gsh terrain_packed_gfd.o
++   DEPENDS "${TERRAIN_VERTEX_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/terrain_packed.frag"
++   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
++   VERBATIM)
++set_source_files_properties("${TERRAIN_PACKED_GFD_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
++
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TERRAIN_VERTEX_SOURCE}")
+ file(READ "${TERRAIN_VERTEX_SOURCE}" terrain_vertex_source)
+ string(REPLACE "#version 330\n" "#version 330\n#define HORIZON_TERRAIN_ATLAS_CELLS 1\n"
+@@ -282,7 +298,7 @@ set_source_files_properties("${WORLD_SCALE_GFD_OBJECT}" "${STOCK_SKY_GFD_OBJECT}
+ add_library(horizon_wiiu_loading_host STATIC
+    loading_host.c gx2_profile.c worker_schedule.c swkbd_bridge.cpp outline.c world_scale.c crumbling.c hand.c
+    stock_sky.c precipitation.c sky_bodies.c stars.c end_sky.c lightning.c world_border.c
+-   "${HUD_GFD_OBJECT}" "${PANORAMA_GFD_OBJECT}" "${TERRAIN_GFD_OBJECT}" "${TERRAIN_OPAQUE_GFD_OBJECT}"
++   "${HUD_GFD_OBJECT}" "${PANORAMA_GFD_OBJECT}" "${TERRAIN_GFD_OBJECT}" "${TERRAIN_OPAQUE_GFD_OBJECT}" "${TERRAIN_PACKED_GFD_OBJECT}"
+    "${TERRAIN_HALF_GFD_OBJECT}" "${TERRAIN_ATLAS_CELLS_GFD_OBJECT}" "${TERRAIN_CENTERED_GFD_OBJECT}"
+    "${OUTLINE_GFD_OBJECT}" "${WORLD_SCALE_GFD_OBJECT}" "${CRUMBLING_GFD_OBJECT}" "${HAND_GFD_OBJECT}" "${MODEL_OVERLAY_GFD_OBJECT}"
+    "${STOCK_SKY_GFD_OBJECT}" "${PRECIPITATION_GFD_OBJECT}" "${SKY_BODIES_GFD_OBJECT}" "${STARS_GFD_OBJECT}"
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index be7d432..8f7daf1 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -225,6 +225,7 @@ extern "C" {
+     fn horizon_loading_host_panorama_gfd(length: *mut usize) -> *const u8;
+     fn horizon_loading_host_terrain_gfd(length: *mut usize) -> *const u8;
+     fn horizon_loading_host_opaque_terrain_gfd() -> *const u8;
++    fn horizon_loading_host_packed_terrain_gfd() -> *const u8;
+     fn horizon_loading_host_centered_terrain_gfd() -> *const u8;
+     fn horizon_loading_host_half_terrain_gfd() -> *const u8;
+     fn horizon_loading_host_atlas_cell_terrain_gfd() -> *const u8;
+@@ -2086,6 +2087,19 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+                         (create(stock)?, TerrainEncoding::Stock)
+                     }
+                 }
++            } else if std::path::Path::new(
++                "/vol/external01/wiiu/apps/HorizonWiiU/gx2-packed-atlas.enable",
++            ).is_file() {
++                match create(unsafe { horizon_loading_host_packed_terrain_gfd() }) {
++                    Ok(native) => {
++                        unsafe { OSReport(c"Horizon GX2 packed atlas shader selected\n".as_ptr()); }
++                        (native, TerrainEncoding::Stock)
++                    }
++                    Err(_) => {
++                        unsafe { OSReport(c"Horizon GX2 packed atlas unavailable, using stock\n".as_ptr()); }
++                        (create(stock)?, TerrainEncoding::Stock)
++                    }
++                }
+             } else {
+                 (create(stock)?, TerrainEncoding::Stock)
+             };
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index e98353c..0fd1b44 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -30,6 +30,7 @@ extern const uint8_t _binary_panorama_gsh_end[];
+ extern const uint8_t _binary_terrain_gsh_start[];
+ extern const uint8_t _binary_terrain_gsh_end[];
+ extern const uint8_t _binary_terrain_opaque_gsh_start[];
++extern const uint8_t _binary_terrain_packed_gsh_start[];
+ extern const uint8_t _binary_terrain_centered_gsh_start[];
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ extern const uint8_t _binary_terrain_near_fog_gsh_start[];
+@@ -92,6 +93,11 @@ const uint8_t *horizon_loading_host_half_terrain_gfd(void)
+    return _binary_terrain_half_gsh_start;
+ }
+ 
++const uint8_t *horizon_loading_host_packed_terrain_gfd(void)
++{
++   return _binary_terrain_packed_gsh_start;
++}
++
+ const uint8_t *horizon_loading_host_opaque_terrain_gfd(void)
+ {
+    return _binary_terrain_opaque_gsh_start;

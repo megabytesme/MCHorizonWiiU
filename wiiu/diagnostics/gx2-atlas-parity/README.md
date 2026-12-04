@@ -40,3 +40,35 @@ The software receipt has SHA-256
 This verifies the supplied cases. Native pixel parity in more general
 geometry and timing on Wii U remain open.
 [Terrain shader qualification](../../../docs/gx2/terrain-format-trials.md#stock-point-atlas-addressing)
+
+
+## Local hosted gameplay candidate
+
+`rc70-packed-gameplay.patch` is an opt-in local experiment, not a released
+shader. It applies to RC70 tree `8fb25bfa7cf09cb45895fe56205e74a52b379312`
+and yields `837cf44c516ee557ea96f9e3b4a84cfd83c27241`. The marker
+`gx2-packed-atlas.enable` selects the packed-only clamped shader during
+hosted packed terrain initialization. Without the marker, or when candidate
+initialization fails, that path selects the ordinary shader. Centered-light
+selection takes precedence. The independent generic terrain API remains
+unchanged. The failure fallback has not been forced in a hosted test.
+
+A separate Cafe 1.1.1 candidate built and passed output verification; its
+embedded candidate GFD matched the fixture binary. RPX SHA-256 is
+`f8e6c29fff629f2dde593941f8557681ac8edb2c37fd98ce7a809ce49132416f`
+and WUHB SHA-256 is
+`9701d92fc33b5651e124119f9af04ff615b8d171f8ffd1e626da282c1c81e036`.
+The same RPX completed fresh multicore Cemu saved-world lifecycles with the
+marker off and on, using identical input inventories. Both drew at least 100
+sections per display, produced nonzero audio, moved, saved and recovered the
+bulk heap. Serial confirmed shader selection in the trial and no selection in
+the control. Initial gameplay screenshots matched exactly on both outputs.
+After the stationary dwell, the GamePad images matched; six TV pixels differed
+in a 3-by-2 region, with the cause unresolved. An earlier control failed its
+movement check using forward movement; the fresh paired runs used backward.
+
+This is Cemu evidence only. Hosted exact parity, the error fallback, Wii U
+shader behavior and performance remain unqualified. In particular, no physical
+speedup is claimed. Package, recipe, patch, input inventories, logs, profile
+captures and screenshots are verified on C: and J: under
+`rc70-atlas-shader-reproduction-20261204`.
