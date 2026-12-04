@@ -157,3 +157,16 @@ does not validate hardware HiZ. Package and evidence are mirrored under
 `rc70-hiz-bulk-candidate-20261204`. The distinct standalone fixture WUHB
 `edae2bcd149dcce33a5a354804f55ea9e27050f6a43775ffa0646b7ae88a631f`
 is staged for a physical allocation and pixel-parity check.
+
+The physical bulk-heap fixture initialized its 224 MiB bulk heap and passed
+the stock readbacks and deliberate depth controls, but again reported zero
+HiZ bytes and failed before an enabled HiZ comparison. Its logging does not
+identify which bulk admission or configuration branch returned zero. The user
+observed the pattern change once, then return to its original colors, and did
+not see the fixture exit; serial reports the fixture failure and application
+exit. The capture SHA-256 is
+`2a3fcc2281f1c5d5431aae22969e15c2825f2afbb935dc4bf7fc032e43324ad4`,
+mirrored under `physical-2026-12-04-hiz-bulk-fixture`. The RC70 gameplay
+package remained intact. This result establishes neither HiZ parity nor a
+performance improvement; defer further console trials on this path until
+independent evidence identifies a viable change.
