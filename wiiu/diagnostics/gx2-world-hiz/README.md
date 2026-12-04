@@ -68,3 +68,25 @@ gameplay package. Match pose, resolution, visible terrain and indices,
 screen-effect completion, and inactivity settings before comparing pass
 intervals and complete presentation cadence. The HiZ byte receipt identifies
 attachment configuration and does not measure depth rejection or performance.
+
+
+## First physical fixture — readback failure
+
+The initial physical WUHB `3db545fe707137cb27f9d0e800477fafc3b2be414765d5a1cb0fecbce009a969`
+failed during the stock TV readback before any HiZ pair was allocated. The
+serial receipt reports `before=6 submitted=6 retired=7 complete=1` followed
+by readback status 6 (`READ_COPY_FENCE`). That failure supplies no HiZ parity
+or performance result. The user observed a cyan TV square and yellow GamePad
+square; those colors and the different grids are intentional per-output
+controls in the fixture source. The serial capture SHA-256 is
+`d4291d9a8687ee096f2f63ed43289673d9f680018e90cbc9cc4b658874b35689`;
+it and the user's photo are hash-verified on C: and J: under
+`physical-2026-12-04-hiz-fixture-failed`.
+
+A revised fixture uses a fresh post-copy GPU completion marker and retains
+buffers until completion is proven. Its host tests cover the observed counter
+pattern and rejection paths. Its WUHB
+`6ae7553080741cb001469babd48103e5cf8a50359e20ecf6b9c47fc7706f8c14`
+is separately staged for physical qualification; no result is assumed.
+The revised fixture source and tests remain in the verified private artifact
+`rc70-world-hiz-fence-20261204` pending physical qualification.
