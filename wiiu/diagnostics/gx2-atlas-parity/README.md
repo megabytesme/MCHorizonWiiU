@@ -93,3 +93,28 @@ passed all 40 comparisons and the fixture. An initial run with asynchronous
 shader compilation failed the affine control during shader warmup; it is not
 used as a parity result. This synthetic test does not reproduce the saved-world
 draw or settle the six-pixel gameplay discrepancy.
+
+## Physical same-package comparison
+
+The marker-off control and marker-on trial used WUHB SHA-256
+`9701d92fc33b5651e124119f9af04ff615b8d171f8ffd1e626da282c1c81e036`.
+Serial confirmed the packed shader was selected in the trial. The user
+reported correct TV and GamePad output and normal save and exit for both.
+The instance used Full Performance, fixed 75% scale, DRS off, distances 6/5,
+and the minimized-only inactivity setting. Both runs sampled 215 terrain
+sections per output.
+
+The matching approximately 54.8-second windows at session times 115689–168479
+ms (control) and 115361–168150 ms (trial) measured 16.489 and 17.162 paired
+submissions per second, respectively. These are not complete-pass measurements:
+the screen-effects bit `0x200` was omitted, and 902/904 and 941/941 paired
+submissions were partial. The runs uploaded 4 and 8 sections respectively;
+equal sampled section counts do not establish identical workloads. The roughly
+4.1% difference is exploratory and does not establish a physical speedup or
+qualify the shader. The control had a separate 46.7-second complete-pass window
+at 16.238 paired submissions per second, but the trial has no corresponding
+complete-pass window at the same sampled section count. The six-pixel Cemu
+discrepancy remains unresolved. Captures, profiles and reports are mirrored on
+C: and J: under `physical-2026-12-04-atlas-control` and
+`physical-2026-12-04-atlas-trial`. The previously verified RC70 package was
+restored and the marker removed after the trial.
