@@ -1,5 +1,18 @@
 # Wii U active engineering goal
 
+> **4 December checkpoint:** The programme is active and the 60 FPS objective
+> remains unmet. The current verified SD rollback is RC70; the physical
+> 205-section stock/24-byte/20-byte results were 17.782/17.623/17.905 paired
+> submissions per second, with incomplete-pass limitations. Native Cafe 1.1.1
+> reconstruction works as a separately identified candidate; it is not the
+> missing historical 1.1.0 compiler. Prioritise corrected Re-Z qualification,
+> opaque terrain correctness and meaningful frame-time reductions. The
+> historical status, queues and pending labels below describe earlier dates;
+> use the [session handover](session-handover-2026-12-04.md),
+> [architect briefing](graphics-architect-briefing-2026-12-04.md) and
+> machine-readable checkpoint for the current state. Maintain the security
+> hold, independent outputs and world integrity; defer splitscreen work.
+
 Status active. Baseline verified on 26 November 2026. Canonical development is on
 `megabytesme/MCHorizonWiiU:main`; the programme started at
 `deb2e4dcb73976abcc432ab6986ebceb647c2619`. The measured candidate remains

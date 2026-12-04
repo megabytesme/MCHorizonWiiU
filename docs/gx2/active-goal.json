@@ -935,5 +935,36 @@
       "previous_run_id_rejected": true
     },
     "exact_package_runtime": "pending"
+  },
+  "checkpoint_2026_12_04": {
+    "status": "active_and_unmet",
+    "handover": "session-handover-2026-12-04.md",
+    "architect_briefing": "graphics-architect-briefing-2026-12-04.md",
+    "security_hold": "pending_separate_review",
+    "historical_toolchain": "1.1.0_archive_unavailable",
+    "reconstructed_toolchain": "1.1.1_candidate_independent_host_qualification_pending",
+    "sd_rc70_wuhb_sha256": "b97e7de16f8c4888927e8a8f9f3abeb8e3bf578179f727294acf47bb6f472d29",
+    "physical_205_section_pairs_per_second": {
+      "stock": 17.782,
+      "compact24": 17.623,
+      "compact20": 17.905,
+      "qualification": "one_cohort_incomplete_pass_limitations"
+    },
+    "rez_wuhb_sha256": "52efdf7eb2eba85c07475ed207c0e769f8b062e212120b33ade8e6f14a3f46bf",
+    "rez_physical_timing": "pending_timestamp_audit",
+    "bounded_span_native_build": "in_progress_at_checkpoint_check_process_and_log",
+    "shared_fixture_timestamp_audit": "incomplete_no_new_physical_tests",
+    "opaque_shader_live_parity": "unresolved",
+    "ordered_opaque_runs": "host_and_cemu_only_hardware_speed_unknown",
+    "grouped_overlap": "direct_tv_visual_ok_matched_sustained_performance_pending",
+    "priorities": [
+      "corrected_rez",
+      "opaque_shader_correctness",
+      "bounded_opaque_span",
+      "geometry_visibility",
+      "cpu_gpu_overlap",
+      "streaming"
+    ],
+    "splitscreen": "deferred"
   }
 }
