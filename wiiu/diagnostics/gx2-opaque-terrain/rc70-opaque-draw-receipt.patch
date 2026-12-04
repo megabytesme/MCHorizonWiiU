@@ -1,0 +1,38 @@
+--- a/wiiu/gx2_terrain/terrain.c
++++ b/wiiu/gx2_terrain/terrain.c
+@@ -60,6 +60,7 @@
+    GX2VertexShader *clear_fog_vertex;
+    uint32_t clear_fog_atlas_offset;
+    bool opaque_bound, clear_fog_bound;
++   uint32_t opaque_width, opaque_height, opaque_reported_width[2];
+ #endif
+    GX2Texture lightmap;
+    GX2Sampler lightmap_sampler;
+@@ -775,6 +776,8 @@
+    t->near_fog_solid = t->near_fog_pixel && !translucent && pixel == &t->pixel;
+    t->opaque_bound = pixel == &t->opaque_pixel;
+    t->clear_fog_bound = false;
++   t->opaque_width = target_width;
++   t->opaque_height = target_height;
+ #endif
+    t->half_active = false;
+    t->half_allowed = !translucent && pixel == &t->pixel && !t->legacy_attributes &&
+@@ -888,6 +891,18 @@
+       terrain_draw_sorted(s);
+    else
+       horizon_gx2_terrain_draw_quads(t, s->vertex_count);
++#ifdef HORIZON_GX2_CLEAR_FOG
++   if (!translucent && t->opaque_bound && !t->clear_fog_bound &&
++       t->opaque_width != t->opaque_reported_width[0] &&
++       t->opaque_width != t->opaque_reported_width[1]) {
++      for (unsigned i = 0; i < 2; ++i) if (!t->opaque_reported_width[i]) {
++         t->opaque_reported_width[i] = t->opaque_width;
++         OSReport("Horizon GX2 opaque shader draw width=%u height=%u vertices=%u\n",
++                  t->opaque_width, t->opaque_height, s->vertex_count);
++         break;
++      }
++   }
++#endif
+    return 0;
+ }
+ 

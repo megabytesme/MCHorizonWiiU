@@ -31,3 +31,14 @@ establish parity. No physical performance or correctness claim is made.
 Build inputs, package, logs, profiles and screenshots are mirrored under
 `opaque-marker-candidate-20261204`. Keep the marker off until a controlled
 same-state comparison and actual draw activation are established.
+
+`rc70-opaque-draw-receipt.patch` adds at most one receipt per distinct target
+width after submitting an opaque-only section draw. The source tree becomes
+`3fead04c1a524356292516099e265b5f44b9ff6d`. An isolated native relink produced
+RPX `b1de2d06852d4ac1650186b80e683e9dfe8721ee326ade1c6c0d7309e3fb3810`
+and WUHB `f93b3f593eab43d23341ca9f9e4ef5123f13e00813ec99ce577cd8cb45661ede`;
+the RPX is embedded once and passes the code-heap check. In Cemu, the trial
+submitted opaque-shader draws at 1440×809 and 641×360 while screen effects
+were also submitted on both outputs; it moved, saved and exited. This proves
+submission in that emulator run, not hardware execution or image parity. The
+package and receipt are mirrored under `opaque-draw-receipt-candidate-20261204`.
