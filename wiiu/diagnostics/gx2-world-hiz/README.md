@@ -144,3 +144,16 @@ In Cemu it initialized the bulk heap, then the stock readback rejected the
 emulator's all-ones GPU-cycle sample and safely retained the resources. It
 did not reach the HiZ arm, so this is not a HiZ correctness result. The RPX,
 source archive and log are mirrored under `hiz-bulk-fixture-20261204`.
+
+The full marker-selectable gameplay candidate subsequently built with the
+separately identified Cafe 1.1.1 toolchain, and its RPX and WUHB hashes
+passed the builder's output verification. The RPX is
+`06489578f5b227c74b87594032f72ac60e15cc25573014dc6778bbbfd4ac6868`;
+the WUHB is `bfec41773911057648a88fcd1f94756eaf5f85a29c552c700060dda12358f8cd`.
+Matched-input Cemu saved-world lifecycles with the marker off and on both
+reached terrain on both displays, moved, saved, exited and recovered the bulk
+heap. The requested run reported zero HiZ bytes, so it exercised fallback and
+does not validate hardware HiZ. Package and evidence are mirrored under
+`rc70-hiz-bulk-candidate-20261204`. The distinct standalone fixture WUHB
+`edae2bcd149dcce33a5a354804f55ea9e27050f6a43775ffa0646b7ae88a631f`
+is staged for a physical allocation and pixel-parity check.
