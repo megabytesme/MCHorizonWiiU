@@ -81,3 +81,39 @@ its sorted indices. The shared 196,608-byte quad index allocation is still
 used by fallback and other native draws. The fixture measures no GX2
 bandwidth, GPU time or frame rate. Native primitive assembly and a matched
 physical throughput comparison remain open.
+
+## Local RC70-source gameplay trial
+
+`rc70-stock-terrain.patch` is a separately staged, opt-in integration trial;
+it is not part of the pinned RC70 recipe. The `gx2-automatic-quads.enable`
+marker requests automatic quads for eligible whole solid sections, with
+indexed fallbacks and sorted translucency retained. It preserves per-output
+projection and reports actual commands and omitted logical indices per view.
+The patch applies to RC70 tree `8fb25bfa7cf09cb45895fe56205e74a52b379312` and
+produces tree `86aa4caaffd461c1afbc59e93f313ac3be8c0d80`. Host dispatcher,
+marker, fallback and counter tests passed; physical primitive assembly and
+equal-depth parity still need verification.
+
+A separately identified Cafe 1.1.1 candidate built successfully. Its RPX
+SHA-256 is `3798938066df058df90feba3e42b39c75cdc54e427407693faf11060147a5d04`
+and WUHB SHA-256 is
+`57690768d5d0ebdfdb5545b66814f230bc12c49e7285b21a73d77df6b55b85d6`.
+The builder verified package hashes and code heap. The same RPX passed fresh
+Cemu multicore gameplay lifecycles with the marker off and on; input hash
+inventories matched. Both runs rendered terrain on both displays, moved,
+saved, produced nonzero audio and recovered the bulk heap. The trial reported
+163 automatic commands and 359,526 omitted logical indices on each display
+in sampled settled frames. The stationary TV and GamePad screenshots matched
+their respective controls pixel for pixel. Earlier gameplay screenshots had
+localized differences whose cause is not established; they are not a parity pass.
+
+The longest contiguous fixed-75% Cemu cohorts at 163 sections per output
+contained 233 control frames over 24.734 s and 316 trial frames over 22.883 s,
+all complete, at 9.380 and 13.766 pairs/s respectively. These are short,
+single emulator windows, not a sustained physical result or proof of a
+hardware speedup. The physical 209-section instrumentation shows a large
+solid-terrain elapsed interval, but cannot attribute it to index fetch or
+primitive assembly. Repeated matched physical control/trial windows and
+per-display pixel/depth checks are required before promotion. Verified
+package, logs, captures and input receipts are retained on C: and J: under
+`cafe-toolchain-reconstruction-2026-12-03/local-automatic-quads-cafe-1.1.1`.
