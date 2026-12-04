@@ -134,5 +134,13 @@ bounded reserve and matching release, followed by fresh correctness checks.
 preserves a 48 MiB reserve, falling back if the heap or reserve is unavailable.
 Host checks cover boundary admission, allocation failure, reserve loss after an
 allocation, matching release and paired rollback. The affected PowerPC C
-objects compile and link together. It has not been packaged, run in Cemu or
-exercised on hardware. No HiZ or frame-rate improvement is claimed.
+objects compile and link together. The gameplay candidate has not been
+packaged, run in Cemu or exercised on hardware. No HiZ or frame-rate improvement
+is claimed.
+
+A standalone fixture using the revised allocator built as RPX SHA-256
+`0329247c38be11d59785a0eaaa5326cc0eac5c2ac5c517cc8b22bc95f09ea716`.
+In Cemu it initialized the bulk heap, then the stock readback rejected the
+emulator's all-ones GPU-cycle sample and safely retained the resources. It
+did not reach the HiZ arm, so this is not a HiZ correctness result. The RPX,
+source archive and log are mirrored under `hiz-bulk-fixture-20261204`.
