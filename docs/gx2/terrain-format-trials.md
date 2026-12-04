@@ -281,6 +281,20 @@ a 21-bit coordinate quantization model on this host GPU. Native sampler
 precision and memory-performance tradeoffs still need separate tests.
 
 
+## RC70 atlas fixture reproduction — 4 December
+
+The native compiler and pinned CafeGLSL rebuilt the atlas parity fixture
+against the reconstructed RC70 terrain backend. Its stock, packed-only
+clamped and gutter GFDs matched the previously recorded shader hashes exactly.
+The resulting RPX (`32276e347c92d07e048a525c2c6866674edc93f323aeb1f2f592b77da7c29573`)
+ran in a fresh Cemu interpreter/OpenGL lab. All 40 distinct phase, material,
+arm and display records passed; positive comparisons had zero RGBA differences,
+the wrong-sprite negative changed more than one tenth of each output, and the
+guest exited normally. This qualifies only the fixture's synthetic geometry,
+not hosted gameplay, Latte pixel behavior or performance. Shader binaries,
+build log, fixture RPX and Cemu log (`365ec2b7d7ad73497bc5c164f0709383278e7e0dd0f213dc82777a07bf56c576`)
+are SHA-256 verified on C: and J: under `rc70-atlas-shader-reproduction-20261204`.
+
 ## Solid draw ordering constraint
 
 The existing native solid-display-list fixture uses the stock terrain state
