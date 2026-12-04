@@ -1,0 +1,403 @@
+diff --git a/wiiu/loading_host/tests/world_hiz_test.c b/wiiu/loading_host/tests/world_hiz_test.c
+new file mode 100644
+index 0000000..f7679cc
+--- /dev/null
++++ b/wiiu/loading_host/tests/world_hiz_test.c
+@@ -0,0 +1,121 @@
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++
++typedef struct {
++   struct { void *image; } surface;
++   void *hiZPtr;
++   uint32_t hiZSize;
++   uint32_t regs[7];
++} GX2DepthBuffer;
++
++#include "../world_hiz.h"
++
++static _Alignas(256) unsigned char storage[2][256];
++
++typedef struct {
++   unsigned attempts;
++   unsigned live;
++   unsigned fail_at;
++   unsigned unaligned_at;
++   bool reserve;
++} Heap;
++
++static uint32_t alignment = 256;
++static unsigned enable_calls;
++static unsigned ignore_enable_at;
++
++static void query(GX2DepthBuffer *view, uint32_t *size, uint32_t *align)
++{
++   *size = view->regs[0] * 64;
++   *align = alignment;
++   /* An SDK sizing side effect must stay on the sizing copy. */
++   view->regs[1] = 99;
++}
++
++static void *allocate(void *context, uint32_t size, uint32_t align)
++{
++   Heap *heap = context;
++   const unsigned slot = heap->attempts++;
++   assert(slot < 2 && size <= 256 && align == 256);
++   if (heap->attempts == heap->fail_at) return NULL;
++   heap->live |= 1u << slot;
++   return storage[slot] + (heap->attempts == heap->unaligned_at);
++}
++
++static void release(void *context, void *image)
++{
++   Heap *heap = context;
++   const unsigned slot = image == storage[1] || image == storage[1] + 1;
++   assert(image == storage[slot] || image == storage[slot] + 1);
++   assert(heap->live & (1u << slot));
++   heap->live &= ~(1u << slot);
++}
++
++static bool has_reserve(void *context)
++{
++   return ((Heap *)context)->reserve;
++}
++
++static void enable(GX2DepthBuffer *view)
++{
++   assert(view->hiZPtr && view->hiZSize && view->regs[1] == 0);
++   if (++enable_calls != ignore_enable_at) view->regs[2] = 1;
++}
++
++static const WorldHiZOps ops = {query, allocate, release, has_reserve, enable};
++
++static void failed_pair(Heap heap, uint64_t budget, unsigned attempts)
++{
++   GX2DepthBuffer views[2] = {
++      {.surface.image = storage[0], .regs = {1}},
++      {.surface.image = storage[1], .regs = {2}},
++   };
++   GX2DepthBuffer *const pair[2] = {&views[0], &views[1]};
++   assert(world_hiz_pair(pair, budget, &ops, &heap) == 0);
++   assert(heap.attempts == attempts && heap.live == 0);
++   for (unsigned i = 0; i < 2; ++i) {
++      assert(!views[i].hiZPtr && !views[i].hiZSize && views[i].regs[2] == 0);
++      assert(views[i].surface.image == storage[i] && views[i].regs[0] == i + 1);
++   }
++}
++
++static void successful_pair(void)
++{
++   GX2DepthBuffer views[2] = {
++      {.surface.image = storage[0], .regs = {1}},
++      {.surface.image = storage[1], .regs = {2}},
++   };
++   GX2DepthBuffer *const pair[2] = {&views[0], &views[1]};
++   Heap heap = {.reserve = true};
++   enable_calls = ignore_enable_at = 0;
++   assert(world_hiz_pair(pair, 704, &ops, &heap) == 192);
++   assert(heap.live == 3 && enable_calls == 2);
++   assert(views[0].hiZPtr != views[1].hiZPtr);
++   assert(world_hiz_pair(pair, 704, &ops, &heap) == 0);
++   for (unsigned i = 0; i < 2; ++i) {
++      assert(views[i].hiZSize == (i + 1) * 64 && views[i].regs[2] == 1);
++      assert(views[i].surface.image == storage[i]);
++      world_hiz_release(&ops, &heap, &views[i]);
++      world_hiz_release(&ops, &heap, &views[i]);
++   }
++   assert(!heap.live && heap.attempts == 2);
++}
++
++int main(void)
++{
++   failed_pair((Heap){.reserve = true}, 703, 0);
++   alignment = 255;
++   failed_pair((Heap){.reserve = true}, 704, 0);
++   alignment = 256;
++   failed_pair((Heap){.reserve = true, .fail_at = 1}, 704, 1);
++   failed_pair((Heap){.reserve = true, .fail_at = 2}, 704, 2);
++   failed_pair((Heap){.reserve = true, .unaligned_at = 2}, 704, 2);
++   failed_pair((Heap){.reserve = false}, 704, 2);
++   enable_calls = 0;
++   ignore_enable_at = 2;
++   failed_pair((Heap){.reserve = true}, 704, 2);
++   successful_pair();
++   successful_pair();
++   puts("HiZ pair tests passed");
++}
+diff --git a/wiiu/loading_host/world_hiz.h b/wiiu/loading_host/world_hiz.h
+new file mode 100644
+index 0000000..527cf91
+--- /dev/null
++++ b/wiiu/loading_host/world_hiz.h
+@@ -0,0 +1,69 @@
++#ifndef HORIZON_WORLD_HIZ_H
++#define HORIZON_WORLD_HIZ_H
++
++#include <limits.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++/* Include after gx2/surface.h. The adapter uses the same heap that owns the
++ * depth images. A failed attempt leaves both caller-owned views byte intact. */
++typedef struct {
++   void (*query)(GX2DepthBuffer *, uint32_t *, uint32_t *);
++   void *(*allocate)(void *, uint32_t, uint32_t);
++   void (*release)(void *, void *);
++   bool (*has_reserve)(void *);
++   void (*enable)(GX2DepthBuffer *);
++} WorldHiZOps;
++
++static void world_hiz_release(const WorldHiZOps *ops, void *heap, GX2DepthBuffer *depth)
++{
++   if (depth->hiZPtr) ops->release(heap, depth->hiZPtr);
++   depth->hiZPtr = NULL;
++   depth->hiZSize = 0;
++}
++
++static uint32_t world_hiz_pair(GX2DepthBuffer *const views[2], uint64_t budget,
++                               const WorldHiZOps *ops, void *heap)
++{
++   GX2DepthBuffer trial[2] = {*views[0], *views[1]};
++   uint32_t sizes[2] = {0}, alignments[2] = {0};
++   uint64_t charge = 0;
++   for (unsigned i = 0; i < 2; ++i) {
++      if (!trial[i].surface.image || trial[i].hiZPtr || trial[i].hiZSize)
++         return 0;
++      GX2DepthBuffer layout = trial[i];
++      ops->query(&layout, &sizes[i], &alignments[i]);
++      const uint32_t align = alignments[i];
++      if (!sizes[i] || !align || align > INT32_MAX || (align & (align - 1)))
++         return 0;
++      charge += (uint64_t)sizes[i] + align;
++   }
++   if (charge > budget || charge > UINT32_MAX) return 0;
++
++   for (unsigned i = 0; i < 2; ++i) {
++      trial[i].hiZPtr = ops->allocate(heap, sizes[i], alignments[i]);
++      if (!trial[i].hiZPtr || ((uintptr_t)trial[i].hiZPtr & (alignments[i] - 1)))
++         goto failure;
++      trial[i].hiZSize = sizes[i];
++   }
++   if (!ops->has_reserve(heap)) goto failure;
++   for (unsigned i = 0; i < 2; ++i) {
++      GX2DepthBuffer configured = trial[i];
++      ops->enable(&configured);
++      if (configured.hiZPtr != trial[i].hiZPtr || configured.hiZSize != sizes[i] ||
++          memcmp(&configured.surface, &views[i]->surface, sizeof(configured.surface)) ||
++          !memcmp(configured.regs, views[i]->regs, sizeof(configured.regs)))
++         goto failure;
++      trial[i] = configured;
++   }
++   *views[0] = trial[0];
++   *views[1] = trial[1];
++   return sizes[0] + sizes[1];
++
++failure:
++   for (unsigned i = 0; i < 2; ++i) world_hiz_release(ops, heap, &trial[i]);
++   return 0;
++}
++
++#endif
+diff --git a/wiiu/loading_host/world_scale.c b/wiiu/loading_host/world_scale.c
+index a63363d..04e6e07 100644
+--- a/wiiu/loading_host/world_scale.c
++++ b/wiiu/loading_host/world_scale.c
+@@ -23,6 +23,8 @@
+ #include <string.h>
+ #include <whb/gfx.h>
+ 
++#include "world_hiz.h"
++
+ extern const uint8_t _binary_world_scale_gsh_start[];
+ 
+ typedef struct {
+@@ -323,7 +325,7 @@ static const char *use_mem1_tv_depth(HorizonGx2WorldScale *scale)
+ 
+ void horizon_gx2_world_scale_try_mem1_tv_depth(HorizonGx2WorldScale *scale)
+ {
+-   if (foreground_epoch == UINT32_MAX || scale->mem1_attempt_epoch == foreground_epoch ||
++   if (scale->outputs[0].depth.hiZPtr || foreground_epoch == UINT32_MAX || scale->mem1_attempt_epoch == foreground_epoch ||
+        !mem1_epoch_valid(foreground_epoch))
+       return;
+    scale->mem1_attempt_epoch = foreground_epoch;
+@@ -333,11 +335,60 @@ void horizon_gx2_world_scale_try_mem1_tv_depth(HorizonGx2WorldScale *scale)
+             result, foreground_epoch, image->width, image->height, image->imageSize, image->alignment);
+ }
+ 
++static void *allocate_hiz(void *heap, uint32_t bytes, uint32_t alignment)
++{
++   return MEMAllocFromExpHeapEx(heap, bytes, (int32_t)alignment);
++}
++
++static void release_hiz(void *heap, void *image)
++{
++   MEMFreeToExpHeap(heap, image);
++}
++
++static bool hiz_has_reserve(void *heap)
++{
++   return MEMGetTotalFreeSizeForExpHeap(heap) >= HEAP_RESERVE;
++}
++
++static void enable_hiz(GX2DepthBuffer *depth)
++{
++   GX2InitDepthBufferHiZEnable(depth, TRUE);
++}
++
++static const WorldHiZOps hiz_ops = {
++   .query = GX2CalcDepthBufferHiZInfo,
++   .allocate = allocate_hiz,
++   .release = release_hiz,
++   .has_reserve = hiz_has_reserve,
++   .enable = enable_hiz,
++};
++
++static uint32_t try_world_hiz(HorizonGx2WorldScale *scale)
++{
++   GX2DepthBuffer *const depth[2] = {&scale->outputs[0].depth, &scale->outputs[1].depth};
++   MEMHeapHandle heap = MEMFindContainHeap(depth[0]->surface.image);
++   if (!heap || heap != MEMFindContainHeap(depth[1]->surface.image) ||
++       MEMGetArena(heap) != MEM_BASE_HEAP_MEM2 || heap->tag != MEM_EXPANDED_HEAP_TAG ||
++       !(heap->flags & MEM_HEAP_FLAG_USE_LOCK))
++      return 0;
++
++   uint64_t charge = 0;
++   for (unsigned i = 0; i < 2; ++i) {
++      const GX2Surface *color = &scale->outputs[i].color.surface;
++      charge += (uint64_t)color->imageSize + color->alignment;
++      charge += (uint64_t)depth[i]->surface.imageSize + depth[i]->surface.alignment;
++   }
++   if (charge >= SURFACE_BUDGET) return 0;
++   return world_hiz_pair(depth, SURFACE_BUDGET - charge, &hiz_ops, heap);
++}
++
+ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale)
+ {
+    if (!scale) return;
+    for (uint32_t i = 0; i < 2; ++i) {
+       WorldTarget *output = &scale->outputs[i];
++      if (output->depth.hiZPtr)
++         world_hiz_release(&hiz_ops, MEMFindContainHeap(output->depth.surface.image), &output->depth);
+       if (output->depth.surface.image) GX2RDestroySurfaceEx(&output->depth.surface, depth_flags);
+       if (output->color.surface.image) GX2RDestroySurfaceEx(&output->color.surface, color_flags);
+    }
+@@ -346,8 +397,8 @@ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale)
+    free(scale);
+ }
+ 
+-HorizonGx2WorldScale *horizon_gx2_world_scale_create(const uint32_t dimensions[4],
+-                                                    uint32_t *surface_bytes)
++HorizonGx2WorldScale *horizon_gx2_world_scale_create_with_hiz(
++   const uint32_t dimensions[4], uint32_t *surface_bytes, bool request_hiz)
+ {
+    HorizonGx2WorldScale *scale = calloc(1, sizeof(*scale));
+    if (!scale) return NULL;
+@@ -390,6 +441,11 @@ HorizonGx2WorldScale *horizon_gx2_world_scale_create(const uint32_t dimensions[4
+       const WorldTarget *output = &scale->outputs[i];
+       *surface_bytes += output->color.surface.imageSize + output->depth.surface.imageSize;
+    }
++   if (request_hiz) {
++      *surface_bytes += try_world_hiz(scale);
++      OSReport("Horizon GX2 world HiZ: tv_bytes=%u drc_bytes=%u\n",
++               scale->outputs[0].depth.hiZSize, scale->outputs[1].depth.hiZSize);
++   }
+    report_world_memory(scale->outputs);
+    return scale;
+ 
+@@ -398,12 +454,18 @@ failure:
+    return NULL;
+ }
+ 
++HorizonGx2WorldScale *horizon_gx2_world_scale_create(const uint32_t dimensions[4],
++                                                    uint32_t *surface_bytes)
++{
++   return horizon_gx2_world_scale_create_with_hiz(dimensions, surface_bytes, false);
++}
++
+ void horizon_gx2_world_scale_begin(HorizonGx2WorldScale *scale, uint32_t target,
+                                    const float clear[4], bool try_mem1)
+ {
+    WorldTarget *output = &scale->outputs[target];
+    GX2DepthBuffer *depth = &output->depth;
+-   if (try_mem1 && target == 0 && mem1_epoch_valid(scale->mem1_epoch))
++   if (try_mem1 && !depth->hiZPtr && target == 0 && mem1_epoch_valid(scale->mem1_epoch))
+       depth = &scale->mem1_tv_depth;
+    GX2ClearBuffersEx(&output->color, depth, clear[0], clear[1], clear[2],
+                      clear[3], 1.0f, 0, GX2_CLEAR_FLAGS_DEPTH);
+diff --git a/wiiu/loading_host/world_scale.h b/wiiu/loading_host/world_scale.h
+index ba4fa9b..a459661 100644
+--- a/wiiu/loading_host/world_scale.h
++++ b/wiiu/loading_host/world_scale.h
+@@ -9,6 +9,8 @@ typedef struct HorizonGx2WorldScale HorizonGx2WorldScale;
+  * between WHB frames, after WHBGfxFinishRender drained the previous draws. */
+ HorizonGx2WorldScale *horizon_gx2_world_scale_create(const uint32_t dimensions[4],
+                                                     uint32_t *surface_bytes);
++HorizonGx2WorldScale *horizon_gx2_world_scale_create_with_hiz(
++   const uint32_t dimensions[4], uint32_t *surface_bytes, bool request_hiz);
+ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale);
+ 
+ /* ProcUI release callback. The WHB release callback owns heap teardown. */
+diff --git a/wiiu/loading_host/world_scale.rs b/wiiu/loading_host/world_scale.rs
+index f54a983..d3cc2f5 100644
+--- a/wiiu/loading_host/world_scale.rs
++++ b/wiiu/loading_host/world_scale.rs
+@@ -2,15 +2,18 @@ use horizon_client::presentation::WorldResolution;
+ use std::{
+     ffi::c_void,
+     ptr::NonNull,
++    sync::OnceLock,
+     time::{Duration, Instant},
+ };
+ 
++const HIZ_MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-world-hiz.enable";
+ const ALLOCATION_RETRY_DELAY: Duration = Duration::from_secs(2);
+ 
+ unsafe extern "C" {
+-    fn horizon_gx2_world_scale_create(
++    fn horizon_gx2_world_scale_create_with_hiz(
+         dimensions: *const u32,
+         surface_bytes: *mut u32,
++        request_hiz: bool,
+     ) -> *mut c_void;
+     fn horizon_gx2_profile_mem1_tv_depth() -> bool;
+     fn horizon_gx2_world_scale_try_mem1_tv_depth(scale: *mut c_void);
+@@ -34,7 +37,7 @@ unsafe extern "C" {
+ #[derive(Default)]
+ pub(super) struct WorldScale {
+     native: Option<NonNull<c_void>>,
+-    request: Option<(u32, [[u32; 2]; 2])>,
++    request: Option<(u32, [[u32; 2]; 2], bool)>,
+     try_mem1: bool,
+     resolution: Option<WorldResolution>,
+     retry_not_before: Option<Instant>,
+@@ -55,7 +58,15 @@ impl WorldScale {
+         self.try_mem1 = requested_scale == 75
+             && retry_at.is_none()
+             && unsafe { horizon_gx2_profile_mem1_tv_depth() };
+-        let request = Some((requested_scale, base));
++        static HIZ_REQUESTED: OnceLock<bool> = OnceLock::new();
++        // The retry signal only covers automatic DRS while Playing. Reject
++        // its process-wide trial as well, including paused/menu frames.
++        let request_hiz = requested_scale == 75
++            && retry_at.is_none()
++            && !self.try_mem1
++            && *HIZ_REQUESTED.get_or_init(|| std::path::Path::new(HIZ_MARKER).is_file())
++            && !horizon_client::graphics::cafe_dynamic_resolution_trial();
++        let request = Some((requested_scale, base, request_hiz));
+         let percent = requested_scale.clamp(50, 100);
+         if self.request == request {
+             // A failed pair leaves only the direct WHB output. A retry
+@@ -85,9 +96,10 @@ impl WorldScale {
+             mode = c"direct_allocation_fallback";
+             let dimensions = base.map(|size| size.map(|n| scaled_dimension(n, percent)));
+             let native = unsafe {
+-                horizon_gx2_world_scale_create(
++                horizon_gx2_world_scale_create_with_hiz(
+                     dimensions.as_flattened().as_ptr(),
+                     &mut resolution.surface_bytes,
++                    request_hiz,
+                 )
+             };
+             self.native = NonNull::new(native);
