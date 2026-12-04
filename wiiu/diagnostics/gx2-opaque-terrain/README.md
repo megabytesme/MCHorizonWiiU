@@ -79,8 +79,16 @@ wrong-shader and reversed equal-depth order controls. RPX SHA-256 is
 The exact RPX passed all 20 full-output checks in Cemu Vulkan and OpenGL:
 ordered runs matched stock; each deliberate fault changed pixels. This does
 not prove live-game parity or a speedup. Fixture and emulator logs are
-mirrored under `ordered-opaque-parity-20261204`. The fixture retains the older
-Cemu-only readback fence and is not qualified for hardware.
+mirrored under `ordered-opaque-parity-20261204`. Those historical runs used
+the older readback fence and are not qualified for hardware.
+
+The shared readback helper now uses the corrected Re-Z completion marker and
+guarded teardown. A rebuilt ordered fixture RPX
+`49875f6282ccd4e5d43e02734f1b050e64bcbc42b53a2cfab68e6e648edc96c3`
+passed all 20 ordered/cutout and negative-control records in Cemu Vulkan.
+The same shared helper passed the Re-Z host fault-injection checks. These
+checks do not establish physical behavior; logs and RPXs are mirrored under
+`shared-readback-fence-20261204`.
 
 The full opt-in native candidate passed the builder's package and code-heap
 verification. Its RPX SHA-256 is

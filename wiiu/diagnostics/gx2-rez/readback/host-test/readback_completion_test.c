@@ -1,6 +1,9 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../stage.h"
+#ifndef READBACK_STAGE_HEADER
+#define READBACK_STAGE_HEADER "../stage.h"
+#endif
+#include READBACK_STAGE_HEADER
 
 enum Fault { NONE, NO_MARKER, DRAW_DONE_TIMEOUT, STALE_RETIREMENT, LAGGING_RETIREMENT };
 static enum Fault fault;

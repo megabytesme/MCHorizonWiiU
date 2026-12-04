@@ -22,7 +22,7 @@
 
 extern const uint8_t _binary_pattern_gsh_start[];
 
-#include "stage.h"
+#include "retire.h"
 
 typedef struct {
    float position[2], uv[2];
@@ -155,18 +155,13 @@ int main(void)
       ok = render(&stage, rgba, &shader, 0) && render(&stage, rgba, &shader, 1);
    }
 
-   // With no proven copy retirement, keep all potentially referenced graphics allocations intact.
-   OSTime submitted, retired;
-   if (!stage.copy_pending && (!graphics || finish_commands(&submitted, &retired))) {
-      if (stage.storage) MEMFreeToDefaultHeap(stage.storage);
-      if (rgba) MEMFreeToDefaultHeap(rgba);
-      if (shader_loaded) WHBGfxFreeShaderGroup(&shader);
-      if (graphics) WHBGfxShutdown();
-      WHBProcShutdown();
-   } else {
-      ok = false;
-      OSReport("GX2 stage graphics ownership retained pending recovery\n");
-   }
+   // A fresh GPU marker must retire before releasing any referenced resources.
+   if (graphics) retire_for_teardown(&stage, "GX2 explicit readback");
+   if (stage.storage) MEMFreeToDefaultHeap(stage.storage);
+   if (rgba) MEMFreeToDefaultHeap(rgba);
+   if (shader_loaded) WHBGfxFreeShaderGroup(&shader);
+   if (graphics) WHBGfxShutdown();
+   WHBProcShutdown();
    OSReport("GX2 explicit readback comparison result=%s\n", ok ? "PASS" : "FAIL");
    return ok ? 0 : 1;
 }
