@@ -1,0 +1,33 @@
+# Opaque terrain shader with screen effects
+
+`rc70-opaque-marker.patch` makes the existing opaque-only shader selectable by
+`gx2-opaque-terrain.enable` when the profile marker contains plain `4`. This
+lets the existing `gx2-screen-overlays.enable` path operate in both control
+and trial. The old `4o` selection remains available. With the new marker absent,
+plain `4` continues to select the ordinary terrain shader.
+
+An isolated native relink applied this patch to source tree
+`293a3bad42e94d04ba4181d8e5db34fc665596d2`, producing tree
+`e2aacc34f819f424c192e14da5d50fe9bd3c5924`. It reused the immutable Rust
+archive from the guarded HiZ candidate; the unrelated packed-atlas and HiZ
+paths were left disabled in these runs. The RPX SHA-256 is
+`a390117dc8f9e7b6331e9dc3ca76c74bc3a0e0ba487d5867b2b636c7d835e6a8`,
+and the WUHB SHA-256 is
+`588d3b86b4203597a0b6df60d2533c0c9624c52d398496a2c9ac0904dc6e10bb`.
+The WUHB contains the exact RPX once and the code-heap check passed. This is
+an experimental relink, not an independently reproducible release build.
+
+Fresh same-package multicore Cemu lifecycles with screen effects enabled and
+the new marker off and on used identical 38-entry input inventories. Both
+reached terrain on both outputs, moved, saved and exited. The trial reported
+the opaque shader requested and ready; both reported screen-effects submission
+on both outputs. The logs do not independently prove opaque-only draws.
+
+The initial control and trial screenshots differ in 35,851 TV and 7,835
+GamePad pixels; after a 30-second dwell they differ in 23,289 and 4,965 pixels.
+These were separate live runs and do not freeze geometry, lighting or scene
+time, so the difference cannot be attributed to the shader. They also do not
+establish parity. No physical performance or correctness claim is made.
+Build inputs, package, logs, profiles and screenshots are mirrored under
+`opaque-marker-candidate-20261204`. Keep the marker off until a controlled
+same-state comparison and actual draw activation are established.

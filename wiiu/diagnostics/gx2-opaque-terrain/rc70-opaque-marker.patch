@@ -1,0 +1,35 @@
+--- a/wiiu/loading_host/gx2_profile.c
++++ b/wiiu/loading_host/gx2_profile.c
+@@ -148,7 +148,7 @@
+ static bool shared_model_uploads, guarded_shared_hud, frame_laps_mode;
+ static uint32_t hud_patch_mode, tv_terrain_wait_mode;
+ static bool skip_scaled_output_clear, defer_flip, skip_terrain_waits, solid_back_culling;
+-static bool solid_axis_ranges, opaque_terrain_shader, solid_draw_plan;
++static bool solid_axis_ranges, opaque_terrain_shader, opaque_terrain_marker, solid_draw_plan;
+ #ifdef HORIZON_GX2_SCREEN_OVERLAYS
+ static bool screen_overlays_marker, screen_overlays;
+ #endif
+@@ -552,7 +552,8 @@
+    skip_terrain_waits = variant == 't';
+    solid_axis_ranges = variant == 'r';
+    solid_draw_plan = variant == 'v';
+-   opaque_terrain_shader = variant == 'o';
++   opaque_terrain_shader = variant == 'o' || (opaque_terrain_marker && mode == '4' &&
++      (variant == EOF || variant == '\r' || variant == '\n'));
+    solid_back_culling = variant == 'b' || solid_axis_ranges;
+ #ifdef HORIZON_GX2_SCREEN_OVERLAYS
+    screen_overlays = screen_overlays_marker && mode == '4' &&
+@@ -841,6 +842,13 @@
+    frame_laps_mode = marker_mode == '4' && marker_variant == 'f' && marker_end(marker, fgetc(marker));
+    fclose(marker);
+    marker_enabled = true;
++   if (plain_profile) {
++      marker = fopen(ROOT "gx2-opaque-terrain.enable", "rb");
++      if (marker) {
++         opaque_terrain_marker = true;
++         fclose(marker);
++      }
++   }
+ #ifdef HORIZON_GX2_HUD_VIEW_LANES
+    marker = fopen(ROOT "gx2-hud-view-lanes.enable", "rb");
+    if (marker) {
