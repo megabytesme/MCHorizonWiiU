@@ -140,3 +140,22 @@ measurements, and independent Windows free-space and VHD measurements from
 disposable data. Deployment is a separate step. Offline VHD compaction would
 require verified backups, appropriate locking, a stopped distribution and a
 supported WSL mechanism.
+
+## Ben-Desktop capability check — 4 December
+
+WSL reports version 3.0.5.0. Its installed `wsl --help` lists the supported
+`wsl --manage <Distro> --compact` operation separately from `--resize`, and
+`--set-sparse` separately enables sparse-VHD reclamation. Ubuntu's root
+reported ext4 with `discard` enabled. The existing `ext4.vhdx` was not
+marked sparse; its observed file length was 53,191,114,752 bytes. A guest
+`fstrim -nv /` dry run printed `0 B (dry run) trimmed`; this is not an
+estimate of actual Windows space recoverable. No TRIM, sparse conversion,
+compaction, scheduled task or VHD capacity change was performed.
+
+The [WSL command source](https://github.com/microsoft/WSL/blob/master/localization/strings/en-US/Resources.resw)
+describes compaction and sparse mode; Microsoft documents that the global
+[`sparseVhd` setting](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)
+applies to newly created VHDs. The documented compaction qualification above
+still applies to the existing distribution. Do not infer automatic reclamation
+from guest free space or enable sparse mode as a substitute for verified
+backups and independent VHD measurements.
