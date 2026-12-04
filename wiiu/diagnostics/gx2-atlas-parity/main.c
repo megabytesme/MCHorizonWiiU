@@ -14,7 +14,7 @@ extern const uint8_t _binary_gutter_gsh_start[];
 enum { SIDE = 64, CELL = 66, COLS = 31, WIDTH = 2046, HEIGHT = 2772, QUADS = 6 };
 static const unsigned layers[] = {0, 1, 31, 511, 1023, 1300};
 typedef struct { uint8_t *rgba; unsigned width, height; } Image;
-typedef struct { bool translucent, wrong; } Geometry;
+typedef struct { bool translucent, wrong, perspective; } Geometry;
 
 static int pixels(void *context, uint8_t *data, uint32_t pitch)
 {
@@ -48,7 +48,8 @@ static int geometry(void *context, HorizonTerrainVertex *out, uint32_t size)
       for (unsigned i = 0; i < 4; ++i) {
          const bool top = i >= 2, right = i == 1 || i == 2;
          out[q * 4 + i] = (HorizonTerrainVertex) {
-            .position = { left + (right ? 0.42f : 0), bottom + (top ? 0.61f : 0), z, 0 },
+            .position = { left + (right ? 0.42f : 0), bottom + (top ? 0.61f : 0),
+                          z + (scenario->perspective && right ? 0.16f : 0), 0 },
             .uv = { (float)((right ? (q & 1 ? 65535u : 32768u) : 0) | ((tile & 255u) << 16)),
                     (float)((top ? 0 : 32768u) | ((tile >> 8) << 16)) },
             .color_cutout = { 255, 237, 211, scenario->translucent ? 193 : (q & 1 ? 255 : 0) },
@@ -91,9 +92,11 @@ static bool run(Stage *stage, uint8_t *rgba, Image reference[2], const DrawClear
                 const uint8_t *gfd, unsigned arm, unsigned phase, bool trans)
 {
    static const float fog[4] = {0.16f,0.25f,0.32f,1}, ranges[4] = {0,4,0,3}, origin[4] = {0};
-   static const float matrices[2][16] = {
-      {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
-      {.91f,0,0,.035f, 0,.88f,0,-.04f, 0,0,1,0, 0,0,0,1},
+   static const float matrices[2][2][16] = {
+      {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
+       {.91f,0,0,.035f, 0,.88f,0,-.04f, 0,0,1,0, 0,0,0,1}},
+      {{1,0,0,0, 0,1,0,0, 0,0,1,0, .18f,.07f,.22f,1},
+       {.91f,0,0,.035f, 0,.88f,0,-.04f, 0,0,1,0, -.12f,.08f,.18f,1}},
    };
    HorizonGx2Terrain *terrain = NULL;
    HorizonGx2TerrainSection *section = NULL;
@@ -104,7 +107,7 @@ static bool run(Stage *stage, uint8_t *rgba, Image reference[2], const DrawClear
    }
    static uint8_t light[16*16*4];
    memset(light, 255, sizeof(light));
-   Geometry input = {trans, arm == 4};
+   Geometry input = {trans, arm == 4, phase != 0};
    uint32_t bytes = 0;
    bool ok = !horizon_gx2_terrain_set_sprite_grid(terrain, COLS, CELL) &&
       !horizon_gx2_terrain_lightmap(terrain, light) &&
@@ -122,7 +125,7 @@ static bool run(Stage *stage, uint8_t *rgba, Image reference[2], const DrawClear
          GX2SetDepthBuffer(depth);
          draw_clear_output(clear, terrain, w, h, false);
          if (horizon_gx2_terrain_bind(terrain,w,h,0,0,w,h,fog,ranges,trans) != 0 ||
-             horizon_gx2_terrain_draw_bound(terrain,section,matrices[out],origin) != 0 ||
+             horizon_gx2_terrain_draw_bound(terrain,section,matrices[phase][out],origin) != 0 ||
              stage_read_with_receipt(stage,target,rgba,RGBA_CAP,&readback[out]) != READ_OK) {
             OSReport("GX2 atlas parity readback arm=%u phase=%u trans=%u out=%u FAIL\n",arm,phase,(unsigned)trans,out);
             ok = false;

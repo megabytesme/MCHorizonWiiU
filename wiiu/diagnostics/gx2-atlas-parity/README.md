@@ -12,7 +12,8 @@ have different projections and separate render and readback receipts.
 The title reads each complete RGBA surface after its ordered copy retires.
 Both shader comparisons run with cutout and overlapping translucent
 geometry, with repeated UVs, a 127/128 alpha boundary, and two fixed
-texture phases. The second phase reverses candidate order after capturing
+texture phases. The second phase uses depth-varying quads and perspective
+projection for both outputs, and reverses candidate order after capturing
 stock. A second stock draw exercises the same bindings as the candidates.
 The wrong-sprite control verifies sensitivity to a changed texture address.
 
@@ -84,3 +85,11 @@ shader behavior and performance remain unqualified. In particular, no physical
 speedup is claimed. Package, recipe, patch, input inventories, logs, profile
 captures and screenshots are verified on C: and J: under
 `rc70-atlas-shader-reproduction-20261204`.
+
+The perspective extension built as RPX SHA-256
+`cd9e28f3c5379e299bb5f396e9b0c74985f9e3f313eabddac535e5b586615ea5`.
+Patched Cemu 2.6, interpreter and Vulkan, with synchronous shader compilation,
+passed all 40 comparisons and the fixture. An initial run with asynchronous
+shader compilation failed the affine control during shader warmup; it is not
+used as a parity result. This synthetic test does not reproduce the saved-world
+draw or settle the six-pixel gameplay discrepancy.
