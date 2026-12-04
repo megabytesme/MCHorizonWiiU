@@ -117,3 +117,19 @@ primitive assembly. Repeated matched physical control/trial windows and
 per-display pixel/depth checks are required before promotion. Verified
 package, logs, captures and input receipts are retained on C: and J: under
 `cafe-toolchain-reconstruction-2026-12-03/local-automatic-quads-cafe-1.1.1`.
+
+For the physical comparison, use that same hash-verified WUHB for every arm,
+with plain profile `4`, the same saved view and fixed-75%/DRS-off settings.
+Run marker-off and marker-on arms in an alternating order, each with at least
+60 seconds of settled, screenshot-free paired frames. Preserve the serial and
+HZP files for each arm before staging the next, check that the on arm reports
+automatic commands and omitted indices on both outputs, and compare only
+complete frames with matching section counts and dimensions. If the default
+path omits a required screen-effects pass, use the same verified
+`gx2-screen-overlays.enable` setting in every arm and record that choice.
+Capture images
+outside timing windows and check per-display terrain, depth and equal-depth
+overlaps; include a bounded camera move and normal save/exit. Record the RC70
+rollback package and restore it after the experiment. If admission, matching,
+visual correctness or lifecycle evidence is missing, retain the result as
+unqualified rather than attributing a timing difference to the trial.
