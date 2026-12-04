@@ -279,3 +279,17 @@ texels in the 16-, 32- and 64-pixel cohorts. This rejects the proposed
 float calculation for compact storage. The counts are consistent with
 a 21-bit coordinate quantization model on this host GPU. Native sampler
 precision and memory-performance tradeoffs still need separate tests.
+
+
+## Solid draw ordering constraint
+
+The existing native solid-display-list fixture uses the stock terrain state
+and checks the complete output after overlapping geometry and depth-tested
+blending. Its reversed equal-depth control changed 34,970 TV pixels and
+5,671 GamePad pixels at native size, and 34,970 and 5,724 respectively with
+scaled attachments. A global front-to-back section reorder is therefore not
+a correctness-preserving optimization on that evidence. Any future ordering
+change must prove it cannot reverse equal-depth contributors and must retain
+the existing translucency order; the fixture's control is a required negative
+case. This does not measure the amount of overdraw or exclude a conservative
+ordering method with a separate proof.
