@@ -144,10 +144,38 @@ hidden `.partial` directory beside the chosen destination.
 
 Use external inputs and caches as the documented builder expects, and access
 the published packages for Cemu and hardware tests. Leave the managed
-workspace to the builder and its supervised processes. The entry point uses
-cooperative ownership and writes completion records for future retention
-work. [Storage maintenance design](gx2/storage-maintenance-design.md)
+workspace to the builder and its supervised processes. Put caches you want to
+keep across builds outside the managed root.
 
+### Retain completed managed workspaces
+
+To enable automatic maintenance for every successful build under a new root,
+give `provision` both limits. This example keeps jobs for up to seven days and
+keeps up to 40 GiB of allocated file blocks in eligible completed jobs.
+
+```sh
+python3 -B tools/wiiu_managed_build.py provision "$managed_root" \
+  --max-age-hours 168 --max-allocated-bytes 42949672960
+python3 -B tools/wiiu_managed_build.py retain --root "$managed_root"
+python3 -B tools/wiiu_managed_build.py retain --root "$managed_root" --apply
+```
+
+`retain` previews the same checks and decisions by default. Supply both limits
+to `retain` for a one-time policy. Automatic retention only runs after a
+successful build in a new root provisioned with both limits. It runs after
+verifying and publishing the package and applies the age limit first,
+then removes the oldest eligible jobs until they fit under the size limit.
+`--max-age-hours 0` expires all eligible completed jobs. Active, failed,
+unrecognized and unverified jobs remain available for review and can take the
+root above the eligible-job budget.
+
+An applied run produces `.retention-*.plan.json` and `.retention-*.result.json`
+receipts. Inspect the decisions if space remains low. An interrupted removal
+can leave a `.quarantine-*` directory and `.reclaim-*.intent.json` receipt.
+The next run retains the quarantine and reports it for review. Estimates use
+allocated file blocks. The receipts also report the observed Linux filesystem
+free-space change. The builder installs no timer and performs no WSL VHD
+reclamation. [Storage maintenance design](gx2/storage-maintenance-design.md)
 
 ### Reuse a fixed-path Cargo cache during development
 

@@ -17,7 +17,7 @@ import native
 import releases
 import source
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 # This builder implements the unchanged hosted recipe contract introduced in 0.6.0.
 HOSTED_RECIPE_BUILDER = "0.6.0"
 MIN_BUILD_SPACE = 8 * 1024**3

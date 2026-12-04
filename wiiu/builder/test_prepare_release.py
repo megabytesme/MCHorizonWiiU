@@ -18,16 +18,21 @@ SPEC.loader.exec_module(prepare_release)
 class BuilderArchiveTests(unittest.TestCase):
     @patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "",
                              "GIT_CONFIG_VALUE_0": "fixture"})
-    def test_archive_contains_wsl_storage_supervision_and_managed_build(self):
+    def test_archive_contains_reviewed_managed_builder_sources(self):
         helpers = ("tools/build_cafe_game_isolated.sh",
                    "wiiu/builder/build_supervision.py", "wiiu/builder/storage_preflight.py",
                    "wiiu/builder/build_closure.py", "tools/wiiu_storage_doctor.py",
                    "tools/wiiu_build_supervisor.py", "tools/wiiu_managed_build.py",
-                   "tools/wiiu_host_packages.py", "tools/project_scratch.py")
+                   "tools/wiiu_host_packages.py", "tools/wiiu_build_retention.py", "tools/project_scratch.py")
         with tempfile.TemporaryDirectory() as scratch:
             repository = Path(scratch)
-            record = {"notes": "docs/releases/builder-test.md", "artifacts": {}}
-            items = prepare_release.archive_items("builder", record)
+            inventory = "catalog/builder-source-test.json"
+            record = {"notes": "docs/releases/builder-test.md",
+                      "artifacts": {"sources": {"path": inventory, "commit": "0" * 40}}}
+            items = prepare_release.archive_items("builder", record, source_inventory=helpers)
+            historical_sources = tuple(name for name in helpers if name != "tools/wiiu_build_retention.py")
+            historical = prepare_release.archive_items("builder", record, source_inventory=historical_sources)
+            self.assertNotIn("tools/wiiu_build_retention.py", historical)
             directories = {"wiiu/builder", "tools/catalog-signer", "catalog", "docs"}
             for name in items:
                 path = repository / name
@@ -60,7 +65,7 @@ class BuilderArchiveTests(unittest.TestCase):
             with zipfile.ZipFile(BytesIO(archive)) as result:
                 members = set(result.namelist())
             prefix = "mchorizonwiiu-builder-test/"
-            for name in helpers:
+            for name in (*helpers, record["notes"], inventory):
                 self.assertIn(prefix + name, members)
 
 

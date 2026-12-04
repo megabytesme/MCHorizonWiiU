@@ -221,6 +221,21 @@ def publish(source, destination, previous_parent, job, expected):
         return {"path": str(destination), "directory": identity, "sha256": expected}
 
 
+def check_published(destination, expected_directory, expected):
+    if (set(expected) != set(FILES)
+            or any(not re.fullmatch("[0-9a-f]{64}", value) for value in expected.values())):
+        raise ValueError("invalid managed package inventory")
+    with open_destination_parent(destination) as (parent, _):
+        handle, identity = open_child(parent, destination.name, directory=True, access=DIRECTORY_READ)
+        try:
+            if identity != expected_directory:
+                raise ValueError("published Windows package directory identity changed")
+            verify_files(handle, expected)
+        finally:
+            kernel.CloseHandle(handle)
+    return {"path": str(destination), "directory": identity, "sha256": expected}
+
+
 def main():
     if sys.platform != "win32":
         raise ValueError("Windows Python is required to verify host packages")
@@ -233,6 +248,9 @@ def main():
     if operation == "publish" and len(arguments) == 4:
         source, parent, job, expected = arguments
         return publish(Path(source), destination, json.loads(parent), job, json.loads(expected))
+    if operation == "verify" and len(arguments) == 2:
+        identity, expected = arguments
+        return check_published(destination, json.loads(identity), json.loads(expected))
     raise ValueError("invalid Windows package operation")
 
 

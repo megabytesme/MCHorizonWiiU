@@ -1,9 +1,10 @@
 # Storage maintenance design
 
-The managed hosted Nightly builder implements workspace creation, tracked
-execution and artifact promotion. The disposable roots it provisions are
-separate from the scratch lease and inventory. The retention and removal
-workflow below remains proposed. Programme section 7 remains incomplete.
+The managed hosted Nightly builder provisions disposable roots for tracked
+execution, artifact promotion and opt-in retention. These roots have a
+separate lifecycle from the older scratch lease and inventory. Programme
+section 7 still requires native build qualification, deployment and storage
+measurements.
 
 ## Implemented build lifecycle
 
@@ -33,6 +34,8 @@ The Ubuntu WSL fixture exercises both successful shutdown and caller
 cancellation with a detached child in the service cgroup. The Windows
 fixture independently reopens and hashes published packages and attempts a
 junction swap while the staging directory is open.
+The retention fixture also verifies that a changed NTFS package retains its
+workspace and that restoring the exact package allows retention to proceed.
 Native Cafe build qualification through this entry point is pending.
 
 ## Scope and trust
@@ -67,95 +70,73 @@ outside that boundary. If those premises cannot be established, retain the job
 and report why. Do not describe a cooperative contract as protection against
 an adversarial same-user process.
 
-## Proposed lifecycle
+## Managed retention
 
-1. Explicitly provision a private root outside repositories, with a versioned
-   identity and a stable lock stored outside individual jobs. Reject existing
-   directories and ambiguous paths; never convert an arbitrary tree into a
-   cleanup root. Validate ownership, permissions, mount identity and markers at
-   every operation. Restrict supported filesystems and mount arrangements to
-   those whose locking and descriptor-relative operations have been verified.
-2. Under the root lock, allocate an unpredictable job identity and exclusive
-   directory and persist its initial metadata. Record the disposable class,
-   policy version, root and directory identity, and supervisor invocation.
-3. Execute the build in a uniquely identified transient systemd service with
-   control-group cleanup and no delegation. Keep ownership of the job through
-   service shutdown, including cancellation and storage-check failures. Verify
-   the exact invocation, unit termination and cgroup emptiness; failures or
-   uncertain systemd state leave the job retained. Do not kill units by a
-   guessed name. Reboot, transport failure, abandoned jobs or lost lifecycle
-   records default to retained, not completed.
-4. Record completion only after all required outputs and evidence have been
-   promoted and verified, and the isolation or cooperative-use preconditions
-   are satisfied. Persist state transitions and parent directories so a crash
-   cannot turn an incomplete job into a deletion candidate. Failures whose
-   evidence has not been reviewed remain retained. Never use lease availability
-   alone to upgrade state.
-5. A maintenance run takes the same root-wide lock as job creation and state
-   transitions. It checks policy and elapsed age conservatively, identifies
-   completed eligible jobs, and skips active, uncertain, held or pinned jobs.
-   Age and size limits are configurable; bad configuration, clock rollback,
-   incomplete scans or an inability to verify identity must fail closed.
-   Shared caches require their own identity, concurrency and retention design;
-   do not run indiscriminate `cargo clean` or assume that scratch jobs are
-   interchangeable caches.
-6. Before removal, validate the job by directory descriptor and atomically move
-   it to a private quarantine on the same mount while holding the lock. Check
-   identity again. Descriptor-relative traversal must refuse symlinks, mount
-   crossings including same-device bind mounts, hardlinks, special files,
-   changed entries and unsupported filesystem features. Use kernel-enforced
-   path resolution and mount identity where available, and fail closed when
-   they cannot be established. The root lock alone does not stop outside
-   writers; the trust or isolation premise above is essential. Retain on any
-   ambiguity. Define and test interruption recovery before enabling deletion.
-7. Write a durable receipt for each decision and each outcome, including
-   policy, job identity, timestamps, eligibility evidence, skips, errors and
-   partial completion. Record logical/allocated file-entry totals only as
-   estimates, separately from an observed guest free-space change. Concurrent
-   filesystem activity makes a free-space delta approximate. VHD physical
-   allocation and Windows free-space changes are separate measurements; a
-   guest deletion does not prove physical space was reclaimed.
+The [builder guide](../builder.md#retain-completed-managed-workspaces) shows
+how to set a policy when provisioning a new root or supply one for a standalone
+`retain` run. Automatic retention runs after successful publication only for
+roots provisioned with both limits. A busy root leaves that maintenance run
+deferred. The same root-wide flock protects
+standalone plans and removals. `retain` without `--apply` only reports its plan.
+The age clock starts at verified completion. After expiring old jobs, the
+size limit orders eligible jobs from oldest to newest. The limit covers their
+allocated file blocks with multiple links to one inode counted once. Failed,
+interrupted and unknown jobs, audit metadata and external caches are outside
+this budget. Keep reusable caches and any intentional holds outside the
+managed roots. The builder's shared Cargo registry and installed toolchains
+are outside its per-job workspace. Recent eligible jobs retain their local
+build products until a limit selects them for removal.
 
-Dry-run must use the same eligibility and validation rules without renaming or
-removing anything. Audit reports exclusions and uncertainty. An event-driven
-post-build run or a supported idle schedule can invoke the same locked engine,
-only after the safety properties are implemented and tested. Installation and
-activation are separate operational steps. No automatic cleanup, timer, TRIM,
-VHD compaction or distribution modification is authorized by this design.
-Offline compaction additionally requires verified backups, appropriate locking,
-no active jobs, a stopped distribution and a supported WSL mechanism.
+An eligible job has consistent start, invocation, successful terminal and
+completion records plus the same job and workspace identities. On the
+original boot, retention also checks that the recorded systemd invocation
+is closed. After reboot, the old invocation has ended and retention checks
+the recorded ext4 inodes against the same provisioned root and its current
+mount. It reopens and verifies the durable package before planning or
+removing a job. The package path cannot cross a mounted subtree, which can
+hide a managed workspace from an ancestry check. WSL also checks the Windows
+directory identity and hashes through native NTFS handles. If the package was
+moved, changed or has become inaccessible, the job stays available for review.
+The root records its last
+applied wall-clock observation. A rollback or a valid completion dated in
+the future blocks the run.
 
-## Verification before activation
+The engine requires ext4 and Linux `openat2` on x86_64 or aarch64. It scans a
+job completely, up to 250,000 entries and 64 nested directory levels, with
+descriptor-relative operations that reject symlinks, special files, unsafe
+permissions and mount crossings, including bind mounts on the same device.
+A multiply linked file is eligible only when the scan finds every link in
+the job. Removal rechecks inode identity and live link counts as links are
+removed. The managed service sets a private file-creation mask. Older jobs
+whose contents have unsafe permissions stay available for review.
 
-Tests must use fresh disposable fixture roots and independent sentinel files.
-Exercise real systemd integration where available, and skip with a clear
-reason when unavailable; unit tests alone do not establish cgroup behavior.
+Before removal, the engine writes a durable run plan and per-job intent,
+atomically renames the job under a private `.quarantine-<job>` name on the
+same mount and rechecks the entire inventory. It checks each entry during
+removal. An error during removal stops that run. A later run preserves any
+quarantine and never tries to finish a removal whose intent already exists.
+For investigation, read the run plan, job intent and available results together.
+A plan without a result means the run was interrupted. An intent without a
+result leaves that job's outcome uncertain. The quarantine can contain a
+partial tree. Keep the records available for review and verify the published
+package independently before deciding on any recovery outside this workflow.
 
-- Verify creation, promotion, successful completion, retention by age and size,
-  deterministic dry-run, receipts, and recovery from interruption at every
-  state transition, quarantine and deletion stage. No incomplete state may
-  become eligible after restart or reboot.
-- Fork a descendant that closes the lease, daemonizes and outlives its direct
-  parent; check normal exit, cancellation, timeouts, supervisor disconnect,
-  systemd failures and exact invocation matching. Show that uncertain or active
-  jobs are skipped. Exercise outside processes holding or opening files; prove
-  the selected isolation blocks them, or demonstrate that cooperative mode
-  retains jobs when its preconditions cannot be assured.
-- Race concurrent creation, completion and maintenance; test lock and marker
-  replacement, renamed roots, path swaps, symlinks, same-device bind mounts,
-  cross-device mounts, hardlinks, special files, deep or large trees, changed
-  entries, permissions and incomplete scans. Sentinels outside the fixture
-  must remain unchanged. Test on each filesystem supported for cleanup.
-- Test clock rollback, invalid configuration, missing or corrupted metadata,
-  incomplete output promotion, failure evidence, pinned jobs, stale services,
-  unavailable accounting and full disks. Every uncertain case is retained and
-  reported; receipt failure cannot silently certify a successful cleanup.
-- Measure guest and Windows host free space and VHD allocation independently
-  with disposable data. Verify supported reclamation separately; no amount of
-  deleted logical bytes is evidence of equivalent physical host reclamation.
+Run receipts report estimated logical or allocated file bytes unlinked, and
+the separate observed Linux filesystem free-space delta. Concurrent activity
+and metadata writes can affect that delta. Windows free space and VHD
+allocation require independent measurements. The retention command performs
+no TRIM, VHD compaction or distribution maintenance.
 
-The eventual implementation also needs independent host and guest thresholds,
-peak-build estimates, measured cache reuse, bounded workspace and cache policy,
-and a documented recovery workflow. Until their behavior and integration are
-verified, this design does not satisfy the programme's permanent maintenance
-requirement.
+## Qualification
+
+The Ubuntu WSL fixtures use disposable Linux and Windows temporary roots.
+They cover lease contention, failed and interrupted jobs, age and allocated
+size ordering, dry-run, internal and external hardlinks, symlinks, FIFOs,
+bind mounts and separate mounts, changed inventories, clock rollback,
+unavailable accounting, durable removal intent and post-build execution.
+
+Qualification on full Cafe builds still needs peak-space and cache-reuse
+measurements, and independent Windows free-space and VHD measurements from
+disposable data. Deployment is a separate step. Offline VHD compaction would
+require verified backups, appropriate locking, a stopped distribution and a
+supported WSL mechanism.

@@ -66,16 +66,16 @@ class ReleaseSelectionTests(unittest.TestCase):
     def test_new_builder_accepts_only_its_pinned_recipe_contract(self):
         recipe, digest = source.read_recipe(source.MANIFEST)
         hosted, _, _ = native.hosted_inputs(recipe, digest)
-        rule = {**self.args, "builder": "0.6.3",
+        rule = {**self.args, "builder": "0.6.4",
                 "upstream": recipe["upstream"]["commit"]}
         workflow.require_recipe_compatibility(recipe, hosted, rule)
-        for field, value in (("builder", "0.6.2"), ("client", "0.6.0"),
+        for field, value in (("builder", "0.6.3"), ("client", "0.6.0"),
                              ("patch", "0.3.1"), ("toolchain", "1.1.0"),
                              ("upstream", "0" * 40)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "not implemented"):
                 workflow.require_recipe_compatibility(recipe, hosted, {**rule, field: value})
         with self.assertRaisesRegex(ValueError, "not implemented"):
-            workflow.require_recipe_compatibility(recipe, {**hosted, "builder": "0.6.3"}, rule)
+            workflow.require_recipe_compatibility(recipe, {**hosted, "builder": "0.6.4"}, rule)
 
 
 class CacheTests(unittest.TestCase):

@@ -35,8 +35,11 @@ def mount_type(fd, *, with_original_root=False):
     for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
         mount, filesystem = line.split(" - ", 1)
         fields = mount.split()
-        if fields[0] == match and (not with_original_root or fields[3] == "/"):
-            return filesystem.split()[0]
+        if fields[0] != match:
+            continue
+        if with_original_root and fields[3] != "/":
+            raise ValueError("the directory is on a mounted filesystem subtree")
+        return filesystem.split()[0]
     raise ValueError("kernel mount information unavailable")
 
 

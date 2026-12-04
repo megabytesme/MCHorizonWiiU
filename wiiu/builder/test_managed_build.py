@@ -17,6 +17,7 @@ from test_rpx import fixture
 if sys.platform == "linux":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import wiiu_managed_build as managed
+    import wiiu_build_retention as retention
 
 
 def artifacts(path):
@@ -49,19 +50,23 @@ class ManagedBuildTests(unittest.TestCase):
     def jobs(self):
         return sorted(path for path in self.root.iterdir() if not path.name.startswith("."))
 
-    def run_fixture(self, *, failure=0, reported_invocation="a" * 32, closure="removed"):
+    def run_fixture(self, *, failure=0, reported_invocation="a" * 32, closure="removed", extra=None):
         def run(_interval, command, status, _anchors, *, unit, invocation_file):
             self.assertEqual(command[1], str(status.parent / "workspace"))
             with self.assertRaisesRegex(ValueError, "busy"):
                 with managed.locked_root(self.root):
                     self.fail("second user acquired the root during a build")
             started = json.loads((status.parent / "started.json").read_text())
-            invocation_file.write_text(json.dumps({"unit": unit, "invocation": "a" * 32, "boot": started["boot"]}))
+            invocation_file.write_text(json.dumps({"unit": unit, "invocation": "a" * 32, "boot": started["boot"],
+                                                  "group": f"/fixture/{unit}", "group_identity": [1, 2, "3"],
+                                                  "hierarchy": [1, 1, "3"]}))
             status.write_text(json.dumps({"status": failure, "unit": unit, "invocation": reported_invocation}))
             return failure
 
         def command(path):
             artifacts(path)
+            if extra is not None:
+                extra(path)
             return ["fixture", str(path)]
 
         with (mock.patch.object(managed.supervisor, "run_supervised", side_effect=run),
@@ -70,6 +75,292 @@ class ManagedBuildTests(unittest.TestCase):
             result = managed.run_build(self.root, self.destination, command)
             verify.assert_called_once()
             return result
+
+    def retain_fixture(self, age=0, size=0, *, apply=False):
+        with (mock.patch.object(managed.build_supervision, "is_wsl", return_value=False),
+              mock.patch.object(managed.build_closure, "verify_closed", return_value="removed")):
+            return retention.retain(self.root, retention.Policy(age, size), apply=apply)
+
+    def test_retention_applies_age_and_size_to_completed_jobs_in_completion_order(self):
+        self.run_fixture()
+        old = self.jobs()[0]
+        old_destination = self.destination
+        self.destination = self.temp / "published newer"
+        self.run_fixture()
+        new, = set(self.jobs()) - {old}
+        preview = self.retain_fixture(age=24, size=10**9)
+        budget = next(job["allocated_file_bytes"] for job in preview["decisions"] if job["job"] == new.name)
+        limited = self.retain_fixture(age=24, size=budget)
+        self.assertEqual([job["job"] for job in limited["decisions"] if job["action"] == "remove"], [old.name])
+        self.assertEqual(self.jobs(), sorted((old, new)))
+        self.assertFalse(list(self.root.glob(".retention*")))
+        applied = self.retain_fixture(age=24, size=budget, apply=True)
+        self.assertEqual(self.jobs(), [new])
+        self.assertEqual(json.loads(Path(applied["result_receipt"]).read_text())["outcomes"][0]["status"], "removed")
+        self.assertEqual(json.loads(Path(applied["plan_receipt"]).read_text())["decisions"], limited["decisions"])
+        self.assertEqual(applied["estimated_allocated_file_bytes_unlinked"], applied["eligible_allocated_file_bytes"] - budget)
+        self.assertEqual(applied["guest_available_bytes_delta"],
+                         applied["guest_available_bytes_after"] - applied["guest_available_bytes_before"])
+        expired = self.retain_fixture(age=0, size=10**9, apply=True)
+        self.assertEqual(expired["outcomes"][0]["status"], "removed")
+        self.assertEqual(self.jobs(), [])
+        self.assertTrue((old_destination / "build-record.json").is_file())
+        self.assertTrue((self.destination / "build-record.json").is_file())
+
+    def test_retention_counts_a_proven_internal_hardlink_once(self):
+        def cargo_output(workspace):
+            target = workspace / "cargo-target"
+            deps = target / "deps"
+            deps.mkdir(parents=True)
+            library = deps / "libfixture.a"
+            library.write_bytes(b"Rust fixture" * 1024)
+            os.link(library, target / "libfixture.a")
+            self.file_bytes = library.stat().st_blocks * 512
+
+        self.run_fixture(extra=cargo_output)
+        job, = self.jobs()
+        self.assertEqual((job / "workspace/cargo-target/libfixture.a").stat().st_nlink, 2)
+        result = self.retain_fixture(apply=True)
+        self.assertEqual(result["outcomes"][0]["status"], "removed")
+        self.assertGreaterEqual(result["estimated_allocated_file_bytes_unlinked"], self.file_bytes)
+        self.assertEqual(result["estimated_allocated_file_bytes_unlinked"], result["eligible_allocated_file_bytes"])
+        self.assertEqual(self.jobs(), [])
+
+    def test_retention_preserves_uncertain_jobs_and_external_data(self):
+        outside = self.temp / "sentinel"
+        outside.write_bytes(b"keep")
+        expected = {}
+
+        def preserve(name, *, extra=None, alter=None):
+            self.destination = self.temp / ("published " + name)
+            before = set(self.jobs())
+            self.run_fixture(extra=extra)
+            job, = set(self.jobs()) - before
+            if alter is not None:
+                alter(job)
+            expected[job.name] = name
+
+        preserve("external hardlink", extra=lambda work: os.link(outside, work / "link"))
+        preserve("linked or special", extra=lambda work: (work / "link").symlink_to(outside))
+        preserve("linked or special entry", extra=lambda work: os.mkfifo(work / "pipe"))
+        preserve("HorizonWiiU.rpx", alter=lambda job: (self.destination / "HorizonWiiU.rpx").unlink())
+        preserve("incomplete", alter=lambda job: (job / "completed.json").unlink())
+        preserve("unsafe ownership or permissions", extra=lambda work: (work / "readonly").mkdir(mode=0o555))
+        before = set(self.jobs())
+        result = self.retain_fixture(apply=True)
+        self.assertEqual(set(self.jobs()), before)
+        for decision in result["decisions"]:
+            self.assertEqual(decision["action"], "retain")
+            reason = expected[decision["job"]].replace("external hardlink", "hardlink points outside")
+            self.assertIn(reason, decision["reason"])
+        self.assertEqual(outside.read_bytes(), b"keep")
+        self.assertEqual(outside.stat().st_nlink, 2)
+
+    def test_retention_keeps_failed_and_busy_jobs(self):
+        with self.assertRaisesRegex(ValueError, "status 4"):
+            self.run_fixture(failure=4)
+        failed, = self.jobs()
+        with managed.locked_root(self.root):
+            with self.assertRaisesRegex(ValueError, "busy"):
+                self.retain_fixture(apply=True)
+        decision, = self.retain_fixture(apply=True)["decisions"]
+        self.assertEqual((decision["job"], decision["action"]), (failed.name, "retain"))
+        self.assertTrue((failed / "retained.json").is_file())
+
+    def test_retention_keeps_an_unexpected_current_service_state(self):
+        self.run_fixture()
+        with mock.patch.object(managed.build_closure, "verify_closed", side_effect=ValueError("service still active")):
+            plan = retention.retain(self.root, retention.Policy(0, 0), apply=True)
+        decision, = plan["decisions"]
+        self.assertEqual(decision["reason"], "service still active")
+        self.assertEqual(decision["action"], "retain")
+
+    def test_interrupted_removal_leaves_quarantine_and_durable_intent(self):
+        self.run_fixture()
+        job, = self.jobs()
+        with mock.patch.object(retention, "remove_contents", side_effect=OSError("fixture interrupted")):
+            result = self.retain_fixture(apply=True)
+        self.assertEqual(result["status"], "interrupted")
+        self.assertEqual(result["outcomes"][0]["status"], "interrupted")
+        quarantine = self.root / f".quarantine-{job.name}"
+        self.assertTrue((quarantine / "workspace/HorizonWiiU.rpx").is_file())
+        intent = json.loads((self.root / f".reclaim-{job.name}.intent.json").read_text())
+        self.assertEqual(intent["job"], job.name)
+        self.assertEqual(intent["eligibility"]["cgroup"], "removed")
+        self.assertEqual(intent["eligibility"]["artifact_destination"], str(self.destination))
+        quarantine.rename(job)
+        decision, = self.retain_fixture(apply=True)["decisions"]
+        self.assertEqual(decision["reason"], "previous removal state requires review")
+        self.assertTrue((job / "workspace/HorizonWiiU.rpx").is_file())
+
+    def test_retention_detects_a_changed_tree_between_plan_and_removal(self):
+        self.run_fixture()
+        job, = self.jobs()
+        original = managed.write_event
+
+        def changed(directory, name, event):
+            original(directory, name, event)
+            if name.endswith(".plan.json"):
+                (job / "workspace/changed").write_bytes(b"keep")
+
+        with mock.patch.object(managed, "write_event", side_effect=changed):
+            result = self.retain_fixture(apply=True)
+        self.assertEqual(result["outcomes"][0]["error"], "managed job changed after the retention plan was recorded")
+        self.assertEqual((job / "workspace/changed").read_bytes(), b"keep")
+        self.assertFalse(list(self.root.glob(".quarantine-*")))
+
+    def test_retention_fails_closed_on_clock_rollback_and_unavailable_accounting(self):
+        self.run_fixture()
+        job, = self.jobs()
+        with mock.patch.object(os, "fstatvfs", side_effect=OSError("fixture accounting unavailable")):
+            with self.assertRaisesRegex(OSError, "accounting unavailable"):
+                self.retain_fixture(apply=True)
+        self.assertTrue(job.is_dir())
+        with mock.patch.object(retention.time, "time_ns", return_value=1):
+            with self.assertRaisesRegex(ValueError, "clock moved backwards"):
+                self.retain_fixture(apply=True)
+        self.assertTrue(job.is_dir())
+
+    @unittest.skipUnless(os.environ.get("HORIZON_TEST_MOUNT_NAMESPACE") == "1",
+                         "set HORIZON_TEST_MOUNT_NAMESPACE=1 with Linux user and mount namespaces")
+    def test_retention_rejects_same_device_bind_and_separate_mount(self):
+        self.run_fixture()
+        job, = self.jobs()
+        outside = self.temp / "outside"
+        outside.mkdir()
+        sentinel = outside / "sentinel"
+        sentinel.write_bytes(b"keep")
+        (job / "workspace/bind").mkdir()
+        (job / "workspace/separate").mkdir()
+        subprocess.run(["unshare", "--user", "--map-root-user", "--mount", sys.executable, "-B", "-c", """
+import subprocess, sys
+from unittest import mock
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import wiiu_build_retention as retention
+from wiiu_build_retention import managed
+root, job, outside = map(Path, sys.argv[2:])
+bind = job / "workspace/bind"
+other = job / "workspace/separate"
+with (mock.patch.object(managed.build_supervision, "is_wsl", return_value=False),
+      mock.patch.object(managed.build_closure, "boot_id", return_value="00000000-0000-0000-0000-000000000000")):
+    subprocess.run(["mount", "--bind", outside, bind], check=True)
+    assert outside.stat().st_dev == bind.stat().st_dev
+    plan = retention.retain(root, retention.Policy(0, 0), apply=True)
+    assert plan["decisions"][0]["action"] == "retain", plan
+    assert "mount boundary" in plan["decisions"][0]["reason"], plan
+    subprocess.run(["umount", bind], check=True)
+    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", other], check=True)
+    assert outside.stat().st_dev != other.stat().st_dev
+    plan = retention.retain(root, retention.Policy(0, 0), apply=True)
+    assert plan["decisions"][0]["action"] == "retain", plan
+    assert "mount boundary" in plan["decisions"][0]["reason"], plan
+    subprocess.run(["umount", other], check=True)
+""", str(managed.supervisor.ROOT / "tools"), str(self.root), str(job), str(outside)], check=True, timeout=30)
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+        self.assertTrue((job / "workspace/HorizonWiiU.rpx").is_file())
+
+    @unittest.skipUnless(os.environ.get("HORIZON_TEST_MOUNT_NAMESPACE") == "1",
+                         "set HORIZON_TEST_MOUNT_NAMESPACE=1 with Linux user and mount namespaces")
+    def test_publication_and_retention_reject_an_alias_of_a_managed_descendant(self):
+        self.run_fixture()
+        job, = self.jobs()
+        workspace = job / "workspace"
+        in_workspace = self.destination.rename(workspace / "publication")
+        alias = self.temp / "mount alias"
+        alias.mkdir()
+        (workspace / "nested").mkdir()
+        subprocess.run(["unshare", "--user", "--map-root-user", "--mount", sys.executable, "-B", "-c", """
+import json, os, subprocess, sys
+from pathlib import Path
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+import wiiu_build_retention as retention
+from wiiu_build_retention import managed
+
+root, job, alias = map(Path, sys.argv[2:])
+subprocess.run(["mount", "--bind", job / "workspace", alias], check=True)
+try:
+    with managed.locked_root(root) as (root_fd, _):
+        for marker in ("started.json", "completed.json"):
+            data = json.loads((job / marker).read_text())
+            data["artifact_destination"] = str(alias / "publication")
+            if marker == "completed.json":
+                data["artifact_directory"]["path"] = data["artifact_destination"]
+            (job / marker).write_text(json.dumps(data))
+        try:
+            managed.open_destination(root, root_fd, alias / "new publication")
+        except ValueError as error:
+            assert "mounted filesystem subtree" in str(error), error
+        else:
+            raise AssertionError("publication accepted a managed workspace alias")
+    with mock.patch.object(managed.build_closure, "boot_id", return_value="00000000-0000-0000-0000-000000000000"):
+        plan = retention.retain(root, retention.Policy(0, 0), apply=True)
+    decision, = plan["decisions"]
+    assert decision["action"] == "retain", plan
+    assert "mounted filesystem subtree" in decision["reason"], plan
+    subprocess.run(["mount", "-t", "tmpfs", "tmpfs", alias / "nested"], check=True)
+    try:
+        with managed.locked_root(root) as (root_fd, _):
+            nested = managed.open_directory(alias / "nested")
+            try:
+                managed.external_filesystem(root_fd, nested)
+            except ValueError as error:
+                assert "mounted filesystem subtree" in str(error), error
+            else:
+                raise AssertionError("a nested full mount hid a managed workspace alias")
+            finally:
+                os.close(nested)
+    finally:
+        subprocess.run(["umount", alias / "nested"], check=True)
+finally:
+    subprocess.run(["umount", alias], check=True)
+""", str(managed.supervisor.ROOT / "tools"), str(self.root), str(job), str(alias)], check=True, timeout=30)
+        self.assertTrue(job.is_dir())
+        self.assertEqual((in_workspace / "HorizonWiiU.wuhb").read_bytes(), b"fixture bundle")
+        self.assertFalse((workspace / "new publication").exists())
+
+    def test_configured_retention_runs_after_a_successful_build(self):
+        self.root = self.temp / "automatic retention"
+        with mock.patch.object(sys, "argv", ["wiiu_managed_build.py", "provision", str(self.root),
+                                            "--max-age-hours", "0", "--max-allocated-bytes", "0"]):
+            self.assertEqual(managed.main(), 0)
+        argv = ["wiiu_managed_build.py", "build", "--root", str(self.root), "--destination", str(self.destination),
+                "--source", str(self.temp), "--inputs", str(self.temp)]
+        with (mock.patch.object(sys, "argv", argv),
+              mock.patch.object(managed, "build_nightly", side_effect=lambda _: self.run_fixture()),
+              mock.patch.object(managed.build_supervision, "is_wsl", return_value=False),
+              mock.patch.object(managed.build_closure, "verify_closed", return_value="removed")):
+            self.assertEqual(managed.main(), 0)
+        self.assertEqual(self.jobs(), [])
+        self.assertTrue((self.destination / "build-record.json").is_file())
+
+    def test_unconfigured_root_retains_a_successful_build(self):
+        argv = ["wiiu_managed_build.py", "build", "--root", str(self.root), "--destination", str(self.destination),
+                "--source", str(self.temp), "--inputs", str(self.temp)]
+        with (mock.patch.object(sys, "argv", argv),
+              mock.patch.object(managed, "build_nightly", side_effect=lambda _: self.run_fixture())):
+            self.assertEqual(managed.main(), 0)
+        job, = self.jobs()
+        self.assertTrue((job / "completed.json").is_file())
+        self.assertFalse(list(self.root.glob(".retention*")))
+
+    def test_retention_writes_a_durable_intent_before_quarantine(self):
+        self.run_fixture()
+        job, = self.jobs()
+        original = managed.write_event
+
+        def disk_full(directory, name, event):
+            if name.endswith(".intent.json"):
+                raise OSError("fixture journal volume full")
+            original(directory, name, event)
+
+        with mock.patch.object(managed, "write_event", side_effect=disk_full):
+            report = self.retain_fixture(apply=True)
+        self.assertEqual(report["status"], "interrupted")
+        self.assertIn("volume full", report["outcomes"][0]["error"])
+        self.assertTrue(job.is_dir())
+        self.assertFalse(list(self.root.glob(".quarantine-*")))
 
     def test_fresh_root_rejects_adoption_symlinks_and_a_replaced_lock(self):
         old = self.temp / "old"
@@ -209,6 +500,19 @@ print(json.dumps({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         with self.assertRaisesRegex(ValueError, "already exists"):
             managed.run_build(self.root, self.destination, mock.Mock(), require_windows=True)
         self.assertEqual(self.jobs(), [job])
+        bundle = self.destination / managed.native.HOSTED_PACKAGES[1]
+        original = bundle.read_bytes()
+        bundle.write_bytes(b"invalid fixture package")
+        rejected = retention.retain(self.root, retention.Policy(0, 0), apply=True)
+        self.assertEqual(rejected["decisions"][0]["action"], "retain")
+        self.assertIn("Windows package digest differs", rejected["decisions"][0]["reason"])
+        self.assertEqual(self.jobs(), [job])
+        bundle.write_bytes(original)
+        applied = retention.retain(self.root, retention.Policy(0, 0), apply=True)
+        self.assertEqual(len(applied["outcomes"]), 1, applied)
+        self.assertEqual(applied["outcomes"][0]["status"], "removed")
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(bundle.read_bytes(), original)
 
     @unittest.skipUnless(os.environ.get("HORIZON_TEST_WSL_HOST_PACKAGES") == "1",
                          "set HORIZON_TEST_WSL_HOST_PACKAGES=1 with WSL Windows interop")

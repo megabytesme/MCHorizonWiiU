@@ -67,7 +67,7 @@ def directory_owner(fd, *, private=False):
         raise ValueError("managed build directories need current-user ownership and safe permissions")
 
 
-def provision(root):
+def provision(root, *, retention_policy=None):
     """Create a managed root. mkdir must fail for every existing target."""
     if not root.is_absolute() or not root.name or ".." in root.parts:
         raise ValueError("supply a new absolute managed workspace root")
@@ -85,6 +85,8 @@ def provision(root):
         marker = {"schema": 1, "kind": ROOT_KIND, "root_id": uuid.uuid4().hex, "path": str(root),
                   "directory_inode": os.fstat(fd).st_ino,
                   "lock_inode": os.stat(".root.lock", dir_fd=fd, follow_symlinks=False).st_ino}
+        if retention_policy is not None:
+            marker["retention_policy"] = retention_policy
         write_event(fd, ".managed-root.json", marker)
         os.fsync(parent)
 
@@ -96,6 +98,33 @@ def verify_path(path, fd):
             raise ValueError(f"managed build path identity changed: {path}")
     finally:
         os.close(checked)
+
+
+def external_filesystem(root, directory):
+    """Identify an external filesystem view without accepting a hidden ancestor."""
+    # A bind mount of a descendant can hide the managed root from '..'.
+    # Require a view rooted at the full filesystem before walking ancestors.
+    filesystem = build_closure.mount_type(directory, with_original_root=True)
+    current_mount = build_closure.mount_id(directory)
+    root_info = os.fstat(root)
+    current = os.dup(directory)
+    try:
+        for _ in range(256):
+            info = os.fstat(current)
+            if os.path.samestat(info, root_info):
+                raise ValueError("artifact destination belongs to the managed workspace filesystem subtree")
+            parent = os.open("..", DIRECTORY, dir_fd=current)
+            os.close(current)
+            current = parent
+            parent_mount = build_closure.mount_id(parent)
+            if parent_mount != current_mount:
+                build_closure.mount_type(parent, with_original_root=True)
+                current_mount = parent_mount
+            elif os.path.samestat(info, os.fstat(parent)):
+                return filesystem
+        raise ValueError("could not prove the artifact destination is outside the managed workspace root")
+    finally:
+        os.close(current)
 
 
 @contextmanager
@@ -122,7 +151,9 @@ def verified_lock(root, directory, lock):
     marker = read_private_file(directory, ".managed-root.json")
     locked = os.fstat(lock)
     current = os.stat(".root.lock", dir_fd=directory, follow_symlinks=False)
-    if (marker.get("schema") != 1 or marker.get("kind") != ROOT_KIND
+    fields = {"schema", "kind", "root_id", "path", "directory_inode", "lock_inode"}
+    if (set(marker) - {"retention_policy"} != fields
+            or type(marker["schema"]) is not int or marker["schema"] != 1 or marker["kind"] != ROOT_KIND
             or marker.get("path") != str(root)
             or marker.get("directory_inode") != os.fstat(directory).st_ino
             or marker.get("lock_inode") != locked.st_ino or not os.path.samestat(locked, current)
@@ -235,14 +266,14 @@ def promote_to_windows(workspace, work_fd, destination, parent, windows, job_id)
     return expected, {"path": str(destination), "windows": receipt}
 
 
-def open_destination(root, destination, *, require_windows=False):
+def open_destination(root, root_fd, destination, *, require_windows=False):
     if (not destination.is_absolute() or not destination.name or ".." in destination.parts
             or destination.is_relative_to(root)):
         raise ValueError("choose an absolute durable destination outside the managed workspace root")
     core.isolated(destination)
     parent = open_directory(destination.parent)
     try:
-        filesystem = build_closure.mount_type(parent, with_original_root=True)
+        filesystem = external_filesystem(root_fd, parent)
         windows = None
         if require_windows:
             if filesystem not in ("9p", "drvfs"):
@@ -269,10 +300,10 @@ def open_destination(root, destination, *, require_windows=False):
 
 def run_build(root, destination, build_command, *, require_windows=False):
     with ExitStack() as stack:
-        parent, windows_destination = open_destination(root, destination, require_windows=require_windows)
-        stack.callback(os.close, parent)
         root_fd, lock = stack.enter_context(locked_root(root))
         root_id = verified_lock(root, root_fd, lock)
+        parent, windows_destination = open_destination(root, root_fd, destination, require_windows=require_windows)
+        stack.callback(os.close, parent)
         job_id = uuid.uuid4().hex
         unit = "horizon-wiiu-build-" + job_id + ".service"
         job = root / job_id
@@ -355,11 +386,21 @@ def build_nightly(args):
     ], require_windows=build_supervision.is_wsl())
 
 
+def add_retention_limits(parser):
+    parser.add_argument("--max-age-hours", type=int,
+                        help="expire completed jobs at this age in hours")
+    parser.add_argument("--max-allocated-bytes", type=int,
+                        help="retain at most this many allocated file bytes in eligible completed jobs")
+
+
 def main():
+    from wiiu_build_retention import Policy, retain
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
     setup = commands.add_parser("provision", help="create a new private managed root")
     setup.add_argument("root", type=Path)
+    add_retention_limits(setup)
     build = commands.add_parser("build", help="build and publish a hosted Nightly package")
     build.add_argument("--root", required=True, type=Path)
     build.add_argument("--destination", required=True, type=Path)
@@ -367,12 +408,37 @@ def main():
     build.add_argument("--inputs", required=True, type=Path)
     build.add_argument("--resources", type=Path)
     build.add_argument("--resource-manifest", type=Path)
+    retention = commands.add_parser("retain", help="plan or apply retention for completed workspaces")
+    retention.add_argument("--root", required=True, type=Path)
+    retention.add_argument("--apply", action="store_true", help="apply the plan after writing a durable receipt")
+    add_retention_limits(retention)
     args = parser.parse_args()
     try:
+        policy = None
+        if args.operation in ("provision", "retain"):
+            if (args.max_age_hours is None) != (args.max_allocated_bytes is None):
+                raise ValueError("provide both --max-age-hours and --max-allocated-bytes")
+            if args.max_age_hours is not None:
+                policy = Policy(args.max_age_hours, args.max_allocated_bytes)
         if args.operation == "provision":
-            provision(args.root)
-        else:
-            print(build_nightly(args))
+            settings = None if policy is None else vars(policy)
+            provision(args.root, retention_policy=settings)
+            return 0
+        if args.operation == "retain":
+            report = retain(args.root, policy, apply=args.apply)
+            if report is None:
+                raise ValueError("supply retention limits for a root provisioned without a maintenance policy")
+            print(json.dumps(report, sort_keys=True))
+            return 2 if report.get("status") == "interrupted" else 0
+        print(build_nightly(args), flush=True)
+        try:
+            report = retain(args.root, None, apply=True)
+            if report is not None:
+                print(f"Managed retention {report['status']}. Estimated allocated bytes unlinked: "
+                      f"{report['estimated_allocated_file_bytes_unlinked']}. Receipt: {report['result_receipt']}",
+                      file=sys.stderr)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            print(f"Managed retention could not finish: {error}", file=sys.stderr)
         return 0
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Managed build: {error}", file=sys.stderr)

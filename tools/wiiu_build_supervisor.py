@@ -235,7 +235,7 @@ def run_supervised(interval, command, status_file, anchors, *, unit=None, invoca
     unit = unit or "horizon-wiiu-build-" + uuid.uuid4().hex + ".service"
     if not UNIT.fullmatch(unit):
         raise ValueError("invalid transient build service name")
-    manager_options = [] if invocation_file is None else ["--expand-environment=no"]
+    manager_options = [] if invocation_file is None else ["--expand-environment=no", "--property=UMask=0077"]
     argv = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--unit=" + unit,
             "--property=KillMode=control-group", "--property=Type=exec",
             "--property=Delegate=no", "--property=Restart=no",
