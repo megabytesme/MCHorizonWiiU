@@ -109,5 +109,22 @@ individual eligibility, size, budget, allocation and descriptor checks while
 retaining paired rollback. Its WUHB is
 `2c9f994af65b9e9d98c1a02e967a8a6c7ec56872b245fd0442f695eecda68a09`;
 source, host-test results and artifacts are retained on C: and J: under
-`rc70-world-hiz-allocation-20261204`. The cause of the rejection remains
-unknown until its physical receipt is collected.
+`rc70-world-hiz-allocation-20261204`.
+
+The third physical run reached the first allocation: the queried TV and
+GamePad sizes were 98,304 and 24,576 bytes, both aligned to 512 bytes, but
+`MEMAllocFromExpHeapEx` returned null for the TV allocation. Both views kept
+stock depth buffers; HiZ correctness and speed were not measured. The complete
+serial capture SHA-256 is
+`8d52b082661bd8ef42a4ce634b0ec3d9a2602c85809f5415345e7cd5531985fa`,
+mirrored on C: and J: under `physical-2026-12-04-hiz-allocation-fixture`.
+
+An earlier physical gameplay capture reported `default_heap=unverified`,
+`probe_before=0`, `probe_during=0`, and `probe_same_heap=1` after a successful
+default-allocator probe. The production memory initialization notes that the
+containing MEM2 heap can report zero free bytes while a child serves default
+allocations. The experiment's direct allocation from the containing heap may
+therefore select an unusable allocator even when another heap has space. The
+two observations do not prove the heaps in the separate runs are identical.
+Any revision needs an explicitly owned, GPU-accessible allocation source with
+bounded reserve and matching release, followed by fresh correctness checks.
