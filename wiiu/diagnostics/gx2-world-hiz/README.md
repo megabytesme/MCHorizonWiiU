@@ -128,3 +128,11 @@ therefore select an unusable allocator even when another heap has space. The
 two observations do not prove the heaps in the separate runs are identical.
 Any revision needs an explicitly owned, GPU-accessible allocation source with
 bounded reserve and matching release, followed by fresh correctness checks.
+
+`rc70-world-hiz-bulk.patch` is an unqualified follow-on to
+`rc70-world-hiz.patch`: it uses the app-owned locked MEM2 bulk heap and
+preserves a 48 MiB reserve, falling back if the heap or reserve is unavailable.
+Host checks cover boundary admission, allocation failure, reserve loss after an
+allocation, matching release and paired rollback. The affected PowerPC C
+objects compile and link together. It has not been packaged, run in Cemu or
+exercised on hardware. No HiZ or frame-rate improvement is claimed.

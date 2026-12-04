@@ -1,0 +1,151 @@
+--- a/wiiu/loading_host/world_scale.c
++++ b/wiiu/loading_host/world_scale.c
+@@ -24,6 +24,7 @@
+ #include <whb/gfx.h>
+ 
+ #include "world_hiz.h"
++#include "bulk_heap.h"
+ 
+ extern const uint8_t _binary_world_scale_gsh_start[];
+ 
+@@ -337,17 +338,20 @@
+ 
+ static void *allocate_hiz(void *heap, uint32_t bytes, uint32_t alignment)
+ {
+-   return MEMAllocFromExpHeapEx(heap, bytes, (int32_t)alignment);
++   (void)heap;
++   return horizon_wiiu_hiz_alloc(bytes, alignment);
+ }
+ 
+ static void release_hiz(void *heap, void *image)
+ {
+-   MEMFreeToExpHeap(heap, image);
++   (void)heap;
++   horizon_wiiu_hiz_free(image);
+ }
+ 
+ static bool hiz_has_reserve(void *heap)
+ {
+-   return MEMGetTotalFreeSizeForExpHeap(heap) >= HEAP_RESERVE;
++   (void)heap;
++   return horizon_wiiu_hiz_has_reserve();
+ }
+ 
+ static void enable_hiz(GX2DepthBuffer *depth)
+@@ -366,11 +370,7 @@
+ static uint32_t try_world_hiz(HorizonGx2WorldScale *scale)
+ {
+    GX2DepthBuffer *const depth[2] = {&scale->outputs[0].depth, &scale->outputs[1].depth};
+-   MEMHeapHandle heap = MEMFindContainHeap(depth[0]->surface.image);
+-   if (!heap || heap != MEMFindContainHeap(depth[1]->surface.image) ||
+-       MEMGetArena(heap) != MEM_BASE_HEAP_MEM2 || heap->tag != MEM_EXPANDED_HEAP_TAG ||
+-       !(heap->flags & MEM_HEAP_FLAG_USE_LOCK))
+-      return 0;
++   if (!horizon_wiiu_hiz_has_reserve()) return 0;
+ 
+    uint64_t charge = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+@@ -379,7 +379,7 @@
+       charge += (uint64_t)depth[i]->surface.imageSize + depth[i]->surface.alignment;
+    }
+    if (charge >= SURFACE_BUDGET) return 0;
+-   return world_hiz_pair(depth, SURFACE_BUDGET - charge, &hiz_ops, heap);
++   return world_hiz_pair(depth, SURFACE_BUDGET - charge, &hiz_ops, NULL);
+ }
+ 
+ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale)
+@@ -388,7 +388,7 @@
+    for (uint32_t i = 0; i < 2; ++i) {
+       WorldTarget *output = &scale->outputs[i];
+       if (output->depth.hiZPtr)
+-         world_hiz_release(&hiz_ops, MEMFindContainHeap(output->depth.surface.image), &output->depth);
++         world_hiz_release(&hiz_ops, NULL, &output->depth);
+       if (output->depth.surface.image) GX2RDestroySurfaceEx(&output->depth.surface, depth_flags);
+       if (output->color.surface.image) GX2RDestroySurfaceEx(&output->color.surface, color_flags);
+    }
+--- a/wiiu/loading_app/memory.c
++++ b/wiiu/loading_app/memory.c
+@@ -4,6 +4,8 @@
+ #include <coreinit/memheap.h>
+ #include <gx2/surface.h>
+ #include <stdint.h>
++#include <stdbool.h>
++#include <limits.h>
+ #include <string.h>
+ #include <whb/gfx.h>
+ 
+@@ -164,3 +166,6 @@
+             tv ? tv->surface.imageSize : 0, tv_depth ? tv_depth->surface.imageSize : 0,
+             drc ? drc->surface.imageSize : 0, drc_depth ? drc_depth->surface.imageSize : 0);
+ }
++
++/* The bulk heap owns auxiliary GPU depth storage. */
++#include "../loading_host/bulk_heap_impl.h"
+--- /dev/null
++++ b/wiiu/loading_host/bulk_heap.h
+@@ -0,0 +1,13 @@
++#ifndef HORIZON_GX2_WORLD_HIZ_BULK_HEAP_H
++#define HORIZON_GX2_WORLD_HIZ_BULK_HEAP_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* The app owns this heap for its entire lifetime. Do not call these after
++ * app shutdown or release an allocation from any other source. */
++void *horizon_wiiu_hiz_alloc(uint32_t bytes, uint32_t alignment);
++void horizon_wiiu_hiz_free(void *allocation);
++bool horizon_wiiu_hiz_has_reserve(void);
++
++#endif
+--- /dev/null
++++ b/wiiu/loading_host/bulk_heap_policy.h
+@@ -0,0 +1,17 @@
++#ifndef HORIZON_GX2_HIZ_BULK_HEAP_POLICY_H
++#define HORIZON_GX2_HIZ_BULK_HEAP_POLICY_H
++
++#include <limits.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++static bool hiz_bulk_admissible(uint32_t bytes, uint32_t alignment,
++                                uint32_t free_bytes, uint32_t largest,
++                                uint32_t reserve)
++{
++   return bytes && alignment && alignment <= INT32_MAX &&
++      !(alignment & (alignment - 1)) && free_bytes >= reserve &&
++      bytes <= free_bytes - reserve && bytes <= largest;
++}
++
++#endif
+--- /dev/null
++++ b/wiiu/loading_host/bulk_heap_impl.h
+@@ -0,0 +1,29 @@
++/* Included once by the app memory owner, after bulk_heap is declared. */
++#include "bulk_heap_policy.h"
++
++#define HIZ_BULK_RESERVE (48u * 1024u * 1024u)
++
++bool horizon_wiiu_hiz_has_reserve(void)
++{
++   return bulk_heap && bulk_heap->tag == MEM_EXPANDED_HEAP_TAG &&
++      (bulk_heap->flags & MEM_HEAP_FLAG_USE_LOCK) &&
++      MEMGetArena(bulk_heap) == MEM_BASE_HEAP_MEM2 &&
++      MEMGetTotalFreeSizeForExpHeap(bulk_heap) >= HIZ_BULK_RESERVE;
++}
++
++void *horizon_wiiu_hiz_alloc(uint32_t bytes, uint32_t alignment)
++{
++   if (!alignment || alignment > INT32_MAX || (alignment & (alignment - 1)) ||
++       !horizon_wiiu_hiz_has_reserve()) return NULL;
++   uint32_t free_bytes = MEMGetTotalFreeSizeForExpHeap(bulk_heap);
++   uint32_t largest = MEMGetAllocatableSizeForExpHeapEx(bulk_heap, (int32_t)alignment);
++   if (!hiz_bulk_admissible(bytes, alignment, free_bytes, largest, HIZ_BULK_RESERVE)) return NULL;
++   void *p = MEMAllocFromExpHeapEx(bulk_heap, bytes, (int32_t)alignment);
++   if (p && !horizon_wiiu_hiz_has_reserve()) { MEMFreeToExpHeap(bulk_heap, p); return NULL; }
++   return p;
++}
++
++void horizon_wiiu_hiz_free(void *allocation)
++{
++   if (allocation) MEMFreeToExpHeap(bulk_heap, allocation);
++}
