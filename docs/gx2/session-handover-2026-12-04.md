@@ -173,19 +173,20 @@ effects marker is `gx2-screen-overlays.enable`. These markers are absent from
 the current RC70 SD setup. A native build and actual coverage comparison must
 be checked in the checkpoint addendum before further use.
 
-**Checkpoint build state:** the bounded candidate was already running in WSL
-when the handover was requested. Its source and output are in
-`/var/tmp/horizon-bounded-runs-20261204`, with `build.log` and the preserved
-invocation under `bounded-opaque-span-20261204` on C: and J:. At 19:49 UTC,
-Cargo PID 774 and the native `horizon_wiiu_loading_app` Rust compiler PID 4157
-were live, with the latter using a CPU core. This is not a completed build or
-an artifact qualification. On resumption inspect those processes and the log
-before starting anything: `ps -p 774,4157 -o pid,etime,stat,args` and
-`tail -40 /var/tmp/horizon-bounded-runs-20261204/build.log`. If completed,
-verify the exit/result, code heap, WUHB and embedded RPX, preserve the build
-receipt and hashes on C: and J:, then use the same binary for marker-off/on
-Cemu coverage and parity checks. If failed, preserve the log. Do not launch a
-second build just because a tool observation timed out.
+**Checkpoint build result:** the already-running bounded candidate completed
+with exit code zero. RPX SHA-256 is
+`ed83d3e8ab527716e4f32066aa7c8a5cee90e8c6f8eae0c298b1ca1c6c0c1d24` and
+WUHB SHA-256 is
+`2e5283df07ec50a65a98d8a8317873af05894331afedc5175d4434c7e1b0e3bd`.
+The WUHB contains the exact RPX once at offset 512, and code-heap inspection
+passed with 12,376,768 bytes of estimated headroom. The source and output are
+in `/var/tmp/horizon-bounded-runs-20261204`; package, commands, log, source
+patch and code-heap result are hash-verified on C: and J: under
+`bounded-opaque-span-20261204`. This is a diagnostic build using the prior
+ordered source and census instrumentation, not an independently reproduced
+release. No Cemu or physical run has tested this exact package. Next use the
+same binary for marker-off/on Cemu coverage and correctness checks; do not
+assume that a successful native build demonstrates a gameplay improvement.
 
 **Rejected/held approaches:** hardware auto-quads above; compact formats as a
 speed intervention; replay without proof of activation; old axis/backface

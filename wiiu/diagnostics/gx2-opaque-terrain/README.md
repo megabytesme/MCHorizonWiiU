@@ -143,4 +143,10 @@ both existing opaque/ordered markers and `gx2-opaque-largest.enable`. The
 standalone host test checks all 65,536 four-quad vertex-flag patterns, invalid
 sizes and a heavily fragmented stream. The patch applies cleanly to the census
 source. Host correctness and this bound do not prove native gameplay parity or
-performance; consult the session handover for the native build status.
+performance. The diagnostic native build completed with RPX SHA-256
+`ed83d3e8ab527716e4f32066aa7c8a5cee90e8c6f8eae0c298b1ca1c6c0c1d24`
+and WUHB SHA-256
+`2e5283df07ec50a65a98d8a8317873af05894331afedc5175d4434c7e1b0e3bd`.
+Code-heap and embedded-RPX checks passed; exact-package Cemu and hardware
+qualification remain pending. Inputs and evidence are mirrored under
+`bounded-opaque-span-20261204`.
