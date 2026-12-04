@@ -69,8 +69,8 @@ to the ordinary draw; no quad is moved. `rc70-ordered-opaque-runs.patch`
 integrates this behind `gx2-opaque-runs.enable` and the separately selected
 opaque shader. Its resident metadata participates in the checked memory budget.
 The patched source tree is `2146ec10b7f8f21ddedb23ab375b343ecfcf2050`, on
-top of the draw-receipt candidate above. Cafe target `cargo check` passed; this
-is not a completed native package or a physical speed result.
+top of the draw-receipt candidate above. Cafe target `cargo check` and a full
+native build passed; no physical speed result is available.
 
 `build.sh SOURCE NEW_DIRECTORY ordered` builds a fixed mixed-section fixture.
 It compares an unsplit stock draw to the ordered shader runs, and includes
@@ -81,3 +81,20 @@ ordered runs matched stock; each deliberate fault changed pixels. This does
 not prove live-game parity or a speedup. Fixture and emulator logs are
 mirrored under `ordered-opaque-parity-20261204`. The fixture retains the older
 Cemu-only readback fence and is not qualified for hardware.
+
+The full opt-in native candidate passed the builder's package and code-heap
+verification. Its RPX SHA-256 is
+`11f6f131ed0b4fc8eb5da9bcd9fa6b65d4a04de3c79f55edf06f41f19d0af477`; its
+WUHB SHA-256 is
+`86d8b0e80303c8faf8226c4fd467da930a58006407c94ed071e915b5ed059e4b`.
+Same-package multicore Cemu runs with opaque shading and screen effects enabled
+used identical 38-entry input inventories; only the ordered-run marker differed.
+Both drew terrain on both displays, moved, saved and recovered the bulk heap.
+The trial reported a mixed section on each output with three runs and 1,842
+opaque indices. Initial screenshots differed in 18,853 TV and 4,210 GamePad
+pixels; after the dwell they differed in 20,696 and 4,615 pixels. These live
+runs do not freeze streaming or scene time, so they neither establish parity
+nor identify the source of differences. Matching section counts alone also do
+not establish identical work: the 215-section cohorts differed by 48 indices.
+No speedup is claimed. Package, source recipe, logs, profiles and screenshots
+are mirrored under `ordered-opaque-candidate-20261204`.
