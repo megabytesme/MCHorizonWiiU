@@ -26,7 +26,7 @@ index 098e7a6..c05b78f 100644
      unsafe { horizon_worker_schedule_enable(false) }
  }
 diff --git a/crates/horizon-client-render/src/streaming.rs b/crates/horizon-client-render/src/streaming.rs
-index 829a904..39e7ad5 100644
+index 829a904..88c28a8 100644
 --- a/crates/horizon-client-render/src/streaming.rs
 +++ b/crates/horizon-client-render/src/streaming.rs
 @@ -634,6 +634,8 @@ pub struct Streaming {
@@ -85,7 +85,7 @@ index 829a904..39e7ad5 100644
          self.requeue(world);
          self.relight_edits(world);
          hz_laps.lap("st_relight_edits");
-@@ -5510,4 +5536,47 @@ mod reload_tests {
+@@ -5510,4 +5536,53 @@ mod reload_tests {
          assert_eq!(world.dirty_sections.len(), 1);
          assert!(world.dirty_sections.contains(&(4, 3, 5)));
      }
@@ -110,7 +110,13 @@ index 829a904..39e7ad5 100644
 +
 +fn forward_stream_enabled() -> bool {
 +    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++    *ENABLED.get_or_init(|| {
++        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
++        if on {
++            log::info!("Horizon Cafe forward-cone streaming enabled: source=streaming");
++        }
++        on
++    })
 +}
 +
 +/// Forward-cone priority bias for `gx2-forward-stream.enable`:
@@ -148,10 +154,10 @@ index 93c0df9..10fbdd7 100644
          // The block events and block changes of a piston clock start and end
          // thousands of moves at once: the collision view and the renderer
 diff --git a/crates/horizon-client/src/game/network/remote_chunks.rs b/crates/horizon-client/src/game/network/remote_chunks.rs
-index 47efbd6..85eef29 100644
+index 47efbd6..00ac588 100644
 --- a/crates/horizon-client/src/game/network/remote_chunks.rs
 +++ b/crates/horizon-client/src/game/network/remote_chunks.rs
-@@ -17,14 +17,24 @@ use horizon_protocol::{
+@@ -17,14 +17,30 @@ use horizon_protocol::{
      registry::DimensionType,
  };
  use std::{
@@ -172,13 +178,19 @@ index 47efbd6..85eef29 100644
 +
 +fn forward_stream_enabled() -> bool {
 +    static ENABLED: OnceLock<bool> = OnceLock::new();
-+    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++    *ENABLED.get_or_init(|| {
++        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
++        if on {
++            log::info!("Horizon Cafe forward-cone chunk retirement enabled: source=remote_chunks");
++        }
++        on
++    })
 +}
 +
  /// What turning a chunk packet into a client column depends on: the
  /// dimension's height and sky, and the server's biome registry mapped to
  /// ours. The connection replaces it when either changes, so a column decoded
-@@ -232,19 +242,37 @@ struct Retirement {
+@@ -232,19 +248,37 @@ struct Retirement {
      next_submit: u64,
      next_deliver: u64,
      ready: BTreeMap<u64, Decoded>,
@@ -216,7 +228,7 @@ index 47efbd6..85eef29 100644
          let (finished, done) = mpsc::channel();
          let queue = Arc::new((
              Mutex::new(DecoderQueue {
-@@ -266,6 +294,7 @@ impl ChunkDecoder {
+@@ -266,6 +300,7 @@ impl ChunkDecoder {
                  .name(format!("Chunk decoder {i}"))
                  .spawn(move || {
                      horizon_threads::chunk_decoder_current();
@@ -224,7 +236,7 @@ index 47efbd6..85eef29 100644
                      'worker: loop {
                          let job = {
                              let mut q = match queue.0.lock() {
-@@ -319,9 +348,19 @@ impl ChunkDecoder {
+@@ -319,9 +354,19 @@ impl ChunkDecoder {
                  next_submit: 0,
                  next_deliver: 0,
                  ready: BTreeMap::new(),
@@ -244,7 +256,7 @@ index 47efbd6..85eef29 100644
          }
      }
  
-@@ -367,10 +406,31 @@ impl ChunkDecoder {
+@@ -367,10 +412,31 @@ impl ChunkDecoder {
          while let Ok(res) = ret.done.try_recv() {
              ret.ready.insert(res.seq, (res.packet, res.column));
          }
@@ -280,7 +292,7 @@ index 47efbd6..85eef29 100644
          }
          if self.workers_alive.load(Ordering::Relaxed) == 0 {
              return Next::Lost;
-@@ -459,7 +519,9 @@ impl Game<'_> {
+@@ -459,7 +525,9 @@ impl Game<'_> {
          let chunk = match column {
              Ok(chunk) => chunk,
              Err(e) => {
@@ -291,7 +303,7 @@ index 47efbd6..85eef29 100644
                  return;
              }
          };
-@@ -672,6 +734,74 @@ mod tests {
+@@ -672,6 +740,74 @@ mod tests {
          assert!(matches!(decoder.next(), Next::Decoding));
      }
  
@@ -367,7 +379,7 @@ index 47efbd6..85eef29 100644
      /// dimension's sections (y 0 to 255 in the Nether), mapped to our biome
      /// table; the blocks stay, and the sections outside the dimension take
 diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
-index 064068e..e35f86d 100644
+index 064068e..db454c6 100644
 --- a/crates/horizon-client/src/lan/hub.rs
 +++ b/crates/horizon-client/src/lan/hub.rs
 @@ -344,6 +344,7 @@ pub struct Hub {
@@ -378,7 +390,7 @@ index 064068e..e35f86d 100644
      /// Kicks waiting for the game thread to notify native mods.
      pending_kicks: Vec<HostEvent>,
      /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
-@@ -693,12 +694,47 @@ fn requeue(
+@@ -693,12 +694,53 @@ fn requeue(
  }
  
  /// `requeue` for the chunks tracked at `r` and not at `inner` (0: none): the far ring's.
@@ -387,7 +399,13 @@ index 064068e..e35f86d 100644
 +
 +fn forward_stream_enabled() -> bool {
 +    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++    *ENABLED.get_or_init(|| {
++        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
++        if on {
++            log::info!("Horizon Cafe forward-cone server chunk queue enabled: source=lan_hub");
++        }
++        on
++    })
 +}
 +
 +fn forward_cone_priority(dist_sq: i64, rx: i64, rz: i64, dir: (i64, i64)) -> i64 {
@@ -426,7 +444,7 @@ index 064068e..e35f86d 100644
  ) {
      let tracked = |x, z| tracked(cx, cz, r, x, z) && !tracked(cx, cz, inner, x, z);
      queue.retain(|&(x, z)| tracked(x, z));
-@@ -713,7 +749,15 @@ fn requeue_ring(
+@@ -713,7 +755,15 @@ fn requeue_ring(
              }
          }
      }
@@ -443,7 +461,7 @@ index 064068e..e35f86d 100644
  }
  
  /// A player's next chunks (`Hub::next_batch`), with their places in its queues: the view's, then
-@@ -848,6 +892,7 @@ impl Hub {
+@@ -848,6 +898,7 @@ impl Hub {
              selector_tokens: Vec::new(),
              native_menu_events: Vec::new(),
              chunk_watches: ChunkWatchLog::default(),
@@ -451,7 +469,7 @@ index 064068e..e35f86d 100644
              packet_drain: None,
              deferred_payloads: Default::default(),
              pending_kicks: Vec::new(),
-@@ -2922,6 +2967,21 @@ impl Hub {
+@@ -2922,6 +2973,21 @@ impl Hub {
          let (cx, cz) = self.guests[i].chunk();
          let r = self.guests[i].view_distance;
          let reach = self.reach(&self.guests[i]);
@@ -473,7 +491,7 @@ index 064068e..e35f86d 100644
          self.guests.update(i, |g| {
              if g.center == Some((cx, cz)) {
                  return;
-@@ -2971,9 +3031,9 @@ impl Hub {
+@@ -2971,9 +3037,9 @@ impl Hub {
                  }
              }
              g.far_cursor = 0;
@@ -485,7 +503,7 @@ index 064068e..e35f86d 100644
              } else {
                  g.far_queue.clear();
              }
-@@ -8136,6 +8196,19 @@ mod tests {
+@@ -8136,6 +8202,19 @@ mod tests {
          assert!(far.is_empty());
      }
  
@@ -506,7 +524,7 @@ index 064068e..e35f86d 100644
      /// and broadcasts `ClientboundGameEventPacket` (event 12) with 1.0 (on) or 0.0 (off) to guests.
      #[test]
 diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
-index d2b9066..553c501 100644
+index d2b9066..5cedcfe 100644
 --- a/wiiu/loading_host/worker_schedule.c
 +++ b/wiiu/loading_host/worker_schedule.c
 @@ -5,11 +5,28 @@
@@ -522,7 +540,7 @@ index d2b9066..553c501 100644
 +   SAMPLES = 4,
 +   WORK_STRIDE = 64,
 +   CORE_COUNT = 3,
-+   OBSERVE_REPORT_STRIDE = 64,
++   OBSERVE_REPORT_STRIDE = 8,
 +   MAX_OBSERVE_REPORTS = 4,
 +};
  _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
@@ -539,7 +557,7 @@ index d2b9066..553c501 100644
  typedef struct {
     OSTime start, end;
     uint32_t start_core, end_core, affinity;
-@@ -23,12 +40,103 @@ typedef struct {
+@@ -23,12 +40,109 @@ typedef struct {
     Sample samples[SAMPLES];
  } Lane;
  
@@ -631,6 +649,12 @@ index d2b9066..553c501 100644
 +   }
 +}
 +
++bool horizon_worker_schedule_observe_enabled(void)
++{
++   ensure_markers_initialized();
++   return atomic_load_explicit(&observe_enabled, memory_order_relaxed);
++}
++
 +void horizon_worker_schedule_pin_role(uint32_t role)
 +{
 +   ensure_markers_initialized();
@@ -644,7 +668,7 @@ index d2b9066..553c501 100644
     const unsigned previous = atomic_load_explicit(&generation, memory_order_relaxed);
     if (active == ((previous & 1u) != 0)) return;
     // Stop sampling at the last even value rather than reusing an epoch.
-@@ -36,24 +144,67 @@ void horizon_worker_schedule_enable(bool active)
+@@ -36,24 +150,67 @@ void horizon_worker_schedule_enable(bool active)
     atomic_store_explicit(&generation, previous + 1u, memory_order_release);
  }
  
@@ -717,7 +741,7 @@ index d2b9066..553c501 100644
     const uint32_t index = seen / stride;
     Sample *sample = &lane->samples[index];
     sample->generation = active_generation;
-@@ -69,19 +220,37 @@ void horizon_worker_schedule_end(uint32_t ticket)
+@@ -69,19 +226,37 @@ void horizon_worker_schedule_end(uint32_t ticket)
     if (!ticket || ticket > ROLES * WORKERS * SAMPLES) return;
     const uint32_t index = ticket - 1;
     const uint32_t lane = index / SAMPLES;
@@ -759,7 +783,7 @@ index d2b9066..553c501 100644
     for (uint32_t role = 0; role < ROLES; ++role) {
        for (uint32_t worker = 0; worker < WORKERS; ++worker) {
           for (uint32_t index = 0; index < SAMPLES; ++index) {
-@@ -91,10 +260,13 @@ void horizon_worker_schedule_report(void)
+@@ -91,10 +266,13 @@ void horizon_worker_schedule_report(void)
                  sample->start < 0 || sample->end < sample->start)
                 continue;
              OSReport("Horizon Cafe worker schedule role=%s pool_index=%u sample=%u core_start=%u core_end=%u allowed_mask=%u base_priority=%d wall_ticks=%llu cpu_time=unavailable\n",
@@ -775,10 +799,10 @@ index d2b9066..553c501 100644
 +   }
  }
 diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
-index 5e2465b..7ffebe2 100644
+index 5e2465b..2854893 100644
 --- a/wiiu/loading_host/worker_schedule.h
 +++ b/wiiu/loading_host/worker_schedule.h
-@@ -3,10 +3,23 @@
+@@ -3,9 +3,23 @@
  #include <stdbool.h>
  #include <stdint.h>
  
@@ -795,10 +819,10 @@ index 5e2465b..7ffebe2 100644
  /* Foreground profile owner. Emit captured rows after the hosted game drops. */
  void horizon_worker_schedule_enable(bool enabled);
  void horizon_worker_schedule_report(void);
- 
++bool horizon_worker_schedule_observe_enabled(void);
++
 +/* Apply opt-in gx2-core-pin.enable affinity to the calling thread for `role`. */
 +void horizon_worker_schedule_pin_role(uint32_t role);
-+
+ 
  /* Same worker thread at begin/end. A zero ticket starts no observation. */
  uint32_t horizon_worker_schedule_begin(uint32_t role, uint32_t worker);
- void horizon_worker_schedule_end(uint32_t ticket);
