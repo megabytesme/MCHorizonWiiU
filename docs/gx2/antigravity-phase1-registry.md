@@ -20,8 +20,11 @@
 
 | Build Arm | Profile | `HorizonWiiU.rpx` Size & SHA-256 | `HorizonWiiU.wuhb` Size & SHA-256 | `remaining_bytes` (Gate >= 3 MiB) |
 |---|---|---|---|---|
-| `phase1-oz` | Workspace `-Oz` | `37,930,698 B` (`42ee66a9fca5670f83d4747ce369a9a3b979b6410437e7e0acf3f5ed3813eb5f`) | `37,931,516 B` (`9e93ac4e9b5ce8b4cad8ed88aa1a991ecdfe95159b987a32d3b94b9d2044fdd0`) | `12,325,632 B` (**11.75 MiB**) |
-| `phase1-opt2` | Selective `opt-level = 2` (`horizon-client-render`, `horizon-core`, `glam`, `horizon-terrain-data`; `horizon-world` at `-Oz`) | `40,641,833 B` (`d4b0b030b239ce0ebe9465a3cf5a63d52f8110001c244b85776ff129506a2cb9`) | `40,642,652 B` (`3e7a0805a8f7274ab56d2bcb626b32696d41427a0a5e522c892aecc3c3ca11ae`) | `6,052,608 B` (**5.77 MiB**) |
+| `phase1-oz` | Workspace `-Oz` | `37,930,698 B` (`87adbf637edb3a3cefa875b56efcb31d78390af7388425165829c99c7e85a383`) | `37,931,516 B` (`314eec785412be46e9afe17b833c23fa3edf64a1eafa881c37a9c1606c02e037`) | `12,325,632 B` (**11.75 MiB**) |
+| `phase1-opt2` | Selective `opt-level = 2` (`horizon-client-render`, `horizon-core`, `glam`, `horizon-terrain-data`; `horizon-world` at `-Oz`) | `40,641,794 B` (`e1e36ab5eb02f411c45f3b591a454fb40becbf6261d51a78c83c4573132bc577`) | `40,642,612 B` (`ebd72555bde8769b6d0d0cdb0b2bdf66419f7aa0f5d718df3a8e080dad12b521`) | `6,052,608 B` (**5.77 MiB**) |
+
+- **Physical Qualification Runbook & Analyzer:** [phase1-physical-qualification-batch.md](phase1-physical-qualification-batch.md), [phase1_physical_analyze.py](../../tools/phase1_physical_analyze.py), [test_phase1_physical_analyze.py](../../tools/test_phase1_physical_analyze.py) (3/3 unit tests passed).
+- **Complete-Pass Cemu Qualification (`cemu-final/`):** All 7 arms (`t1-stock-control`, `t2-mem1-tv-cbdb`, `t3-opt2-control`, `t4-grouped-opaque-only`, `t5-grouped-opaque-backcull`, `t6-tiled-atlas`, `t7-visgraph-cull`) passed with `gx2-screen-overlays.enable` active (`omitted_passes=0x0` in all steady-state gameplay windows), `bulk_free=234880920`, `save_barrier_ok=true`, `exit_zero_ok=true`, and crisp Village visual parity.
 
 ## Cemu Village Qualification Matrix (`Cemu-v2.6-rc70-4d0a4885.exe`, `--cpu-mode multi`)
 
