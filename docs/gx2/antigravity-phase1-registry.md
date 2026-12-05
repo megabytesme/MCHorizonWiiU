@@ -42,3 +42,40 @@ All 8 arms verified `1440x809` TV + `641x360` GamePad world targets, distinct `1
 | `opt2-smoke` | `phase1-opt2` (`d4b0b030...`) | *(none)* | `0.6195` | 0 Phase 1 switches active; clean dual-output + heap recovery |
 
 *\*Note: `mem1-tv-cbdb`, `grouped-opaque`, `visgraph-cull`, and `tiled-atlas` were qualified on the pre-telemetry-fix `phase1-oz` RPX (`1a253fbc...`), whose A1–A4 / B1–B4 GPU/terrain implementation is identical to `42ee66a9...`.*
+
+## Physical Wii U Qualification (Waves 1–3)
+
+All physical runs below were captured on retail Wii U hardware with fixed 75% world scale (`1440x809` TV + `641x360` GamePad, `surface_bytes=11378688`), RD 6, SD 5, `inactivityFpsLimit:"minimized"`, `preset:full_performance`, `dynamicResolution:false`, ~20 TPS, `gx2-profile.enable=4`, and `gx2-screen-overlays.enable=1` (`omitted_passes=0x0` unless noted). GX2 timestamp intervals (`27 MHz` top-to-bottom intervals) are **not** pure GPU busy time.
+
+| Run | Arm / Markers | Window | Pairs | Rate (paired/s) | Median Frame | TPS | Sec | `omitted_passes` | Playing Rollover | GX2 Interval (TV / DRC / Total) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `w1-t1-stock-control` | Stock (`phase1-oz`) | `42.634 s` | `645` | `15.129` | `59.98 ms` | `19.937` | `215` | `0x0` | `0` | `27.807 / 11.845 / 40.161 ms` |
+| `w1-t4-grouped-opaque-only` | `grouped_opaque` | `56.760 s` | `1,145` | `20.173` (`+33.34%` vs `w1-t1`) | `43.67 ms` | `20.014` | `215` | `0x0` | `0` | `19.587 / 8.098 / 27.510 ms` |
+| `w2-t5-opaque-backcull` | `grouped_opaque + opaque_backcull` *(rejected)* | `75.0 s` | — | `19.730` (`-2.20%` vs `w1-t4`) | — | — | `215` | `0x0` | `0` | `— / — / 27.098 ms` |
+| `w2-t6-tiled-atlas` | `grouped_opaque + tiled_atlas` *(rolled over)* | `115.2 s` | `2,798` | `24.327` (`+20.59%` vs `w1-t4`) | `34.99 ms` | — | `215` | `0x0` | `true` (`3,100` overwritten) | `17.110 / 7.602 / 24.648 ms` |
+| `w2-t7-visgraph-cull` | `grouped_opaque + visgraph_cull` *(visually verified)* | `58.5 s` | — | `21.690` (`+7.52%` vs `w1-t4`) | — | — | `136` | `0x0` | `0` | — |
+| `w2-t8-explicit-flushes` | `grouped_opaque + world_setup_flush + tv_post_submit_flush` | `62.8 s` | — | `22.825` (`+13.15%` vs `w1-t4`) | — | — | `210` | `0x0` | `0` | `16.597 / 7.831 / 24.523 ms` |
+| `w2-t9-cpu-affinity` | `grouped_opaque + core_pin` | `64.8 s` | — | `21.405` (`+6.11%` vs `w1-t4`) | — | — | `210` | `0x0` | `0` | — |
+| **`w2-t10-combined-winners`** | `grouped_opaque + tiled_atlas + visgraph_cull + flushes + core_pin` **(Provisional Baseline)** | `80.748 s` | `1,928` | **`23.877`** (`+57.82%` vs `w1-t1`) | **`34.00 ms`** | `20.000` | `146` | `0x0` | `0` | `16.541 / 6.513 / 22.922 ms` |
+| `w3-r1-stock-60s` | Stock (`>= 60 s` repeat) | `77.103 s` | `1,170` | `15.174` | `60.555 ms` | `19.999` | `210` | `0x0` | `0` | `28.632 / 12.121 / 40.812 ms` |
+| `w3-r2-grouped-60s` | `grouped_opaque` (`>= 60 s` repeat) | `60.772 s` | `1,217` | `20.026` (`+31.98%` vs `w3-r1`) | `-16.24 ms` vs `w3-r1` | `19.993` | `210` | `0x0` | `0` | `-13.637 ms` vs `w3-r1` |
+| `w3-r3-tiled-atlas-60s` | `grouped_opaque + tiled_atlas` (`>= 60 s` repeat) | `60.868 s` | `1,400` | `23.001` (`+14.86%` vs `w3-r2`, `+51.58%` vs `w3-r1`) | `36.755 ms` (`p95=64.285`, `p99=70.775`) | `20.010` | `210` | `0x0` | `0` | `17.893 / 7.349 / 25.425 ms` |
+
+### Provisional Performance Baseline & Reconciliations
+
+- **Provisional Performance Baseline:** `w2-t10-combined-winners` (**`23.877` paired/s**, `34.00 ms` median frame, `20.000 TPS`, `redraw 9.047 ms + submit 9.836 ms + gx2_wait 20.909 ms`, `0` playing rollover, `0x0` omitted passes). In clean `>= 60 s` non-rolling `210`-section runs, `w3-r3-tiled-atlas-60s` measured `23.001` paired/s (`36.755 ms` median), confirming `w2-t10-combined-winners` outperforms `grouped_opaque + tiled_atlas` alone; the earlier `24.327` paired/s in `w2-t6-tiled-atlas` came from a rolled-over `115.2 s` / `215`-section run.
+- **Test 10 Cohort Reconciliation:** All `3,210` retained HZP `playing` frames span `134.31 s` (including the pre-settle streaming ramp), whereas the settled `146`-section `gx2_physical_report` cohort (`first_window_end_ms=73105`, `last_window_end_ms=151852`, window-end span `78.747 s`, true elapsed window duration `80.748 s` including the initial ~2 s window) comprises `1,928` paired submissions (`23.877` paired/s).
+- **Preserved Unsuccessful / Deferred Physical Evidence:**
+  - `w1-t2-mem1-tv-cbdb`: `Horizon GX2 MEM1: mode=tv_cbdb result=unverified_arena foreground=1 tv_color=mem2 tv_depth=mem2` — `display_mem1()` (`world_scale.c:190`) requires `MEMFindContainHeap(display[0]->image)->tag == MEM_EXPANDED_HEAP_TAG && MEMGetArena(heap) == MEM_BASE_HEAP_MEM1` across all 4 WHB buffers, which returned `NULL` on real Cafe OS.
+  - `w1-t3-opt2-160-2200`: `phase1-opt2` failed Cafe OS launch (`CODE: 1602200`, `Process: 15`, `Internal Code: -470084`, `Function ZLIB_UncompressFromStream, Line:415`).
+  - `w2-t5-opaque-backcull`: `-2.20%` vs `w1-t4-grouped-opaque-only`; excluded from combined winners.
+- **Standalone Re-Z Diagnostic (`w3-r4-rez-diagnostic`, `HorizonReZ.wuhb` SHA-256 `52efdf7eb2eba85c07475ed207c0e769f8b062e212120b33ade8e6f14a3f46bf`):**
+  - `GX2 ReZ parity stage result=PASS`, `GX2 ReZ timing complete=1`, `GX2 ReZ fixture result=PASS` (`28` repeated controls, `48` paired 27 MHz bottom-counter samples, wrong-KILL control `diff=97682` TV / `17542` GamePad).
+  - Paired Re-Z GPU interval deltas vs stock (`reduce.py`): TV (`1920x1080`) `-10.3%` (`far=0`), `-38.4%` (`far=8, order=0`), `-25.3%` (`far=8, order=1`), `-42.6%` (`far=24, order=0`), `-28.4%` (`far=24, order=1`); GamePad (`854x480`) `-9.8%` / `-9.7%` (`far=0`), `-39.0%` (`far=8, order=0`), `-25.6%` (`far=8, order=1`), `-42.9%` (`far=24, order=0`), `-28.5%` (`far=24, order=1`).
+
+## Phase 2 Engineering Handoff
+
+1. **MEM1 allocator ownership & scaled render-target placement** (without bypassing ownership validation).
+2. **Native loader / decompression failure (`160-2200` / `ZLIB_UncompressFromStream`)** & narrower speed-oriented compiler optimisation.
+3. **Safe CPU/GPU pipelining** (`redraw + submit` `18.88 ms` vs `gx2_wait` `20.91 ms` in `w2-t10-combined-winners` are now balanced) and **Re-Z terrain shader integration** backed by `w3-r4-rez-diagnostic`.
+4. **Frame-time spikes & streaming contention** (`w3-r3` `p95=64.285 ms`, `max_gap=129.28 ms`) and further geometry/depth/shader optimisation.

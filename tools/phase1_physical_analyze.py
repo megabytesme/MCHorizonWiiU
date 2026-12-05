@@ -63,12 +63,14 @@ def read_serial_text_lines(capture_dir: Path, first_seq: int, last_seq: int) -> 
 
 def detect_rollover(hzp_path: Path) -> dict:
     if not hzp_path.is_file():
-        return {"present": False, "rollover_detected": None}
+        return {"present": False, "rollover_detected": None, "playing_rollover_detected": None}
     raw = hzp_path.read_bytes()
     _, version, _, _, capacity, count, total = gx2_profile.HEADER.unpack_from(raw)
     _, frames = gx2_profile.read(raw)
     overwritten = total - count
     playing = [f for f in frames if f["phase"] == "playing"]
+    first_phase = frames[0]["phase"] if frames else None
+    playing_rollover = overwritten > 0 and first_phase not in ("night", "loading")
     return {
         "present": True,
         "version": version,
@@ -76,7 +78,9 @@ def detect_rollover(hzp_path: Path) -> dict:
         "count": count,
         "total": total,
         "overwritten_frames": overwritten,
+        "first_retained_phase": first_phase,
         "rollover_detected": overwritten > 0,
+        "playing_rollover_detected": playing_rollover,
         "playing_frames_retained": len(playing),
     }
 
@@ -160,7 +164,7 @@ def analyze_capture(
         and not unexpected_markers
         and bulk_free_ok
         and save_ok
-        and hzp_info.get("rollover_detected") is False
+        and hzp_info.get("playing_rollover_detected") is False
     )
 
     return {
