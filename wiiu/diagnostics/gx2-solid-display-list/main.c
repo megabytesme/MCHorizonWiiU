@@ -34,7 +34,7 @@ typedef struct {
    View key;
    uint32_t bytes;
    bool unsubmitted;
-   OSTime before_use, last_use;
+   OSTime before_use, before_retire, last_use;
 } List;
 
 enum Arm {
@@ -150,19 +150,50 @@ static bool queue_list(List *list, const View *view)
 {
    if (!list->bytes || !same_view(&list->key,view)) return false;
    const OSTime submitted = GX2GetLastSubmittedTimeStamp();
+   const OSTime retired = GX2GetRetiredTimeStamp();
    if (!list->unsubmitted || submitted > list->before_use) list->before_use = submitted;
+   if (!list->unsubmitted || retired > list->before_retire) list->before_retire = retired;
    list->unsubmitted = true;
    GX2CallDisplayList(commands(list), list->bytes);
    return true;
 }
 
-static bool retire_use(List *list, OSTime submitted, OSTime retired)
+static bool retire_use(List *list, const TailReceipt *tail, uint64_t prior_cycle)
 {
-   if (!list->unsubmitted || submitted <= list->before_use || submitted < list->last_use ||
-       submitted <= 0 || retired < submitted) return false;
+   if (!list->unsubmitted || tail->retired < list->last_use ||
+       !completed_tail(tail->wait_ok, tail->cycle, prior_cycle,
+                       tail->submitted, tail->retired, list->before_retire,
+                       list->before_use, tail->after_flush))
+      return false;
    list->unsubmitted = false;
-   list->last_use = submitted;
+   list->last_use = tail->retired;
    return true;
+}
+
+static TailReceipt finish_pair_tail(Stage *stage)
+{
+   TailReceipt receipt = {
+      .before_submit = GX2GetLastSubmittedTimeStamp(),
+      .before_retire = GX2GetRetiredTimeStamp(),
+   };
+   stage->marker.value = UINT64_MAX;
+   DCFlushRange(&stage->marker, sizeof(stage->marker));
+   GX2SampleBottomGPUCycle(&stage->marker.value);
+   GX2Flush();
+   receipt.after_flush = GX2GetLastSubmittedTimeStamp();
+   WHBGfxFinishRender();
+   receipt.wait_ok = true;
+   receipt.submitted = GX2GetLastSubmittedTimeStamp();
+   receipt.retired = GX2GetRetiredTimeStamp();
+   DCInvalidateRange(&stage->marker, sizeof(stage->marker));
+   OSMemoryBarrier();
+   receipt.cycle = *(volatile uint64_t *)&stage->marker.value;
+   receipt.complete = completed_tail(receipt.wait_ok, receipt.cycle, stage->last_cycle,
+                                     receipt.submitted, receipt.retired, receipt.before_retire,
+                                     receipt.before_submit, receipt.after_flush);
+   if (receipt.complete && receipt.cycle != UINT64_MAX)
+      stage->last_cycle = receipt.cycle;
+   return receipt;
 }
 
 static inline bool draw(const View *view, unsigned section)
@@ -386,8 +417,17 @@ static bool render(View views[2], List lists[2], const Tail *tail, Stage *stage,
          ok &= queued;
          if (queued) {
             queued_mask |= 1u << i;
+            const TailReceipt stale = {
+               .before_submit = list->before_use,
+               .before_retire = list->before_retire,
+               .after_flush = list->before_use,
+               .submitted = list->before_use,
+               .retired = list->before_retire,
+               .cycle = UINT64_MAX,
+               .wait_ok = true,
+            };
             ok &= !can_record(list,GX2GetRetiredTimeStamp()) &&
-                  !retire_use(list,list->before_use,list->before_use);
+                  !retire_use(list,&stale,0);
          }
       } else if (arm == REJECT_AND_DRAW) {
          ok &= negatives(list,view,&views[1-i]);
@@ -419,26 +459,26 @@ static bool render(View views[2], List lists[2], const Tail *tail, Stage *stage,
    const unsigned held_mask = (lists[0].unsubmitted ? 1u : 0u) |
                               (lists[1].unsubmitted ? 2u : 0u);
    ok &= held_mask == queued_mask;
-   const OSTime before_finish = queued_mask ? GX2GetLastSubmittedTimeStamp() : 0;
-   WHBGfxFinishRender();
    if (queued_mask) {
-      const OSTime submitted = GX2GetLastSubmittedTimeStamp();
-      const OSTime retired = GX2GetRetiredTimeStamp();
+      const uint64_t prior_cycle = stage->last_cycle;
+      const TailReceipt tail = finish_pair_tail(stage);
       unsigned verified_mask = 0;
       for (unsigned i = 0; i < 2; ++i) {
          List *list = &lists[i];
          if (!(queued_mask & (1u << i))) continue;
-         const bool verified = submitted > before_finish && retire_use(list,submitted,retired);
+         const bool verified = retire_use(list,&tail,prior_cycle);
          const bool no_early_write = verified &&
-            !can_record(list,list->last_use-1) && can_record(list,retired);
+            !can_record(list,list->last_use-1) && can_record(list,tail.retired);
          if (no_early_write) verified_mask |= 1u << i;
          OSReport("GX2 solid list fixture retirement output=%u submitted=%lld retired=%lld result=%s\n",
-                  i,(long long)submitted,(long long)retired,no_early_write?"PASS":"FAIL");
+                  i,(long long)tail.submitted,(long long)tail.retired,no_early_write?"PASS":"FAIL");
       }
       const bool paired = held_mask == 3 && queued_mask == 3 && verified_mask == 3;
       ok &= paired;
       OSReport("GX2 solid list pair retirement scaled=%u arm=%u held=%u retired=%u result=%s\n",
                (unsigned)(scale != NULL),arm,held_mask,verified_mask,paired?"PASS":"FAIL");
+   } else {
+      WHBGfxFinishRender();
    }
    for (unsigned i = 0; i < 2; ++i) {
       const enum ReadStatus status = stage_read(stage,colors[i],rgba,RGBA_CAP);

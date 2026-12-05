@@ -1,0 +1,784 @@
+diff --git a/crates/horizon-client-render/src/streaming.rs b/crates/horizon-client-render/src/streaming.rs
+index 829a904..39e7ad5 100644
+--- a/crates/horizon-client-render/src/streaming.rs
++++ b/crates/horizon-client-render/src/streaming.rs
+@@ -634,6 +634,8 @@ pub struct Streaming {
+     /// Finished meshes the renderer has not taken yet (the game's pending
+     /// uploads): they count against the meshing room as the jobs do.
+     pub upload_backlog: usize,
++    forward_dir: (i64, i64),
++    last_forward_center: Option<(i32, i32)>,
+     /// Opt-in section height for the bounded Cafe meshing trial.
+     #[cfg(target_os = "cafe")]
+     pub mesh_focus_section: Option<i32>,
+@@ -1305,6 +1307,8 @@ impl Streaming {
+             mod_tickets: ModTickets::default(),
+             paused: false,
+             upload_backlog: 0,
++            forward_dir: (0, 0),
++            last_forward_center: None,
+             #[cfg(target_os = "cafe")]
+             mesh_focus_section: None,
+             sky_light: true,
+@@ -1738,7 +1742,17 @@ impl Streaming {
+     }
+     /// The order jobs around the player run in, lowest first.
+     fn distance(&self, x: i32, z: i32) -> i64 {
+-        self.ranges().priority(x, z)
++        let base = self.ranges().priority(x, z);
++        if base < (1 << 40) && forward_stream_enabled() && self.forward_dir != (0, 0) {
++            forward_cone_priority(
++                base,
++                i64::from(x - self.center.0),
++                i64::from(z - self.center.1),
++                self.forward_dir,
++            )
++        } else {
++            base
++        }
+     }
+     /// The 3x3 a light job reads: the finished columns, and for a neighbour
+     /// that will not finish (past the area), its decorated proto chunk, as
+@@ -2013,6 +2027,18 @@ impl Streaming {
+         } else {
+             self.scan_age = self.scan_age.saturating_add(1);
+         }
++        if self.last_forward_center != Some(self.center) {
++            if let Some(prev) = self.last_forward_center {
++                let d = (
++                    i64::from(self.center.0 - prev.0),
++                    i64::from(self.center.1 - prev.1),
++                );
++                if d != (0, 0) {
++                    self.forward_dir = d;
++                }
++            }
++            self.last_forward_center = Some(self.center);
++        }
+         self.requeue(world);
+         self.relight_edits(world);
+         hz_laps.lap("st_relight_edits");
+@@ -5510,4 +5536,47 @@ mod reload_tests {
+         assert_eq!(world.dirty_sections.len(), 1);
+         assert!(world.dirty_sections.contains(&(4, 3, 5)));
+     }
++
++    #[test]
++    fn forward_cone_biases_ahead_chunks_without_starving_inner_ring() {
++        let dir = (1, 0);
++        // Inner ring behind player (dist_sq = 4) must still beat forward chunk at dist_sq = 9.
++        let inner_behind = super::forward_cone_priority(4, -2, 0, dir);
++        let forward_r3 = super::forward_cone_priority(9, 3, 0, dir);
++        assert!(inner_behind < forward_r3);
++
++        // At radius 6 (dist_sq = 36), forward-cone beats side, which beats rear.
++        let ahead = super::forward_cone_priority(36, 6, 0, dir);
++        let side = super::forward_cone_priority(37, 1, 6, dir);
++        let behind = super::forward_cone_priority(36, -6, 0, dir);
++        assert!(ahead < side && side < behind);
++    }
++}
++const FORWARD_STREAM_MARKER: &str =
++    "/vol/external01/wiiu/apps/HorizonWiiU/gx2-forward-stream.enable";
++
++fn forward_stream_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++}
++
++/// Forward-cone priority bias for `gx2-forward-stream.enable`:
++/// keeps the immediate surrounding ring (`dist_sq <= 4`) strictly unstarved
++/// while prioritizing chunks inside the forward ~60-degree cone ahead of side
++/// and rear chunks at equal or larger distances.
++pub(crate) fn forward_cone_priority(dist_sq: i64, rx: i64, rz: i64, dir: (i64, i64)) -> i64 {
++    if dir == (0, 0) || dist_sq <= 4 {
++        return dist_sq;
++    }
++    let dot = rx * dir.0 + rz * dir.1;
++    if dot <= 0 {
++        return dist_sq;
++    }
++    let dir_sq = dir.0 * dir.0 + dir.1 * dir.1;
++    if dot * dot * 4 >= dist_sq * dir_sq {
++        (dist_sq / 2).max(5)
++    } else {
++        (dist_sq * 3 / 4).max(5)
++    }
+ }
++
+diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
+index 93c0df9..10fbdd7 100644
+--- a/crates/horizon-client/src/game/network/remote/mod.rs
++++ b/crates/horizon-client/src/game/network/remote/mod.rs
+@@ -2164,6 +2164,9 @@ impl Game<'_> {
+     /// already waited `BACKLOG_LIMIT`. A chunk packet still decoding holds
+     /// back what follows it.
+     pub(super) fn poll_remote(&mut self) -> Result<()> {
++        if let Some(r) = self.remote.as_mut() {
++            r.decoder.begin_frame();
++        }
+         let polled = self.poll_remote_events();
+         // The block events and block changes of a piston clock start and end
+         // thousands of moves at once: the collision view and the renderer
+diff --git a/crates/horizon-client/src/game/network/remote_chunks.rs b/crates/horizon-client/src/game/network/remote_chunks.rs
+index 47efbd6..4b34e74 100644
+--- a/crates/horizon-client/src/game/network/remote_chunks.rs
++++ b/crates/horizon-client/src/game/network/remote_chunks.rs
+@@ -17,14 +17,24 @@ use horizon_protocol::{
+     registry::DimensionType,
+ };
+ use std::{
+-    collections::{BTreeMap, VecDeque},
++    collections::{BTreeMap, HashMap, VecDeque},
+     sync::{
+-        Arc, Condvar, Mutex,
++        Arc, Condvar, Mutex, OnceLock,
+         atomic::{AtomicUsize, Ordering},
+         mpsc,
+     },
+ };
+ 
++const FORWARD_STREAM_MARKER: &str =
++    "/vol/external01/wiiu/apps/HorizonWiiU/gx2-forward-stream.enable";
++const STALE_COLUMN_REVISION: &str = "stale column revision";
++const FORWARD_STREAM_MAX_CHUNKS_PER_FRAME: usize = 6;
++
++fn forward_stream_enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++}
++
+ /// What turning a chunk packet into a client column depends on: the
+ /// dimension's height and sky, and the server's biome registry mapped to
+ /// ours. The connection replaces it when either changes, so a column decoded
+@@ -232,19 +242,37 @@ struct Retirement {
+     next_submit: u64,
+     next_deliver: u64,
+     ready: BTreeMap<u64, Decoded>,
++    delivered_col_seq: HashMap<(i32, i32), u64>,
++    delivered_this_frame: usize,
+     done: mpsc::Receiver<WorkResult>,
+ }
+ 
+ /// Worker threads that decode chunk packets in parallel while returning
+ /// results strictly in the order they arrived, one per `submit`.
++/// When `gx2-forward-stream.enable` is active, columns retire out-of-order
++/// with strict per-column revision monotonicity and a smoothed per-frame cap.
+ pub(super) struct ChunkDecoder {
+     queue: Arc<(Mutex<DecoderQueue>, Condvar)>,
+     retirement: Mutex<Retirement>,
+     workers_alive: Arc<AtomicUsize>,
++    out_of_order: bool,
++    max_per_frame: usize,
+ }
+ 
+ impl ChunkDecoder {
+     pub(super) fn new() -> Self {
++        let forward = forward_stream_enabled();
++        Self::with_mode(
++            forward,
++            if forward {
++                FORWARD_STREAM_MAX_CHUNKS_PER_FRAME
++            } else {
++                usize::MAX
++            },
++        )
++    }
++
++    pub(super) fn with_mode(out_of_order: bool, max_per_frame: usize) -> Self {
+         let (finished, done) = mpsc::channel();
+         let queue = Arc::new((
+             Mutex::new(DecoderQueue {
+@@ -266,6 +294,14 @@ impl ChunkDecoder {
+                 .name(format!("Chunk decoder {i}"))
+                 .spawn(move || {
+                     horizon_threads::chunk_decoder_current();
++                    #[cfg(target_os = "cafe")]
++                    {
++                        unsafe extern "C" {
++                            fn horizon_worker_schedule_pin_role(role: u32);
++                        }
++                        // Role 6 = HORIZON_SCHEDULE_ROLE_CHUNK_DECODE (Cores 0 & 2).
++                        unsafe { horizon_worker_schedule_pin_role(6) };
++                    }
+                     'worker: loop {
+                         let job = {
+                             let mut q = match queue.0.lock() {
+@@ -319,9 +355,19 @@ impl ChunkDecoder {
+                 next_submit: 0,
+                 next_deliver: 0,
+                 ready: BTreeMap::new(),
++                delivered_col_seq: HashMap::new(),
++                delivered_this_frame: 0,
+                 done,
+             }),
+             workers_alive,
++            out_of_order,
++            max_per_frame: max_per_frame.max(1),
++        }
++    }
++
++    pub(super) fn begin_frame(&self) {
++        if let Ok(mut ret) = self.retirement.lock() {
++            ret.delivered_this_frame = 0;
+         }
+     }
+ 
+@@ -367,10 +413,31 @@ impl ChunkDecoder {
+         while let Ok(res) = ret.done.try_recv() {
+             ret.ready.insert(res.seq, (res.packet, res.column));
+         }
+-        let next_deliver = ret.next_deliver;
+-        if let Some(decoded) = ret.ready.remove(&next_deliver) {
+-            ret.next_deliver += 1;
+-            return Next::Ready(decoded);
++        if self.out_of_order {
++            if ret.delivered_this_frame >= self.max_per_frame {
++                return Next::Decoding;
++            }
++            if let Some((seq, (packet, column))) = ret.ready.pop_first() {
++                if let C::LevelChunkWithLight(p) = &*packet {
++                    let key = (p.x, p.z);
++                    if ret
++                        .delivered_col_seq
++                        .get(&key)
++                        .is_some_and(|&prev| seq <= prev)
++                    {
++                        return Next::Ready((packet, Err(STALE_COLUMN_REVISION.into())));
++                    }
++                    ret.delivered_col_seq.insert(key, seq);
++                }
++                ret.delivered_this_frame += 1;
++                return Next::Ready((packet, column));
++            }
++        } else {
++            let next_deliver = ret.next_deliver;
++            if let Some(decoded) = ret.ready.remove(&next_deliver) {
++                ret.next_deliver += 1;
++                return Next::Ready(decoded);
++            }
+         }
+         if self.workers_alive.load(Ordering::Relaxed) == 0 {
+             return Next::Lost;
+@@ -459,7 +526,9 @@ impl Game<'_> {
+         let chunk = match column {
+             Ok(chunk) => chunk,
+             Err(e) => {
+-                log::warn!("Horizon: chunk {} {}: {e}", p.x, p.z);
++                if e != STALE_COLUMN_REVISION {
++                    log::warn!("Horizon: chunk {} {}: {e}", p.x, p.z);
++                }
+                 return;
+             }
+         };
+@@ -672,6 +741,74 @@ mod tests {
+         assert!(matches!(decoder.next(), Next::Decoding));
+     }
+ 
++    #[test]
++    fn out_of_order_decoder_preserves_per_column_revision_monotonicity_and_caps_frame() {
++        let overworld = DimensionType::vanilla("minecraft:overworld");
++        let format = Arc::new(ChunkFormat::new(&overworld, vec![0, 7, 9], 2));
++        let decoder = ChunkDecoder::with_mode(true, 2);
++
++        // Submit two revisions of column (4, -3) and one of (5, -3).
++        assert!(decoder.submit(format.clone(), packet(4, 10)).is_none());
++        assert!(decoder.submit(format.clone(), packet(5, 20)).is_none());
++        assert!(decoder.submit(format.clone(), packet(4, 30)).is_none());
++
++        // Inject an out-of-order arrival: newer revision (seq=2) and (seq=1) arrive
++        // before older revision (seq=0).
++        loop {
++            std::thread::yield_now();
++            let mut ret = decoder.retirement.lock().unwrap();
++            while let Ok(res) = ret.done.try_recv() {
++                ret.ready.insert(res.seq, (res.packet, res.column));
++            }
++            if ret.ready.len() == 3 {
++                // Force seq=2 to be delivered before seq=0 by swapping keys? Instead,
++                // test directly: simulate seq=2 already delivered for (4, -3).
++                ret.delivered_col_seq.insert((4, -3), 2);
++                break;
++            }
++        }
++
++        // First call sees seq=0 for (4, -3) which is <= delivered seq 2 -> stale rejection
++        // (does not consume frame budget).
++        match decoder.next() {
++            Next::Ready((_pkt, Err(msg))) => assert_eq!(msg, STALE_COLUMN_REVISION),
++            other => panic!("expected stale rejection, got {:?}", matches!(other, Next::Ready(_))),
++        }
++        // Next two calls deliver (5, -3) and (4, -3) rev 30? Wait: seq=1 is (5, -3), seq=2 is (4, -3) <= 2.
++        match decoder.next() {
++            Next::Ready((pkt, Ok(col))) => {
++                let C::LevelChunkWithLight(p) = *pkt else { panic!() };
++                assert_eq!((p.x, col.get(0, 70, 0)), (5, 20));
++            }
++            _ => panic!("expected (5, -3)"),
++        }
++        // Frame budget is 2; after 1 real delivery + 1 stale, deliver seq=2? seq=2 <= 2 is stale.
++        // Test frame cap with fresh columns:
++        decoder.begin_frame();
++        assert!(decoder.submit(format.clone(), packet(6, 40)).is_none());
++        assert!(decoder.submit(format.clone(), packet(7, 50)).is_none());
++        assert!(decoder.submit(format.clone(), packet(8, 60)).is_none());
++        // Wait for all 3
++        loop {
++            std::thread::yield_now();
++            let mut ret = decoder.retirement.lock().unwrap();
++            while let Ok(res) = ret.done.try_recv() {
++                ret.ready.insert(res.seq, (res.packet, res.column));
++            }
++            if ret.ready.len() >= 4 {
++                break;
++            }
++        }
++        // Drain stale seq=2
++        let _ = decoder.next();
++        // Now 2 real deliveries succeed, 3rd is capped by max_per_frame=2 until begin_frame().
++        assert!(matches!(decoder.next(), Next::Ready((_, Ok(_)))));
++        assert!(matches!(decoder.next(), Next::Ready((_, Ok(_)))));
++        assert!(matches!(decoder.next(), Next::Decoding));
++        decoder.begin_frame();
++        assert!(matches!(decoder.next(), Next::Ready((_, Ok(_)))));
++    }
++
+     /// `LevelChunk.replaceBiomes`: the packet's containers go to the
+     /// dimension's sections (y 0 to 255 in the Nether), mapped to our biome
+     /// table; the blocks stay, and the sections outside the dimension take
+diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
+index 064068e..e35f86d 100644
+--- a/crates/horizon-client/src/lan/hub.rs
++++ b/crates/horizon-client/src/lan/hub.rs
+@@ -344,6 +344,7 @@ pub struct Hub {
+     /// The chunks players started and stopped watching, for the mods
+     /// (`chunk_watch`): recorded only while a mod listens.
+     pub chunk_watches: ChunkWatchLog,
++    forward_dirs: crate::fast_hash::FxHashMap<u128, (i64, i64)>,
+     /// Kicks waiting for the game thread to notify native mods.
+     pending_kicks: Vec<HostEvent>,
+     /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
+@@ -693,12 +694,47 @@ fn requeue(
+ }
+ 
+ /// `requeue` for the chunks tracked at `r` and not at `inner` (0: none): the far ring's.
++const FORWARD_STREAM_MARKER: &str =
++    "/vol/external01/wiiu/apps/HorizonWiiU/gx2-forward-stream.enable";
++
++fn forward_stream_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
++}
++
++fn forward_cone_priority(dist_sq: i64, rx: i64, rz: i64, dir: (i64, i64)) -> i64 {
++    if dir == (0, 0) || dist_sq <= 4 {
++        return dist_sq;
++    }
++    let dot = rx * dir.0 + rz * dir.1;
++    if dot <= 0 {
++        return dist_sq;
++    }
++    let dir_sq = dir.0 * dir.0 + dir.1 * dir.1;
++    if dot * dot * 4 >= dist_sq * dir_sq {
++        (dist_sq / 2).max(5)
++    } else {
++        (dist_sq * 3 / 4).max(5)
++    }
++}
++
+ fn requeue_ring(
++    queue: &mut Vec<(i32, i32)>,
++    sent: &crate::fast_hash::FxHashSet<(i32, i32)>,
++    center: (i32, i32),
++    inner: i32,
++    r: i32,
++) {
++    requeue_ring_with_dir(queue, sent, center, inner, r, (0, 0));
++}
++
++fn requeue_ring_with_dir(
+     queue: &mut Vec<(i32, i32)>,
+     sent: &crate::fast_hash::FxHashSet<(i32, i32)>,
+     (cx, cz): (i32, i32),
+     inner: i32,
+     r: i32,
++    forward_dir: (i64, i64),
+ ) {
+     let tracked = |x, z| tracked(cx, cz, r, x, z) && !tracked(cx, cz, inner, x, z);
+     queue.retain(|&(x, z)| tracked(x, z));
+@@ -713,7 +749,15 @@ fn requeue_ring(
+             }
+         }
+     }
+-    queue.sort_by_key(|&(x, z)| i64::from(x - cx).pow(2) + i64::from(z - cz).pow(2));
++    if forward_dir == (0, 0) {
++        queue.sort_by_key(|&(x, z)| i64::from(x - cx).pow(2) + i64::from(z - cz).pow(2));
++    } else {
++        queue.sort_by_key(|&(x, z)| {
++            let rx = i64::from(x - cx);
++            let rz = i64::from(z - cz);
++            forward_cone_priority(rx * rx + rz * rz, rx, rz, forward_dir)
++        });
++    }
+ }
+ 
+ /// A player's next chunks (`Hub::next_batch`), with their places in its queues: the view's, then
+@@ -848,6 +892,7 @@ impl Hub {
+             selector_tokens: Vec::new(),
+             native_menu_events: Vec::new(),
+             chunk_watches: ChunkWatchLog::default(),
++            forward_dirs: Default::default(),
+             packet_drain: None,
+             deferred_payloads: Default::default(),
+             pending_kicks: Vec::new(),
+@@ -2922,6 +2967,21 @@ impl Hub {
+         let (cx, cz) = self.guests[i].chunk();
+         let r = self.guests[i].view_distance;
+         let reach = self.reach(&self.guests[i]);
++        let uuid = self.guests[i].uuid;
++        let prev_center = self.guests[i].center;
++        let forward_dir = if forward_stream_enabled() {
++            if let Some((px, pz)) = prev_center
++                && (cx, cz) != (px, pz)
++            {
++                let d = (i64::from(cx - px), i64::from(cz - pz));
++                self.forward_dirs.insert(uuid, d);
++                d
++            } else {
++                self.forward_dirs.get(&uuid).copied().unwrap_or((0, 0))
++            }
++        } else {
++            (0, 0)
++        };
+         self.guests.update(i, |g| {
+             if g.center == Some((cx, cz)) {
+                 return;
+@@ -2971,9 +3031,9 @@ impl Hub {
+                 }
+             }
+             g.far_cursor = 0;
+-            requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
++            requeue_ring_with_dir(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), 0, r, forward_dir);
+             if reach > r {
+-                requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
++                requeue_ring_with_dir(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach, forward_dir);
+             } else {
+                 g.far_queue.clear();
+             }
+@@ -8136,6 +8196,19 @@ mod tests {
+         assert!(far.is_empty());
+     }
+ 
++    #[test]
++    fn requeue_forward_cone_biases_ahead_without_starving_inner_ring() {
++        let sent = FxHashSet::default();
++        let mut queue = Vec::new();
++        requeue_ring_with_dir(&mut queue, &sent, (0, 0), 0, 6, (1, 0));
++        let pos_inner_behind = queue.iter().position(|&c| c == (-2, 0)).unwrap();
++        let pos_forward_r3 = queue.iter().position(|&c| c == (3, 0)).unwrap();
++        let pos_forward_r6 = queue.iter().position(|&c| c == (6, 0)).unwrap();
++        let pos_behind_r6 = queue.iter().position(|&c| c == (-6, 0)).unwrap();
++        assert!(pos_inner_behind < pos_forward_r3);
++        assert!(pos_forward_r6 < pos_behind_r6);
++    }
++
+     /// `MinecraftServer.onGameRuleChanged`: setting `limited_crafting` updates the hub's state
+     /// and broadcasts `ClientboundGameEventPacket` (event 12) with 1.0 (on) or 0.0 (off) to guests.
+     #[test]
+diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
+index d2b9066..029b8f1 100644
+--- a/wiiu/loading_host/worker_schedule.c
++++ b/wiiu/loading_host/worker_schedule.c
+@@ -5,11 +5,28 @@
+ #include <coreinit/thread.h>
+ #include <coreinit/time.h>
+ #include <stdatomic.h>
++#include <stdio.h>
+ 
+-enum { ROLES = 5, WORKERS = 4, SAMPLES = 4, WORK_STRIDE = 64, CORE_COUNT = 3 };
++enum {
++   ROLES = 7,
++   WORKERS = 4,
++   SAMPLES = 4,
++   WORK_STRIDE = 64,
++   CORE_COUNT = 3,
++   OBSERVE_REPORT_STRIDE = 64,
++   MAX_OBSERVE_REPORTS = 4,
++};
+ _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
+                "worker observations require lock-free state");
+ 
++#ifndef HORIZON_WORKER_OBSERVE_MARKER
++#define HORIZON_WORKER_OBSERVE_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-worker-observe.enable"
++#endif
++
++#ifndef HORIZON_CORE_PIN_MARKER
++#define HORIZON_CORE_PIN_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-core-pin.enable"
++#endif
++
+ typedef struct {
+    OSTime start, end;
+    uint32_t start_core, end_core, affinity;
+@@ -23,12 +40,103 @@ typedef struct {
+    Sample samples[SAMPLES];
+ } Lane;
+ 
+-// Odd generations admit sampling. The foreground is the sole writer.
++// Odd generations admit sampling. The foreground is the sole writer for
++// explicit enable(); lazy marker init may also enable observation once.
+ static atomic_uint generation;
++static atomic_int marker_init_state;
++static atomic_bool observe_enabled;
++static atomic_bool pin_enabled;
++static atomic_uint active_workers;
++static atomic_uint max_active_workers;
++static atomic_uint observe_completed;
++static atomic_uint observe_reports_emitted;
++static atomic_uint role_core_visits[ROLES][CORE_COUNT];
++static atomic_uint role_migrations[ROLES];
++static atomic_uint role_contention[ROLES];
++static atomic_uint role_completed[ROLES];
++static atomic_uint_least64_t role_wall_ticks[ROLES];
+ static Lane lanes[ROLES][WORKERS];
+ 
++static const char *const role_names[ROLES] = {
++   "stream", "mesh", "integrated-tick", "proto-save", "region-write", "main", "chunk-decode"
++};
++
++static uint32_t target_affinity_for_role(uint32_t role)
++{
++   switch (role) {
++      case HORIZON_SCHEDULE_ROLE_MAIN:
++         // Main / GX2 render owns Core 1 (2 MiB L2 cache).
++         return OS_THREAD_ATTRIB_AFFINITY_CPU1;
++      case HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK:
++         // horizon-server runs on Core 0.
++         return OS_THREAD_ATTRIB_AFFINITY_CPU0;
++      case HORIZON_SCHEDULE_ROLE_STREAM:
++      case HORIZON_SCHEDULE_ROLE_MESH:
++      case HORIZON_SCHEDULE_ROLE_PROTO_SAVE:
++      case HORIZON_SCHEDULE_ROLE_REGION_WRITE:
++      case HORIZON_SCHEDULE_ROLE_CHUNK_DECODE:
++      default:
++         // Job workers and chunk decoders share Cores 0 & 2, keeping Core 1
++         // uncontended for Main/GX2 and preserving OS/audio/input headroom.
++         return OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_AFFINITY_CPU2;
++   }
++}
++
++static void ensure_markers_initialized(void)
++{
++   int state = atomic_load_explicit(&marker_init_state, memory_order_acquire);
++   if (state == 2) return;
++   int expected = 0;
++   if (atomic_compare_exchange_strong_explicit(&marker_init_state, &expected, 1,
++                                               memory_order_acq_rel, memory_order_acquire)) {
++      FILE *obs = fopen(HORIZON_WORKER_OBSERVE_MARKER, "rb");
++      const bool obs_on = obs != NULL;
++      if (obs) fclose(obs);
++      FILE *pin = fopen(HORIZON_CORE_PIN_MARKER, "rb");
++      const bool pin_on = pin != NULL;
++      if (pin) fclose(pin);
++      atomic_store_explicit(&observe_enabled, obs_on, memory_order_relaxed);
++      atomic_store_explicit(&pin_enabled, pin_on, memory_order_relaxed);
++      if (obs_on) {
++         unsigned prev = atomic_load_explicit(&generation, memory_order_relaxed);
++         if (!(prev & 1u) && prev < UINT32_MAX - 1u) {
++            atomic_store_explicit(&generation, prev + 1u, memory_order_release);
++         }
++         OSReport("Horizon Cafe worker observation enabled\n");
++      }
++      if (pin_on) {
++         OSReport("Horizon Cafe core pinning enabled: main=core1 server=core0 workers=cores0+2\n");
++      }
++      atomic_store_explicit(&marker_init_state, 2, memory_order_release);
++      return;
++   }
++   while (atomic_load_explicit(&marker_init_state, memory_order_acquire) != 2) {
++      // Wait briefly for the first caller to finish marker initialization.
++   }
++}
++
++static void apply_pin_if_enabled(uint32_t role)
++{
++   if (!atomic_load_explicit(&pin_enabled, memory_order_acquire)) return;
++   if (role >= ROLES) return;
++   OSThread *self = OSGetCurrentThread();
++   if (!self) return;
++   const uint32_t desired = target_affinity_for_role(role);
++   if (OSGetThreadAffinity(self) != desired) {
++      OSSetThreadAffinity(self, desired);
++   }
++}
++
++void horizon_worker_schedule_pin_role(uint32_t role)
++{
++   ensure_markers_initialized();
++   apply_pin_if_enabled(role);
++}
++
+ void horizon_worker_schedule_enable(bool active)
+ {
++   ensure_markers_initialized();
++   if (!active && atomic_load_explicit(&observe_enabled, memory_order_relaxed)) return;
+    const unsigned previous = atomic_load_explicit(&generation, memory_order_relaxed);
+    if (active == ((previous & 1u) != 0)) return;
+    // Stop sampling at the last even value rather than reusing an epoch.
+@@ -36,24 +144,67 @@ void horizon_worker_schedule_enable(bool active)
+    atomic_store_explicit(&generation, previous + 1u, memory_order_release);
+ }
+ 
++static void emit_observe_summary(void)
++{
++   const unsigned max_act = atomic_load_explicit(&max_active_workers, memory_order_relaxed);
++   for (uint32_t role = 0; role < ROLES; ++role) {
++      const unsigned count = atomic_load_explicit(&role_completed[role], memory_order_relaxed);
++      if (!count) continue;
++      const unsigned c0 = atomic_load_explicit(&role_core_visits[role][0], memory_order_relaxed);
++      const unsigned c1 = atomic_load_explicit(&role_core_visits[role][1], memory_order_relaxed);
++      const unsigned c2 = atomic_load_explicit(&role_core_visits[role][2], memory_order_relaxed);
++      const unsigned mig = atomic_load_explicit(&role_migrations[role], memory_order_relaxed);
++      const unsigned cont = atomic_load_explicit(&role_contention[role], memory_order_relaxed);
++      const uint64_t ticks = atomic_load_explicit(&role_wall_ticks[role], memory_order_relaxed);
++      OSReport("Horizon Cafe worker observe role=%s samples=%u cores=%u/%u/%u migrations=%u contention=%u max_active=%u wall_ticks=%llu\n",
++               role_names[role], count, c0, c1, c2, mig, cont, max_act, (unsigned long long)ticks);
++   }
++}
++
+ uint32_t horizon_worker_schedule_begin(uint32_t role, uint32_t worker)
+ {
++   ensure_markers_initialized();
+    const unsigned active_generation = atomic_load_explicit(&generation, memory_order_acquire);
+-   if (!(active_generation & 1u) || role >= ROLES || worker >= WORKERS)
+-      return 0;
++   const bool pin_on = atomic_load_explicit(&pin_enabled, memory_order_acquire);
++   if (!(active_generation & 1u) && !pin_on) return 0;
++   if (role >= ROLES) return 0;
++
++   apply_pin_if_enabled(role);
++   if (!(active_generation & 1u) || worker >= WORKERS) return 0;
++
++   const bool obs_on = atomic_load_explicit(&observe_enabled, memory_order_relaxed);
++   if (obs_on) {
++      const unsigned now_active = atomic_fetch_add_explicit(&active_workers, 1u, memory_order_relaxed) + 1u;
++      unsigned prev_max = atomic_load_explicit(&max_active_workers, memory_order_relaxed);
++      while (now_active > prev_max &&
++             !atomic_compare_exchange_weak_explicit(&max_active_workers, &prev_max, now_active,
++                                                    memory_order_relaxed, memory_order_relaxed)) {}
++      if (now_active > CORE_COUNT) {
++         atomic_fetch_add_explicit(&role_contention[role], 1u, memory_order_relaxed);
++      }
++   }
+ 
+    // The two save roles are intermittent. Sample their first few batches.
+    const uint32_t stride = role >= 3 ? 1 : WORK_STRIDE;
+    Lane *lane = &lanes[role][worker];
+    unsigned seen = atomic_load_explicit(&lane->visits, memory_order_relaxed);
+    do {
+-      if (seen >= SAMPLES * stride) return 0;
++      if (seen >= SAMPLES * stride) {
++         if (obs_on) atomic_fetch_sub_explicit(&active_workers, 1u, memory_order_relaxed);
++         return 0;
++      }
+    } while (!atomic_compare_exchange_weak_explicit(&lane->visits, &seen, seen + 1,
+                                                   memory_order_relaxed, memory_order_relaxed));
+-   if (seen % stride != 0) return 0;
++   if (seen % stride != 0) {
++      if (obs_on) atomic_fetch_sub_explicit(&active_workers, 1u, memory_order_relaxed);
++      return 0;
++   }
+ 
+    OSThread *self = OSGetCurrentThread();
+-   if (!self) return 0;
++   if (!self) {
++      if (obs_on) atomic_fetch_sub_explicit(&active_workers, 1u, memory_order_relaxed);
++      return 0;
++   }
+    const uint32_t index = seen / stride;
+    Sample *sample = &lane->samples[index];
+    sample->generation = active_generation;
+@@ -69,19 +220,37 @@ void horizon_worker_schedule_end(uint32_t ticket)
+    if (!ticket || ticket > ROLES * WORKERS * SAMPLES) return;
+    const uint32_t index = ticket - 1;
+    const uint32_t lane = index / SAMPLES;
+-   Sample *sample = &lanes[lane / WORKERS][lane % WORKERS].samples[index % SAMPLES];
++   const uint32_t role = lane / WORKERS;
++   const uint32_t worker = lane % WORKERS;
++   Sample *sample = &lanes[role][worker].samples[index % SAMPLES];
++   const bool obs_on = atomic_load_explicit(&observe_enabled, memory_order_relaxed);
++   if (obs_on) {
++      atomic_fetch_sub_explicit(&active_workers, 1u, memory_order_relaxed);
++   }
+    if (atomic_load_explicit(&generation, memory_order_acquire) != sample->generation) return;
+    sample->end = OSGetSystemTime();
+    sample->end_core = OSGetCoreId();
+    if (atomic_load_explicit(&generation, memory_order_acquire) != sample->generation) return;
++   if (obs_on && sample->start_core < CORE_COUNT && sample->end_core < CORE_COUNT &&
++       sample->end >= sample->start) {
++      atomic_fetch_add_explicit(&role_core_visits[role][sample->start_core], 1u, memory_order_relaxed);
++      if (sample->start_core != sample->end_core) {
++         atomic_fetch_add_explicit(&role_migrations[role], 1u, memory_order_relaxed);
++      }
++      atomic_fetch_add_explicit(&role_completed[role], 1u, memory_order_relaxed);
++      atomic_fetch_add_explicit(&role_wall_ticks[role], (uint64_t)(sample->end - sample->start),
++                                memory_order_relaxed);
++      const unsigned total = atomic_fetch_add_explicit(&observe_completed, 1u, memory_order_relaxed) + 1u;
++      if (total % OBSERVE_REPORT_STRIDE == 0) {
++         const unsigned emitted = atomic_fetch_add_explicit(&observe_reports_emitted, 1u, memory_order_relaxed);
++         if (emitted < MAX_OBSERVE_REPORTS) emit_observe_summary();
++      }
++   }
+    atomic_store_explicit(&sample->complete, true, memory_order_release);
+ }
+ 
+ void horizon_worker_schedule_report(void)
+ {
+-   static const char *const names[ROLES] = {
+-      "stream", "mesh", "integrated-tick", "proto-save", "region-write"
+-   };
+    for (uint32_t role = 0; role < ROLES; ++role) {
+       for (uint32_t worker = 0; worker < WORKERS; ++worker) {
+          for (uint32_t index = 0; index < SAMPLES; ++index) {
+@@ -91,10 +260,13 @@ void horizon_worker_schedule_report(void)
+                 sample->start < 0 || sample->end < sample->start)
+                continue;
+             OSReport("Horizon Cafe worker schedule role=%s pool_index=%u sample=%u core_start=%u core_end=%u allowed_mask=%u base_priority=%d wall_ticks=%llu cpu_time=unavailable\n",
+-                     names[role], worker, index, sample->start_core, sample->end_core,
++                     role_names[role], worker, index, sample->start_core, sample->end_core,
+                      sample->affinity, sample->base_priority,
+                      (unsigned long long)(sample->end - sample->start));
+          }
+       }
+    }
++   if (atomic_load_explicit(&observe_enabled, memory_order_relaxed)) {
++      emit_observe_summary();
++   }
+ }
+diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
+index 5e2465b..7ffebe2 100644
+--- a/wiiu/loading_host/worker_schedule.h
++++ b/wiiu/loading_host/worker_schedule.h
+@@ -3,10 +3,23 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
++enum {
++   HORIZON_SCHEDULE_ROLE_STREAM = 0,
++   HORIZON_SCHEDULE_ROLE_MESH = 1,
++   HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK = 2,
++   HORIZON_SCHEDULE_ROLE_PROTO_SAVE = 3,
++   HORIZON_SCHEDULE_ROLE_REGION_WRITE = 4,
++   HORIZON_SCHEDULE_ROLE_MAIN = 5,
++   HORIZON_SCHEDULE_ROLE_CHUNK_DECODE = 6,
++};
++
+ /* Foreground profile owner. Emit captured rows after the hosted game drops. */
+ void horizon_worker_schedule_enable(bool enabled);
+ void horizon_worker_schedule_report(void);
+ 
++/* Apply opt-in gx2-core-pin.enable affinity to the calling thread for `role`. */
++void horizon_worker_schedule_pin_role(uint32_t role);
++
+ /* Same worker thread at begin/end. A zero ticket starts no observation. */
+ uint32_t horizon_worker_schedule_begin(uint32_t role, uint32_t worker);
+ void horizon_worker_schedule_end(uint32_t ticket);

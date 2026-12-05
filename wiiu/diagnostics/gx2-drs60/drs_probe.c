@@ -3,6 +3,7 @@
 #undef main
 
 #include "gx2_profile.h"
+#include "../gx2-rez/readback/completion.h"
 #include <stddef.h>
 #include <coreinit/memdefaultheap.h>
 
@@ -80,7 +81,8 @@ static bool measure_frame(const WHBGfxShaderGroup *shader, unsigned scale,
    const OSTime submission_started = OSGetTime();
    WHBGfxBeginRender();
    const OSTime flip_wait = OSGetTime() - submission_started;
-   const OSTime before = GX2GetLastSubmittedTimeStamp();
+   const OSTime before_submit = GX2GetLastSubmittedTimeStamp();
+   const OSTime before_retire = GX2GetRetiredTimeStamp();
    for (unsigned output = 0; output < 2; ++output) {
       reset_slot(&endpoints[output][0]);
       reset_slot(&endpoints[output][1]);
@@ -93,12 +95,17 @@ static bool measure_frame(const WHBGfxShaderGroup *shader, unsigned scale,
    output(shader, WHBGfxGetDRCColourBuffer(), 1, scale, draws);
    WHBGfxFinishRenderDRC();
 
+   GX2Flush();
+   const OSTime after_flush = GX2GetLastSubmittedTimeStamp();
    const OSTime finish_started = OSGetTime();
    WHBGfxFinishRender();
    const OSTime finish_wait = OSGetTime() - finish_started;
 
    const OSTime submitted = GX2GetLastSubmittedTimeStamp();
    const OSTime retired = GX2GetRetiredTimeStamp();
+   const uint64_t pair_bottom = read_slot(&endpoints[1][1]);
+   const uint64_t tail_cycle = valid(pair_bottom) ? pair_bottom : UINT64_MAX;
+   static uint64_t prior_pair_cycle = 0;
    *frame = (Frame){
       .sample = {
          .submitted = submitted, .retired = retired,
@@ -107,7 +114,12 @@ static bool measure_frame(const WHBGfxShaderGroup *shader, unsigned scale,
       .drawn = {draws, draws}, .scale = scale, .outputs = 3,
    };
    // Retire the last command of the pair before reading or reusing the slots.
-   if (submitted > before && retired >= submitted) {
+   // GX2GetLastSubmittedTimeStamp() does not reliably advance before flush/wait
+   // (e.g. before=4, submitted=4, retired=5), so verify completion via
+   // completed_tail() using the DRC bottom-cycle marker.
+   if (completed_tail(true, tail_cycle, prior_pair_cycle, submitted, retired,
+                      before_retire, before_submit, after_flush)) {
+      if (tail_cycle != UINT64_MAX) prior_pair_cycle = tail_cycle;
       frame->sample.status = GX2_GPU_VALID;
       for (unsigned i = 0; i < 2; ++i) {
          const uint64_t top = read_slot(&endpoints[i][0]);

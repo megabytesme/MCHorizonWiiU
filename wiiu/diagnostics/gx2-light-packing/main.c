@@ -164,6 +164,32 @@ static bool init(Fixture *f)
    return f->stage.storage && f->rgba && clear_init(&f->clear);
 }
 
+static TailReceipt finish_pair_tail(Stage *stage)
+{
+   TailReceipt receipt = {
+      .before_submit = GX2GetLastSubmittedTimeStamp(),
+      .before_retire = GX2GetRetiredTimeStamp(),
+   };
+   stage->marker.value = UINT64_MAX;
+   DCFlushRange(&stage->marker, sizeof(stage->marker));
+   GX2SampleBottomGPUCycle(&stage->marker.value);
+   GX2Flush();
+   receipt.after_flush = GX2GetLastSubmittedTimeStamp();
+   WHBGfxFinishRender();
+   receipt.wait_ok = true;
+   receipt.submitted = GX2GetLastSubmittedTimeStamp();
+   receipt.retired = GX2GetRetiredTimeStamp();
+   DCInvalidateRange(&stage->marker, sizeof(stage->marker));
+   OSMemoryBarrier();
+   receipt.cycle = *(volatile uint64_t *)&stage->marker.value;
+   receipt.complete = completed_tail(receipt.wait_ok, receipt.cycle, stage->last_cycle,
+                                     receipt.submitted, receipt.retired, receipt.before_retire,
+                                     receipt.before_submit, receipt.after_flush);
+   if (receipt.complete && receipt.cycle != UINT64_MAX)
+      stage->last_cycle = receipt.cycle;
+   return receipt;
+}
+
 static bool render(Fixture *f, enum Arm arm, bool mixed)
 {
    static const enum Shader shaders[ArmCount] = {
@@ -194,13 +220,14 @@ static bool render(Fixture *f, enum Arm arm, bool mixed)
       if (output) WHBGfxFinishRenderDRC();
       else WHBGfxFinishRenderTV();
    }
-   const OSTime before = GX2GetLastSubmittedTimeStamp();
-   WHBGfxFinishRender();
-   const OSTime submitted = GX2GetLastSubmittedTimeStamp(), retired = GX2GetRetiredTimeStamp();
-   const bool pair_retired = submitted > before && retired >= submitted;
-   if (!ok || !pair_retired) {
-      OSReport("GX2 light packing render error mixed=%u arm=%u submitted=%u retired=%u\n",
-               mixed, arm, submitted > before, retired >= submitted);
+   const TailReceipt tail = finish_pair_tail(&f->stage);
+   if (!ok || !tail.complete) {
+      OSReport("GX2 light packing render error mixed=%u arm=%u complete=%u before=%lld "
+               "flush=%lld submitted=%lld before_retire=%lld retired=%lld cycle=%llu\n",
+               mixed, arm, tail.complete, (long long)tail.before_submit,
+               (long long)tail.after_flush, (long long)tail.submitted,
+               (long long)tail.before_retire, (long long)tail.retired,
+               (unsigned long long)tail.cycle);
       return false;
    }
    for (unsigned i = 0; i < 2; ++i) {

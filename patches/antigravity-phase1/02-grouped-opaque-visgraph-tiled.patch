@@ -1,0 +1,2891 @@
+diff --git a/crates/horizon-client-render/src/gfx/occlusion.rs b/crates/horizon-client-render/src/gfx/occlusion.rs
+index a1735b5..c809031 100644
+--- a/crates/horizon-client-render/src/gfx/occlusion.rs
++++ b/crates/horizon-client-render/src/gfx/occlusion.rs
+@@ -44,6 +44,84 @@ const SECTION_DIAGONAL: f64 = 28.0;
+ const SEES: u8 = u8::MAX;
+ /// Edits kept before a full resend.
+ const EDIT_CAP: usize = 1 << 16;
++/// In `Graph::entered` during conservative multi-seed BFS: seed cell exits all 6 faces.
++const SEED_ALL_EXITS: u8 = 1 << 6;
++/// In `Graph::entered` during conservative multi-seed BFS: cell is currently queued.
++const IN_QUEUE: u8 = 1 << 7;
++
++/// Conservative section-coordinate box (`sx0..=sx1`, `sy0..=sy1`, `sz0..=sz1`)
++/// enclosing the camera eye, bob/spin posed eye, and near-plane frustum corners.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct SeedBox {
++    sx0: i32,
++    sx1: i32,
++    sy0: i32,
++    sy1: i32,
++    sz0: i32,
++    sz1: i32,
++}
++
++impl SeedBox {
++    fn from_camera_and_eye(
++        min_y: i32,
++        camera: DVec3,
++        posed_eye: DVec3,
++        near_margin: f64,
++    ) -> Option<Self> {
++        let coords_ok = |v: DVec3| {
++            v.is_finite()
++                && (-30_000_000.0..=30_000_000.0).contains(&v.x)
++                && (-30_000_000.0..=30_000_000.0).contains(&v.y)
++                && (-30_000_000.0..=30_000_000.0).contains(&v.z)
++        };
++        if !coords_ok(camera)
++            || !coords_ok(posed_eye)
++            || !near_margin.is_finite()
++            || !(0.0..=8.0).contains(&near_margin)
++            || (posed_eye - camera).length_squared() > 16.0
++        {
++            return None;
++        }
++        // Always pad by at least 0.35 blocks around the eye + bob + near-plane box
++        // so cameras near 16-block section faces, edges, or corners seed every
++        // adjacent section the frustum near plane can touch.
++        let margin = near_margin.max(0.35);
++        let min_p = camera.min(posed_eye) - DVec3::splat(margin);
++        let max_p = camera.max(posed_eye) + DVec3::splat(margin);
++        let sx0 = floor(min_p.x) >> 4;
++        let sx1 = floor(max_p.x) >> 4;
++        let sy0 = (floor(min_p.y) - min_y) >> 4;
++        let sy1 = (floor(max_p.y) - min_y) >> 4;
++        let sz0 = floor(min_p.z) >> 4;
++        let sz1 = floor(max_p.z) >> 4;
++        if (sx1 - sx0) > 1 || (sy1 - sy0) > 1 || (sz1 - sz0) > 1 {
++            return None;
++        }
++        Some(Self {
++            sx0,
++            sx1,
++            sy0,
++            sy1,
++            sz0,
++            sz1,
++        })
++    }
++
++    fn count(self) -> usize {
++        ((self.sx1 - self.sx0 + 1) * (self.sy1 - self.sy0 + 1) * (self.sz1 - self.sz0 + 1))
++            as usize
++    }
++}
++
++#[derive(Default)]
++struct ConservativeSlot {
++    valid: bool,
++    aliased_to_zero: bool,
++    seeds: SeedBox,
++    requested_radius: i32,
++    revision: u64,
++    graph: Graph,
++}
+ 
+ /// VisGraph connectivity per column, one entry per section (bottom first).
+ /// A missing column or section connects every face.
+@@ -492,6 +570,167 @@ impl Graph {
+         }
+         None
+     }
++
++    /// Connectivity-only 6-face portal BFS (`sees_camera` explicitly disabled)
++    /// from all sections overlapped by `seeds` (1..=8 sections when near a
++    /// section face, edge, or corner).
++    fn search_conservative(
++        &mut self,
++        columns: &Columns,
++        seeds: SeedBox,
++        camera: DVec3,
++        requested_radius: i32,
++        vis: &mut Vec<u64>,
++        queue: &mut VecDeque<u32>,
++    ) {
++        let from = (
++            (seeds.sx0 + seeds.sx1).div_euclid(2),
++            (seeds.sy0 + seeds.sy1).div_euclid(2),
++            (seeds.sz0 + seeds.sz1).div_euclid(2),
++        );
++        // Expand horizontal grid by +1 when the seed box straddles a boundary
++        // so every section within `requested_radius` of any seed lies inside.
++        let spread = (seeds.sx1 - seeds.sx0).max(seeds.sz1 - seeds.sz0);
++        let radius = requested_radius + spread;
++        self.from = from;
++        self.radius = radius;
++        self.min_y = columns.min_y;
++        self.sections = columns.sections;
++        self.y0 = -1;
++        if seeds.sy1 >= columns.sections - 1 {
++            self.height = columns.sections + 2;
++        } else {
++            let mut max_non_air_y = 0;
++            for dz in -radius..=radius {
++                for dx in -radius..=radius {
++                    let Some(column) = columns.map.get(&(from.0 + dx, from.2 + dz)) else {
++                        continue;
++                    };
++                    for (y, &v) in column.iter().enumerate().rev() {
++                        let y = y as i32;
++                        if y <= max_non_air_y {
++                            break;
++                        }
++                        if v != ALL_VISIBLE {
++                            max_non_air_y = y;
++                            break;
++                        }
++                    }
++                }
++            }
++            let top_y = max_non_air_y.max(seeds.sy1).max(0);
++            self.height = (top_y + 3).max(3).min(columns.sections + 2);
++        }
++        let side = (2 * radius + 1) as usize;
++        let size = side * side * self.height as usize;
++        self.directions.clear();
++        self.directions.resize(size, 0);
++        self.bits.clear();
++        self.bits.resize(size.div_ceil(32), 0);
++        self.entered.clear();
++        self.entered.resize(size, 0);
++        self.sky_reached = false;
++        vis.clear();
++        vis.resize(size, ALL_VISIBLE);
++        for dz in -radius..=radius {
++            for dx in -radius..=radius {
++                let Some(column) = columns.map.get(&(from.0 + dx, from.2 + dz)) else {
++                    continue;
++                };
++                let base = self
++                    .index((from.0 + dx, 0, from.2 + dz))
++                    .expect("column inside the searched box");
++                let len = (column.len() as i32).min(self.height - 1) as usize;
++                vis[base..base + len].copy_from_slice(&column[..len]);
++            }
++        }
++        queue.clear();
++        if seeds.sy0 > columns.sections || seeds.sy1 < -1 {
++            if seeds.sy0 > columns.sections {
++                self.sky_reached = true;
++            }
++            self.seed_outside(camera, queue);
++            for &idx in queue.iter() {
++                self.entered[idx as usize] |= IN_QUEUE;
++            }
++        } else {
++            let y_min = seeds.sy0.max(self.y0);
++            let y_max = seeds.sy1.min(self.y0 + self.height - 1);
++            for sz in seeds.sz0..=seeds.sz1 {
++                for sx in seeds.sx0..=seeds.sx1 {
++                    for sy in y_min..=y_max {
++                        if let Some(start) = self.index((sx, sy, sz)) {
++                            self.set_reached(start, REACHED);
++                            self.entered[start] = SEED_ALL_EXITS | IN_QUEUE;
++                            queue.push_back(start as u32);
++                        }
++                    }
++                }
++            }
++        }
++        self.propagate_conservative(queue, vis);
++    }
++
++    /// Pure 6-face `VisGraph` portal propagation with `sees_camera` bypassed.
++    /// Re-queues an already-reached cell whenever another seed/path supplies a
++    /// new entry face or a less-restricted outward direction mask.
++    fn propagate_conservative(&mut self, queue: &mut VecDeque<u32>, vis: &[u64]) {
++        while let Some(index) = queue.pop_front() {
++            let i = index as usize;
++            self.entered[i] &= !IN_QUEUE;
++            let key = self.key(i);
++            if key.1 == self.y0 + self.height - 1 {
++                self.sky_reached = true;
++            }
++            let dirs = self.directions[i] & 0x3f;
++            let ent = self.entered[i];
++            let exits: u8 = if ent & SEED_ALL_EXITS != 0 {
++                0x3f
++            } else {
++                let v = vis[i];
++                (0..6)
++                    .filter(|face| ent & (1 << face) != 0)
++                    .fold(0, |acc, face| acc | ((v >> (face * 6)) as u8 & 0x3f))
++            };
++            for (d, step) in STEPS.iter().enumerate() {
++                if exits & (1 << d) == 0 || dirs & (1 << (d ^ 1)) != 0 {
++                    continue;
++                }
++                let next = (key.0 + step.0, key.1 + step.1, key.2 + step.2);
++                if next.1 < -1 || next.1 > self.sections {
++                    continue;
++                }
++                let Some(n) = self.index(next) else { continue };
++                let entry_bit = 1u8 << (d ^ 1);
++                let cand_dirs = dirs | (1u8 << d);
++                if self.directions[n] & REACHED == 0 {
++                    self.set_reached(n, REACHED | cand_dirs);
++                    self.entered[n] = entry_bit | IN_QUEUE;
++                    queue.push_back(n as u32);
++                } else {
++                    let old_dirs = self.directions[n] & 0x3f;
++                    let new_dirs = old_dirs & cand_dirs;
++                    let old_ent = self.entered[n];
++                    let has_entry =
++                        (old_ent & SEED_ALL_EXITS != 0) || (old_ent & entry_bit != 0);
++                    if !has_entry || new_dirs != old_dirs {
++                        self.set_reached(n, REACHED | new_dirs);
++                        let mut next_ent = old_ent
++                            | if old_ent & SEED_ALL_EXITS != 0 {
++                                0
++                            } else {
++                                entry_bit
++                            };
++                        if next_ent & IN_QUEUE == 0 {
++                            next_ent |= IN_QUEUE;
++                            queue.push_back(n as u32);
++                        }
++                        self.entered[n] = next_ent;
++                    }
++                }
++            }
++        }
++    }
+ }
+ 
+ /// The graph `Occlusion::contains` reads, for GPU culling's copy
+@@ -615,6 +854,10 @@ pub struct Occlusion {
+     generation: u64,
+     /// Set when edits were dropped; the next search resends every column.
+     resync: bool,
++    /// Monotonic topology counter and per-output conservative BFS caches when
++    /// constructed with `Occlusion::new_conservative`.
++    topology_revision: u64,
++    conservative_slots: Option<Box<[ConservativeSlot; 2]>>,
+ }
+ 
+ impl Occlusion {
+@@ -636,7 +879,204 @@ impl Occlusion {
+             queue: VecDeque::new(),
+             generation: next_generation(),
+             resync: false,
++            topology_revision: 1,
++            conservative_slots: None,
++        }
++    }
++
++    /// Create a synchronous, worker-free conservative connectivity-only culler
++    /// (`sees_camera` disabled) supporting up to two independent output cameras
++    /// (e.g. Wii U TV and GamePad).
++    pub fn new_conservative(min_y: i32, sections: i32) -> Self {
++        Self {
++            columns: Columns::new(min_y, sections),
++            edits: Vec::new(),
++            dirty: true,
++            graph: None,
++            spare: Graph::default(),
++            worker: None,
++            running: None,
++            discard: false,
++            searched: None,
++            changed: Vec::new(),
++            changed_late: Vec::new(),
++            vis: Vec::new(),
++            queue: VecDeque::new(),
++            generation: next_generation(),
++            resync: false,
++            topology_revision: 1,
++            conservative_slots: Some(Box::default()),
++        }
++    }
++
++    /// World layout `(min_y, sections)` configured on this topology store.
++    pub fn layout(&self) -> (i32, i32) {
++        (self.columns.min_y, self.columns.sections)
++    }
++
++    /// Update conservative topology without worker edit-queue overhead.
++    /// If `max_columns` is reached, additional columns stay implicitly
++    /// `ALL_VISIBLE` (fail-open conservative).
++    pub fn set_conservative(&mut self, key: SectionKey, vis: u64, max_columns: usize) {
++        if vis != ALL_VISIBLE
++            && self.columns.map.len() >= max_columns
++            && !self.columns.map.contains_key(&(key.0, key.2))
++        {
++            return;
++        }
++        if self.columns.set(key, vis) {
++            self.topology_revision = self.topology_revision.wrapping_add(1);
++            self.generation = next_generation();
++        }
++    }
++
++    /// Forget an unloaded column in conservative mode, restoring `ALL_VISIBLE`.
++    pub fn remove_column_conservative(&mut self, x: i32, z: i32) {
++        if self.columns.map.remove(&(x, z)).is_some() {
++            self.topology_revision = self.topology_revision.wrapping_add(1);
++            self.generation = next_generation();
++        }
++    }
++
++    /// Clear all topology and invalidate cached per-output graphs.
++    pub fn clear_conservative(&mut self) {
++        self.columns.map.clear();
++        self.topology_revision = self.topology_revision.wrapping_add(1);
++        self.generation = next_generation();
++        if let Some(slots) = &mut self.conservative_slots {
++            for slot in slots.iter_mut() {
++                slot.valid = false;
++                slot.aliased_to_zero = false;
++            }
++        }
++    }
++
++    /// Invalidate one output's conservative view so all queries fail open (`true`).
++    pub fn invalidate_conservative_output(&mut self, output: usize) {
++        if let Some(slots) = &mut self.conservative_slots
++            && let Some(slot) = slots.get_mut(output)
++        {
++            slot.valid = false;
++            slot.aliased_to_zero = false;
++        }
++    }
++
++    /// Prepare connectivity-only `VisGraph` portal reachability for `output` (`0` = TV, `1` = DRC).
++    /// Returns `Some(seed_count)` when active, or `None` when visibility is uncertain
++    /// (e.g. `!allow_culling`, camera inside solid block, non-invertible pose, invalid radius),
++    /// in which case `is_conservative_visible` returns `true` for every section.
++    pub fn prepare_conservative_output(
++        &mut self,
++        output: usize,
++        allow_culling: bool,
++        camera: [f64; 3],
++        posed_eye: Option<[f64; 3]>,
++        near_margin: f64,
++        radius: i32,
++    ) -> Option<usize> {
++        if output >= 2
++            || !allow_culling
++            || self.columns.sections <= 0
++            || !(1..=32).contains(&radius)
++        {
++            self.invalidate_conservative_output(output);
++            return None;
++        }
++        let Some(eye) = posed_eye else {
++            self.invalidate_conservative_output(output);
++            return None;
++        };
++        let camera = DVec3::from_array(camera);
++        let eye = DVec3::from_array(eye);
++        let Some(seeds) =
++            SeedBox::from_camera_and_eye(self.columns.min_y, camera, eye, near_margin)
++        else {
++            self.invalidate_conservative_output(output);
++            return None;
++        };
++        let seed_count = seeds.count();
++        let revision = self.topology_revision;
++        let slots = self.conservative_slots.as_mut()?;
++
++        if output == 1
++            && slots[0].valid
++            && !slots[0].aliased_to_zero
++            && slots[0].seeds == seeds
++            && slots[0].requested_radius == radius
++            && slots[0].revision == revision
++        {
++            slots[1].valid = true;
++            slots[1].aliased_to_zero = true;
++            slots[1].seeds = seeds;
++            slots[1].requested_radius = radius;
++            slots[1].revision = revision;
++            return Some(seed_count);
+         }
++
++        let target = &mut slots[output];
++        if target.valid
++            && !target.aliased_to_zero
++            && target.seeds == seeds
++            && target.requested_radius == radius
++            && target.revision == revision
++        {
++            return Some(seed_count);
++        }
++
++        target.graph.search_conservative(
++            &self.columns,
++            seeds,
++            camera,
++            radius,
++            &mut self.vis,
++            &mut self.queue,
++        );
++        target.valid = true;
++        target.aliased_to_zero = false;
++        target.seeds = seeds;
++        target.requested_radius = radius;
++        target.revision = revision;
++        Some(seed_count)
++    }
++
++    /// Conservative visibility query for `output`:
++    /// - Exempts overhanging meshes (`!bounds_within_section_cube` -> `true`).
++    /// - Fails open (`true`) whenever no graph is active for `output` or `key`
++    ///   lies outside the searched grid.
++    pub fn is_conservative_visible(
++        &self,
++        output: usize,
++        key: SectionKey,
++        bounds_within_section_cube: bool,
++    ) -> bool {
++        if !bounds_within_section_cube || output >= 2 {
++            return true;
++        }
++        let Some(slots) = &self.conservative_slots else {
++            return true;
++        };
++        let slot = &slots[output];
++        if !slot.valid {
++            return true;
++        }
++        let graph = if output == 1 && slot.aliased_to_zero {
++            if !slots[0].valid {
++                return true;
++            }
++            &slots[0].graph
++        } else {
++            &slot.graph
++        };
++        let dx = i64::from(key.0) - i64::from(graph.from.0);
++        let dz = i64::from(key.2) - i64::from(graph.from.2);
++        if dx.abs() > i64::from(graph.radius)
++            || dz.abs() > i64::from(graph.radius)
++            || key.1 < graph.y0
++            || key.1 > graph.sections
++        {
++            return true;
++        }
++        graph.contains(key)
+     }
+     /// Create an observer that requires a worker and never searches on the frame thread.
+     pub fn new_async(min_y: i32, sections: i32) -> Option<Self> {
+@@ -1926,4 +2366,280 @@ mod tests {
+             "the worker saw the same world"
+         );
+     }
++
++    /// RC56 oblique corridor regression: `(8.5, 72.5, 8.5) -> (20.5, 72.5, 104.0)`
++    /// in Overworld (`min_y = -64, sections = 24`).
++    /// Vanilla's >60m `sees_camera` ray walks from `(32, 64, 80)` through solid wall
++    /// section `(1, 8, 3)` and falsely culls `(1, 8, 6)` even though a straight open
++    /// corridor connects `(0, 8, 0)` to `(1, 8, 6)`. Connectivity-only conservative
++    /// BFS keeps the entire oblique corridor visible while still culling sealed caves.
++    #[test]
++    fn rc56_oblique_corridor_beyond_60m_stays_visible_while_sealed_caves_cull() {
++        let mut stock = Occlusion::new(-64, 24);
++        let mut cons = Occlusion::new_conservative(-64, 24);
++
++        // Fill [-8..=8, 0..24, -2..=8] with solid rock (`vis = 0`).
++        for x in -8..=8 {
++            for z in -2..=8 {
++                for y in 0..24 {
++                    stock.set((x, y, z), 0);
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        // Carve the exact straight line-of-sight corridor `(8.5, 72.5, 8.5) -> (20.5, 72.5, 104.0)`
++        // at section y = 8 (`64..80`), crossing `x = 16` inside `z = 4` (`z = 68.1875`).
++        let corridor = [
++            ((0, 8, 0), connects(3, 3)),
++            ((0, 8, 1), connects(2, 3)),
++            ((0, 8, 2), connects(2, 3)),
++            ((0, 8, 3), connects(2, 3)),
++            ((0, 8, 4), connects(2, 5)),
++            ((1, 8, 4), connects(4, 3)),
++            ((1, 8, 5), connects(2, 3)),
++            ((1, 8, 6), connects(2, 2)),
++        ];
++        for (key, vis) in corridor {
++            stock.set(key, vis);
++            cons.set_conservative(key, vis, 4096);
++        }
++
++        let eye = DVec3::new(8.5, 72.5, 8.5);
++        stock.settle(eye, 8);
++        // Negative control: stock `sees_camera` falsely hides `(1, 8, 6)` at >60m!
++        assert!(
++            !stock.contains((1, 8, 6)),
++            "reproduced RC56: sees_camera falsely culls (1, 8, 6)"
++        );
++
++        // Conservative connectivity-only BFS preserves every corridor section through (1, 8, 6)!
++        let seeds = cons
++            .prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 8)
++            .unwrap();
++        assert_eq!(seeds, 1);
++        for &(key, _) in &corridor {
++            assert!(
++                cons.is_conservative_visible(0, key, true),
++                "corridor section {key:?} must stay visible"
++            );
++        }
++        // Sealed rock/cave sections behind solid walls are still culled!
++        for hidden in [(2, 8, 6), (1, 8, 2), (0, 6, 3), (-2, 8, 4)] {
++            assert!(
++                !cons.is_conservative_visible(0, hidden, true),
++                "sealed section {hidden:?} should be culled"
++            );
++        }
++    }
++
++    #[test]
++    fn conservative_boundary_seeding_covers_face_edge_and_corner_bob_boxes() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        for x in -4..=4 {
++            for z in -4..=4 {
++                for y in 6..=10 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        // Suppose section (0, 8, 0) has a wall blocking EAST, while camera is at x = 15.92
++        // and bob/near-plane reaches x = 16.05 in (1, 8, 0), where (1, 8, 0) opens SOUTH
++        // into (1, 8, 1) -> EAST into (2, 8, 1). Also test multi-seed re-propagation where
++        // (0, 8, 1) is entered first from NORTH (blocked) and then from EAST via (1, 8, 1)
++        // which connects EAST -> SOUTH into (0, 8, 2)!
++        cons.set_conservative((1, 8, 0), connects(3, 3), 4096);
++        cons.set_conservative((1, 8, 1), connects(2, 5) | connects(2, 4), 4096);
++        cons.set_conservative((2, 8, 1), connects(4, 4), 4096);
++        cons.set_conservative((0, 8, 1), connects(5, 3), 4096); // ONLY East -> South!
++        cons.set_conservative((0, 8, 2), connects(2, 2), 4096);
++
++        let camera = DVec3::new(15.92, 72.5, 8.5);
++        let posed_eye = DVec3::new(16.04, 72.5, 8.5);
++        let seeds = cons
++            .prepare_conservative_output(0, true, camera.to_array(), Some(posed_eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert_eq!(seeds, 2, "face straddle seeds 2 sections");
++        assert!(cons.is_conservative_visible(0, (2, 8, 1), true));
++        assert!(
++            cons.is_conservative_visible(0, (0, 8, 2), true),
++            "multi-seed re-queue propagates new EAST entry face through (0, 8, 1) to (0, 8, 2)"
++        );
++
++        // Corner straddle seeds 8 sections (2x2x2).
++        let corner = DVec3::new(15.9, 79.9, 15.9);
++        let corner_seeds = cons
++            .prepare_conservative_output(0, true, corner.to_array(), Some(corner.to_array()), 0.2, 6)
++            .unwrap();
++        assert_eq!(corner_seeds, 8);
++    }
++
++    #[test]
++    fn conservative_fails_open_for_solid_camera_overhangs_unloaded_and_teleports() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        for (dx, dy, dz) in STEPS {
++            cons.set_conservative((dx, 8 + dy, dz), 0, 4096);
++        }
++        let eye = DVec3::new(8.0, 72.0, 8.0);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(0, (2, 8, 0), true));
++
++        // 1. Overhanging bounds (`bounds` outside `[0, 16]^3`) are exempted!
++        assert!(cons.is_conservative_visible(0, (2, 8, 0), false));
++
++        // 2. Sections outside the searched radius fail open (`true`).
++        assert!(cons.is_conservative_visible(0, (20, 8, 0), true));
++
++        // 3. Camera inside solid/ambiguous block (`allow_culling = false`) fails open (`true`).
++        assert!(
++            cons.prepare_conservative_output(0, false, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++                .is_none()
++        );
++        assert!(cons.is_conservative_visible(0, (2, 8, 0), true));
++
++        // 4. Invalid / non-invertible pose (`posed_eye = None`) fails open (`true`).
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(0, (2, 8, 0), true));
++        assert!(
++            cons.prepare_conservative_output(0, true, eye.to_array(), None, 0.15, 6)
++                .is_none()
++        );
++        assert!(cons.is_conservative_visible(0, (2, 8, 0), true));
++
++        // 5. Unloading a wall column treats it as `ALL_VISIBLE` immediately.
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(0, (2, 8, 0), true));
++        cons.remove_column_conservative(1, 0);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert!(cons.is_conservative_visible(0, (2, 8, 0), true));
++
++        // 6. Rapid movement / teleport into a walled distant room has zero stale-frame lag.
++        for (dx, dy, dz) in STEPS {
++            cons.set_conservative((100 + dx, 8 + dy, -50 + dz), 0, 4096);
++        }
++        let teleported = DVec3::new(100.0 * 16.0 + 8.0, 72.0, -50.0 * 16.0 + 8.0);
++        cons.prepare_conservative_output(0, true, teleported.to_array(), Some(teleported.to_array()), 0.15, 6)
++            .unwrap();
++        assert!(cons.is_conservative_visible(0, (100, 8, -50), true));
++        assert!(cons.is_conservative_visible(0, (101, 8, -50), true));
++        assert!(!cons.is_conservative_visible(0, (102, 8, -50), true));
++    }
++
++    #[test]
++    fn conservative_independent_tv_and_gamepad_cameras_never_cross_contaminate() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        // Walled room A around (0, 8, 0) and walled room B around (10, 8, 0).
++        for (dx, dy, dz) in STEPS {
++            cons.set_conservative((dx, 8 + dy, dz), 0, 4096);
++            cons.set_conservative((10 + dx, 8 + dy, dz), 0, 4096);
++        }
++        let tv_eye = DVec3::new(8.0, 72.0, 8.0);
++        let drc_eye = DVec3::new(10.0 * 16.0 + 8.0, 72.0, 8.0);
++
++        // Distinct TV (output 0) and GamePad (output 1) cameras maintain independent answers.
++        cons.prepare_conservative_output(0, true, tv_eye.to_array(), Some(tv_eye.to_array()), 0.18, 6)
++            .unwrap();
++        cons.prepare_conservative_output(1, true, drc_eye.to_array(), Some(drc_eye.to_array()), 0.12, 6)
++            .unwrap();
++
++        assert!(cons.is_conservative_visible(0, (0, 8, 0), true));
++        assert!(!cons.is_conservative_visible(0, (2, 8, 0), true));
++        assert!(cons.is_conservative_visible(1, (10, 8, 0), true));
++        assert!(!cons.is_conservative_visible(1, (12, 8, 0), true));
++
++        // Same camera with matching seed box aliases cleanly and agrees on every section.
++        cons.prepare_conservative_output(1, true, tv_eye.to_array(), Some(tv_eye.to_array()), 0.12, 6)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(1, (2, 8, 0), true));
++        assert!(cons.is_conservative_visible(1, (1, 8, 0), true));
++    }
++
++    /// Property test: across random worlds and camera positions (interior, section
++    /// boundaries, bob offsets, above world, below world), conservative connectivity
++    /// BFS is ALWAYS a superset of the full-height ray-free (`rays = false`) reference!
++    #[test]
++    fn conservative_bfs_is_always_superset_of_ray_free_reference() {
++        let mut checked = 0usize;
++        let mut culled = 0usize;
++        for seed in [0x9e37_79b9u64, 7, 0xdead_beef, 0x2545_f491] {
++            let mut cons = Occlusion::new_conservative(0, 12);
++            let mut s = seed;
++            let mut next = || {
++                s ^= s << 13;
++                s ^= s >> 7;
++                s ^= s << 17;
++                s
++            };
++            for _ in 0..900 {
++                let r = next();
++                let key = (
++                    (r % 17) as i32 - 8,
++                    ((r >> 8) % 10) as i32,
++                    ((r >> 16) % 17) as i32 - 8,
++                );
++                let vis = match r >> 40 & 3 {
++                    0 => 0,
++                    1 => next() & next(),
++                    _ => next(),
++                } & ALL_VISIBLE;
++                cons.set_conservative(key, vis, 4096);
++            }
++            for camera in [
++                DVec3::new(8.5, 24.5, 8.5),
++                DVec3::new(15.95, 31.95, 0.05),
++                DVec3::new(-0.05, 16.02, -15.98),
++                DVec3::new(4.2, 240.0, -3.1),
++                DVec3::new(-12.0, -40.0, 6.0),
++            ] {
++                let bob_eye = camera + DVec3::new(0.12, -0.08, 0.09);
++                let radius = 6;
++                cons.prepare_conservative_output(
++                    0,
++                    true,
++                    camera.to_array(),
++                    Some(bob_eye.to_array()),
++                    0.2,
++                    radius,
++                )
++                .unwrap();
++                let from = cons.columns.section_of(camera);
++                let side = 2 * radius + 1;
++                let height = cons.columns.sections + 2;
++                let ref_cam = reference(&cons.columns, camera, radius, false);
++                let ref_bob = reference(&cons.columns, bob_eye, radius, false);
++                let from_bob = cons.columns.section_of(bob_eye);
++                for x in from.0 - radius..=from.0 + radius {
++                    for z in from.2 - radius..=from.2 + radius {
++                        for y in -1..=cons.columns.sections {
++                            let key = (x, y, z);
++                            let cam_idx =
++                                (((z - from.2 + radius) * side + (x - from.0 + radius)) * height
++                                    + (y + 1)) as usize;
++                            let mut must_see = ref_cam[cam_idx];
++                            if (x - from_bob.0).abs() <= radius && (z - from_bob.2).abs() <= radius
++                            {
++                                let bob_idx = (((z - from_bob.2 + radius) * side
++                                    + (x - from_bob.0 + radius))
++                                    * height
++                                    + (y + 1))
++                                    as usize;
++                                must_see |= ref_bob[bob_idx];
++                            }
++                            let actual = cons.is_conservative_visible(0, key, true);
++                            checked += 1;
++                            culled += usize::from(!actual);
++                            assert!(
++                                !must_see || actual,
++                                "conservative BFS hid reachable section {key:?} for seed={seed:#x} camera={camera:?}"
++                            );
++                        }
++                    }
++                }
++            }
++        }
++        assert!(checked > 20_000 && culled > 1_000, "checked={checked} culled={culled}");
++    }
+ }
+diff --git a/wiiu/gx2_terrain/src/lib.rs b/wiiu/gx2_terrain/src/lib.rs
+index 90b0896..b4bd729 100644
+--- a/wiiu/gx2_terrain/src/lib.rs
++++ b/wiiu/gx2_terrain/src/lib.rs
+@@ -252,6 +252,115 @@ impl TerrainBounds {
+         }
+         Some(bounds)
+     }
++
++    /// True only when the retained mesh lies wholly inside its nominal 16x16x16
++    /// section cube. Overhanging block models (`< 0.0` or `> 16.0`) return false
++    /// so conservative `VisGraph` portal culling exempts them.
++    pub fn within_section_cube(self) -> bool {
++        self.min.iter().all(|&v| v.is_finite() && v >= 0.0)
++            && self.max.iter().all(|&v| v.is_finite() && v <= 16.0)
++            && (0..3).all(|i| self.min[i] <= self.max[i])
++    }
++}
++
++/// Validated quad ranges for 2-pass grouped solid rendering (`Part::Opaque`
++/// then `Part::Cutout`) and optional axis-aligned opaque backface culling.
++///
++/// Upstream `Sides::part_end` stores cumulative counts in **quads** (`ends[13]`
++/// equals `solid.len() / 4`). When `mesher::group_parts(true)` is active:
++/// - `ends[0..=6]` are the 7 `Part::Opaque` buckets (`+X, +Z, Other, +Y, -Z, -X, -Y`),
++///   so `ends[6]` is `opaque_quad_count` (`opaque_vertex_count / 4`).
++/// - `ends[1]..ends[2]` is `Bucket::Other` inside `Part::Opaque`, which must stay
++///   two-sided even when `gx2-opaque-backcull.enable` is active.
++/// - `ends[6]..ends[13]` are the 7 `Part::Cutout` buckets, which always stay
++///   two-sided and run on stock `terrain.gsh` (`KILL=1`, `LEQUAL`).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct SolidPartSplit {
++    pub total_quads: u32,
++    pub opaque_quad_count: u32,
++    pub axis_opaque_ranges: [[u32; 2]; 2],
++    pub axis_opaque_len: u8,
++    pub other_opaque_range: [u32; 2],
++}
++
++impl SolidPartSplit {
++    const OPAQUE_LAYER_BIT: u16 = 0x8000;
++
++    pub fn from_grouped_parts(
++        solid: &[TerrainVertex],
++        ends: [u32; 14],
++        is_grouped: bool,
++    ) -> Option<Self> {
++        if !solid.len().is_multiple_of(4) {
++            return None;
++        }
++        let total_quads = u32::try_from(solid.len() / 4).ok()?;
++        if total_quads == 0 {
++            return Some(Self::default());
++        }
++        let valid_grouped = is_grouped
++            && ends[13] == total_quads
++            && (0..13).all(|i| ends[i] <= ends[i + 1])
++            && solid[..ends[6] as usize * 4]
++                .iter()
++                .all(|vertex| vertex.layer & Self::OPAQUE_LAYER_BIT != 0);
++        if !valid_grouped {
++            // Conservative fallback: Pass 1 draws 0 quads; Pass 2 draws all quads
++            // with stock two-sided terrain.gsh (alpha test enabled).
++            return Some(Self {
++                total_quads,
++                opaque_quad_count: 0,
++                axis_opaque_ranges: [[0; 2]; 2],
++                axis_opaque_len: 0,
++                other_opaque_range: [0, 0],
++            });
++        }
++        let opaque_quad_count = ends[6];
++        let other_start = ends[1];
++        let other_end = ends[2];
++        let other_count = other_end - other_start;
++        let mut axis_opaque_ranges = [[0; 2]; 2];
++        let mut axis_opaque_len = 0u8;
++        if other_count == 0 {
++            if opaque_quad_count > 0 {
++                axis_opaque_ranges[0] = [0, opaque_quad_count];
++                axis_opaque_len = 1;
++            }
++        } else {
++            if other_start > 0 {
++                axis_opaque_ranges[axis_opaque_len as usize] = [0, other_start];
++                axis_opaque_len += 1;
++            }
++            if opaque_quad_count > other_end {
++                axis_opaque_ranges[axis_opaque_len as usize] =
++                    [other_end, opaque_quad_count - other_end];
++                axis_opaque_len += 1;
++            }
++        }
++        Some(Self {
++            total_quads,
++            opaque_quad_count,
++            axis_opaque_ranges,
++            axis_opaque_len,
++            other_opaque_range: [other_start, other_count],
++        })
++    }
++
++    #[inline]
++    pub fn axis_ranges(&self) -> &[[u32; 2]] {
++        &self.axis_opaque_ranges[..self.axis_opaque_len as usize]
++    }
++
++    #[inline]
++    pub fn other_range(&self) -> Option<[u32; 2]> {
++        (self.other_opaque_range[1] > 0).then_some(self.other_opaque_range)
++    }
++
++    #[inline]
++    pub fn cutout_range(&self) -> Option<[u32; 2]> {
++        (self.opaque_quad_count < self.total_quads)
++            .then_some([self.opaque_quad_count, self.total_quads - self.opaque_quad_count])
++    }
+ }
+ 
+ /// Four affine clip-space rows uploaded to the GX2 vertex shader. The xyz
+@@ -646,8 +755,76 @@ pub struct TerrainAtlas {
+     pub layout: TerrainAtlasLayout,
+ }
+ 
++/// Verified 1D thin-tiled RGBA8 (`GX2_TILE_MODE_TILED_1D_THIN1`) backing layout
++/// preserving the exact stock dimensions, mip level 0, UVs, and padded cells.
++#[cfg(feature = "atlas")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Tiled1DAtlasLayout {
++    pub pitch_texels: u32,
++    pub padded_height: u32,
++    pub image_bytes: usize,
++    pub callback_pitch_texels: u32,
++    pub callback_pitch_bytes: usize,
++    pub alloc_bytes: usize,
++}
++
++/// Latte R700 RGBA8 `GX2_TILE_MODE_TILED_1D_THIN1` pixel index for `(x, y)`.
++/// Each 8x8 microtile (64 pixels = 256 bytes) stores paired rows of 4 adjacent texels.
++#[cfg(feature = "atlas")]
++#[inline]
++pub fn tiled_1d_pixel_index(pitch_texels: usize, x: usize, y: usize) -> usize {
++    let micro = (y & 6) * 8 + (x & 4) * 2 + (y & 1) * 4 + (x & 3);
++    ((y / 8) * (pitch_texels / 8) + (x / 8)) * 64 + micro
++}
++
++/// Emit contiguous 256-byte-aligned `(byte_offset, byte_len)` cache spans touched
++/// by `rect = [x, y, width, height]` inside a 1D thin-tiled RGBA8 surface.
++#[cfg(feature = "atlas")]
++pub fn tiled_1d_dirty_spans(
++    pitch_texels: u32,
++    rect: [u32; 4],
++    mut emit: impl FnMut(usize, usize),
++) {
++    if rect[2] == 0 || rect[3] == 0 || pitch_texels < 8 || !pitch_texels.is_multiple_of(8) {
++        return;
++    }
++    let tiles_per_row = (pitch_texels / 8) as usize;
++    let from_x = (rect[0] / 8) as usize;
++    let to_x = rect[0].saturating_add(rect[2]).div_ceil(8) as usize;
++    let from_y = (rect[1] / 8) as usize;
++    let to_y = rect[1].saturating_add(rect[3]).div_ceil(8) as usize;
++    let span_bytes = (to_x - from_x) * 256;
++    for ty in from_y..to_y {
++        let offset = (ty * tiles_per_row + from_x) * 256;
++        emit(offset, span_bytes);
++    }
++}
++
++#[cfg(feature = "atlas")]
++fn write_tiled_1d_row(
++    tiled_pixels: &mut [u8],
++    pitch_texels: usize,
++    cx: usize,
++    y: usize,
++    row_rgba: &[u8],
++) {
++    let cell_pixels = row_rgba.len() / 4;
++    let mut dx = 0;
++    while dx < cell_pixels {
++        let x = cx + dx;
++        let count = (4 - (x & 3)).min(cell_pixels - dx);
++        let dst_byte = tiled_1d_pixel_index(pitch_texels, x, y) * 4;
++        let src_byte = dx * 4;
++        let byte_len = count * 4;
++        tiled_pixels[dst_byte..dst_byte + byte_len]
++            .copy_from_slice(&row_rgba[src_byte..src_byte + byte_len]);
++        dx += count;
++    }
++}
++
+ /// The padded atlas coordinates needed to remap section vertices after upload.
+ #[cfg(feature = "atlas")]
++#[derive(Clone, Copy, Debug)]
+ pub struct TerrainAtlasLayout {
+     pub width: u32,
+     pub height: u32,
+@@ -655,6 +832,7 @@ pub struct TerrainAtlasLayout {
+     pub layers: u32,
+     pub cell_size: u32,
+     pub columns: u32,
++    tiled_1d: Option<Tiled1DAtlasLayout>,
+ }
+ 
+ #[cfg(feature = "atlas")]
+@@ -707,9 +885,94 @@ impl TerrainAtlasLayout {
+             layers,
+             cell_size,
+             columns,
++            tiled_1d: None,
+         })
+     }
+ 
++    /// Select 1D thin-tiled storage (`GX2_TILE_MODE_TILED_1D_THIN1`) while keeping
++    /// the exact dimensions, sprite cells, borders, and UV coordinates unchanged.
++    pub fn with_tiled_1d(
++        mut self,
++        pitch_texels: u32,
++        callback_pitch_texels: u32,
++    ) -> Result<Self, &'static str> {
++        if self.width == 0
++            || self.height == 0
++            || pitch_texels < self.width
++            || !pitch_texels.is_multiple_of(8)
++        {
++            return Err("invalid GX2 1D tiled atlas pitch");
++        }
++        let padded_height = self
++            .height
++            .checked_add(7)
++            .map(|h| h & !7)
++            .ok_or("GX2 1D tiled atlas height overflow")?;
++        let image_bytes = (pitch_texels as usize)
++            .checked_mul(padded_height as usize)
++            .and_then(|px| px.checked_mul(4))
++            .ok_or("GX2 1D tiled atlas byte overflow")?;
++        let callback_pitch_bytes = (callback_pitch_texels as usize)
++            .checked_mul(4)
++            .ok_or("GX2 1D tiled callback pitch overflow")?;
++        let alloc_bytes = callback_pitch_bytes
++            .checked_mul(self.height as usize)
++            .ok_or("GX2 1D tiled callback storage overflow")?;
++        if callback_pitch_bytes < self.width as usize * 4 || alloc_bytes < image_bytes {
++            return Err("GX2 1D tiled callback storage smaller than surface");
++        }
++        self.tiled_1d = Some(Tiled1DAtlasLayout {
++            pitch_texels,
++            padded_height,
++            image_bytes,
++            callback_pitch_texels,
++            callback_pitch_bytes,
++            alloc_bytes,
++        });
++        Ok(self)
++    }
++
++    /// Derive the canonical 1D thin-tiled layout for a validated GX2 `pitch_texels`.
++    pub fn with_tiled_1d_surface(self, pitch_texels: u32) -> Result<Self, &'static str> {
++        let padded_height = self
++            .height
++            .checked_add(7)
++            .map(|h| h & !7)
++            .ok_or("GX2 1D tiled atlas height overflow")?;
++        let image_bytes = (pitch_texels as usize)
++            .checked_mul(padded_height as usize)
++            .and_then(|px| px.checked_mul(4))
++            .ok_or("GX2 1D tiled atlas byte overflow")?;
++        let row_divisor = (self.height as usize)
++            .checked_mul(4)
++            .filter(|&d| d > 0)
++            .ok_or("invalid GX2 atlas height")?;
++        let callback_pitch_texels = u32::try_from(image_bytes.div_ceil(row_divisor))
++            .map_err(|_| "GX2 1D tiled callback pitch overflow")?;
++        self.with_tiled_1d(pitch_texels, callback_pitch_texels)
++    }
++
++    pub fn tiled_1d(&self) -> Option<Tiled1DAtlasLayout> {
++        self.tiled_1d
++    }
++
++    fn validate_tiled_slice(
++        &self,
++        tiled: Tiled1DAtlasLayout,
++        pixels: &[u8],
++        pitch: usize,
++    ) -> Result<(), &'static str> {
++        let callback_match =
++            pitch == tiled.callback_pitch_bytes && pixels.len() == tiled.alloc_bytes;
++        let surface_match =
++            pitch == tiled.pitch_texels as usize * 4 && pixels.len() == tiled.image_bytes;
++        if (callback_match || surface_match) && pixels.len() >= tiled.image_bytes {
++            Ok(())
++        } else {
++            Err("invalid writable GX2 1D tiled atlas storage")
++        }
++    }
++
+     /// Fill a zeroed surface with the same extruded borders as the CPU atlas.
+     pub fn write_layers(
+         &self,
+@@ -761,6 +1024,44 @@ impl TerrainAtlasLayout {
+         if source.len() != self.layer_bytes()? {
+             return Err("Horizon sprite layer mismatch");
+         }
++        if let Some(tiled) = self.tiled_1d {
++            self.validate_tiled_slice(tiled, pixels, pitch)?;
++            let side = self.sprite_size;
++            let [cx, cy, cell_size, _] = self.layer_rect(layer)?;
++            if cell_size == 0 {
++                return Ok(());
++            }
++            let source_row_bytes = side as usize * 4;
++            let cell_row_bytes = cell_size as usize * 4;
++            let interior_bytes = (cell_row_bytes - 4).min(source_row_bytes);
++            let mut stack_row = [0u8; 520];
++            let mut heap_row;
++            let row_buf: &mut [u8] = if cell_row_bytes <= stack_row.len() {
++                &mut stack_row[..cell_row_bytes]
++            } else {
++                heap_row = alloc::vec![0u8; cell_row_bytes];
++                &mut heap_row
++            };
++            let surface = &mut pixels[..tiled.image_bytes];
++            let pitch_texels = tiled.pitch_texels as usize;
++            for y in 0..cell_size {
++                let sy = y.saturating_sub(1).min(side - 1) as usize;
++                let from = sy * source_row_bytes;
++                let source_row = &source[from..from + source_row_bytes];
++                {
++                    let (left, remainder) = row_buf.split_at_mut(4);
++                    let (interior, right) = remainder.split_at_mut(interior_bytes);
++                    left.copy_from_slice(&source_row[..4]);
++                    interior.copy_from_slice(&source_row[..interior_bytes]);
++                    let right_pixel = &source_row[source_row_bytes - 4..];
++                    for pixel in right.chunks_exact_mut(4) {
++                        pixel.copy_from_slice(right_pixel);
++                    }
++                }
++                write_tiled_1d_row(surface, pitch_texels, cx as usize, (cy + y) as usize, row_buf);
++            }
++            return Ok(());
++        }
+         if pitch < self.width as usize * 4
+             || pitch.checked_mul(self.height as usize) != Some(pixels.len())
+         {
+@@ -814,6 +1115,46 @@ impl TerrainAtlasLayout {
+         if source_bytes != Some(source.len()) {
+             return Err("Horizon sprite layer mismatch");
+         }
++        if let Some(tiled) = self.tiled_1d {
++            self.validate_tiled_slice(tiled, pixels, pitch)?;
++            let [cx, cy, cell_size, _] = self.layer_rect(layer)?;
++            let factor = side as usize / source_side;
++            let cell_row_bytes = cell_size as usize * 4;
++            let mut stack_row = [0u8; 520];
++            let mut heap_row;
++            let row_buf: &mut [u8] = if cell_row_bytes <= stack_row.len() {
++                &mut stack_row[..cell_row_bytes]
++            } else {
++                heap_row = alloc::vec![0u8; cell_row_bytes];
++                &mut heap_row
++            };
++            let surface = &mut pixels[..tiled.image_bytes];
++            let pitch_texels = tiled.pitch_texels as usize;
++            let mut dst_y = cy as usize;
++            for (index, source_row) in source.chunks_exact(source_side * 4).enumerate() {
++                {
++                    let (left, rest) = row_buf.split_at_mut(4);
++                    let (interior, right) = rest.split_at_mut(side as usize * 4);
++                    left.copy_from_slice(&source_row[..4]);
++                    right.copy_from_slice(&source_row[source_row.len() - 4..]);
++                    for (run, &pixel) in interior
++                        .as_chunks_mut::<4>()
++                        .0
++                        .chunks_exact_mut(factor)
++                        .zip(source_row.as_chunks::<4>().0)
++                    {
++                        run.fill(pixel);
++                    }
++                }
++                let repeats =
++                    factor + usize::from(index == 0) + usize::from(index + 1 == source_side);
++                for _ in 0..repeats {
++                    write_tiled_1d_row(surface, pitch_texels, cx as usize, dst_y, row_buf);
++                    dst_y += 1;
++                }
++            }
++            return Ok(());
++        }
+         if pitch < self.width as usize * 4
+             || pitch.checked_mul(self.height as usize) != Some(pixels.len())
+         {
+@@ -1207,6 +1548,7 @@ mod indexed_vertex_tests {
+             layers: 35,
+             cell_size: 18,
+             columns: 7,
++            tiled_1d: None,
+         };
+         let front =
+             TerrainVertex::packed_uv([1.25, -0.0, 2.0], [0, u16::MAX], 34, 0x8dbca521, 0xcc20);
+@@ -1258,4 +1600,204 @@ mod indexed_vertex_tests {
+             Err("terrain vertex references absent sprite layer")
+         );
+     }
++
++    #[test]
++    fn bounds_within_section_cube_exempts_overhanging_models() {
++        let vertex = |pos| TerrainVertex::new(pos, [0.0; 2], 0, 0, 0);
++        let nominal = TerrainBounds::from_vertices(&[
++            vertex([0.0, 0.0, 0.0]),
++            vertex([16.0, 16.0, 16.0]),
++        ])
++        .unwrap();
++        assert!(nominal.within_section_cube());
++
++        for overhang in [
++            [-0.0625, 0.0, 0.0],
++            [0.0, -0.5, 0.0],
++            [0.0, 0.0, -0.001],
++            [16.0625, 8.0, 8.0],
++            [8.0, 16.5, 8.0],
++            [8.0, 8.0, 16.001],
++        ] {
++            let bound = TerrainBounds::from_vertices(&[vertex([2.0, 2.0, 2.0]), vertex(overhang)])
++                .unwrap();
++            assert!(!bound.within_section_cube(), "overhang={overhang:?}");
++        }
++    }
++
++    #[test]
++    fn grouped_solid_part_split_isolates_axis_opaque_other_and_cutout() {
++        let quad = |opaque: bool| {
++            let layer = if opaque { 0x8001 } else { 1 };
++            [TerrainVertex::new([0.0; 3], [0.0; 2], layer, 0, 0); 4]
++        };
++
++        // Case 1: Mixed section with NO Bucket::Other opaque quads (single merged axis range).
++        let mut solid = Vec::new();
++        for _ in 0..5 {
++            solid.extend_from_slice(&quad(true));
++        }
++        for _ in 0..3 {
++            solid.extend_from_slice(&quad(false));
++        }
++        let ends_no_other = [2, 3, 3, 4, 5, 5, 5, 6, 6, 7, 8, 8, 8, 8];
++        let split = SolidPartSplit::from_grouped_parts(&solid, ends_no_other, true).unwrap();
++        assert_eq!(split.total_quads, 8);
++        assert_eq!(split.opaque_quad_count, 5);
++        assert_eq!(split.axis_ranges(), &[[0, 5]]);
++        assert_eq!(split.other_range(), None);
++        assert_eq!(split.cutout_range(), Some([5, 3]));
++
++        // Case 2: Mixed section WITH Bucket::Other opaque quads [2..4) kept strictly separate!
++        let mut solid_with_other = Vec::new();
++        for _ in 0..7 {
++            solid_with_other.extend_from_slice(&quad(true));
++        }
++        for _ in 0..2 {
++            solid_with_other.extend_from_slice(&quad(false));
++        }
++        let ends_with_other = [1, 2, 4, 5, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9];
++        let split =
++            SolidPartSplit::from_grouped_parts(&solid_with_other, ends_with_other, true).unwrap();
++        assert_eq!(split.total_quads, 9);
++        assert_eq!(split.opaque_quad_count, 7);
++        assert_eq!(split.axis_ranges(), &[[0, 2], [4, 3]]);
++        assert_eq!(split.other_range(), Some([2, 2]));
++        assert_eq!(split.cutout_range(), Some([7, 2]));
++
++        // Case 3: Pure opaque section -> cutout_range is None (0 Pass 2 draws).
++        let pure_opaque: Vec<_> = (0..4).flat_map(|_| quad(true)).collect();
++        let ends_pure_opaque = [1, 2, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
++        let split =
++            SolidPartSplit::from_grouped_parts(&pure_opaque, ends_pure_opaque, true).unwrap();
++        assert_eq!(split.opaque_quad_count, 4);
++        assert_eq!(split.axis_ranges(), &[[0, 4]]);
++        assert_eq!(split.other_range(), None);
++        assert_eq!(split.cutout_range(), None);
++
++        // Case 4: Ungrouped or unflagged vertex falls back conservatively to Pass 2 [0..total].
++        let fallback = SolidPartSplit::from_grouped_parts(&solid, ends_no_other, false).unwrap();
++        assert_eq!(fallback.opaque_quad_count, 0);
++        assert!(fallback.axis_ranges().is_empty());
++        assert_eq!(fallback.other_range(), None);
++        assert_eq!(fallback.cutout_range(), Some([0, 8]));
++
++        let mut corrupted = solid.clone();
++        corrupted[4 * 4].layer = 3; // Clear OPAQUE_LAYER inside [0..ends[6])
++        let fallback =
++            SolidPartSplit::from_grouped_parts(&corrupted, ends_no_other, true).unwrap();
++        assert_eq!(fallback.opaque_quad_count, 0);
++        assert_eq!(fallback.cutout_range(), Some([0, 8]));
++    }
++
++    #[test]
++    fn stock_2046x2772_tiled_1d_initial_upload_and_animated_updates_match_linear_byte_for_byte() {
++        // Exact stock dimensions verified in gx2-tiled-terrain-atlas:
++        // 1,302 layers (31 columns x 42 rows of 66x66 cells = 2,046 x 2,772, pitch = 2,048).
++        let linear = TerrainAtlasLayout::for_layers(64, 31 * 42).unwrap();
++        assert_eq!((linear.width, linear.height, linear.columns, linear.cell_size), (2046, 2772, 31, 66));
++
++        let tiled = linear.with_tiled_1d_surface(2048).unwrap();
++        let meta = tiled.tiled_1d().unwrap();
++        assert_eq!(meta.pitch_texels, 2048);
++        assert_eq!(meta.padded_height, 2776);
++        assert_eq!(meta.image_bytes, 22_740_992);
++        assert_eq!(meta.callback_pitch_texels, 2051);
++        assert_eq!(meta.alloc_bytes, 22_741_488);
++        // Stock dimensions, columns, cell_size, and layer rects remain 100% identical.
++        assert_eq!((tiled.width, tiled.height, tiled.columns, tiled.cell_size), (2046, 2772, 31, 66));
++
++        let linear_pitch_bytes = 2048 * 4;
++        let mut linear_buf = alloc::vec![0xa9u8; linear_pitch_bytes * 2776];
++        let mut tiled_buf = alloc::vec![0xa9u8; meta.alloc_bytes];
++
++        let layer_bytes = linear.layer_bytes().unwrap();
++        let mut sprite = alloc::vec![0u8; layer_bytes];
++        let fill_sprite = |buf: &mut [u8], which: u32, animated: bool| {
++            let a = u32::from(animated);
++            for y in 0..64u32 {
++                for x in 0..64u32 {
++                    let off = ((y * 64 + x) * 4) as usize;
++                    buf[off] = (32 + (which * 13 + x * 7 + y * 3 + a * 53) % 211) as u8;
++                    buf[off + 1] = (26 + (which * 31 + x * 3 + y * 9 + a * 59) % 201) as u8;
++                    buf[off + 2] = (30 + (which * 43 + x * 9 + y * 2 + a * 61) % 205) as u8;
++                    buf[off + 3] = if ((x ^ y ^ which ^ (a * 5)) & 1) != 0 { 255 } else { 127 };
++                }
++            }
++        };
++
++        // 1. Initial upload of all 1,302 layers through the callback-sized buffer.
++        for layer in 0..linear.layers {
++            fill_sprite(&mut sprite, layer, false);
++            linear
++                .write_layer(layer, &sprite, &mut linear_buf[..linear_pitch_bytes * 2772], linear_pitch_bytes)
++                .unwrap();
++            tiled
++                .write_layer(layer, &sprite, &mut tiled_buf, meta.callback_pitch_bytes)
++                .unwrap();
++        }
++
++        // Verify all 2,048 x 2,776 = 5,685,248 visible + padded texels match linear byte-for-byte!
++        for y in 0..2776usize {
++            for x in 0..2048usize {
++                let lin_off = (y * 2048 + x) * 4;
++                let til_off = tiled_1d_pixel_index(2048, x, y) * 4;
++                assert_eq!(
++                    &tiled_buf[til_off..til_off + 4],
++                    &linear_buf[lin_off..lin_off + 4],
++                    "initial mismatch at ({x}, {y})"
++                );
++            }
++        }
++
++        // 2. Live animated updates on the exact 4 diagnostic cells (including bottom-right 1301!)
++        // plus an upsampled 16x16 -> 64x64 animated sprite on cell 62.
++        let patches = [0u32, 1, 5 + 19 * 31, 1301];
++        let mut spans = 0usize;
++        let mut cache_bytes = 0usize;
++        for &layer in &patches {
++            fill_sprite(&mut sprite, layer, true);
++            linear
++                .write_layer(layer, &sprite, &mut linear_buf[..linear_pitch_bytes * 2772], linear_pitch_bytes)
++                .unwrap();
++            tiled
++                .write_layer(layer, &sprite, &mut tiled_buf, meta.callback_pitch_bytes)
++                .unwrap();
++            let rect = tiled.layer_rect(layer).unwrap();
++            tiled_1d_dirty_spans(2048, rect, |offset, len| {
++                assert_eq!(offset % 256, 0);
++                assert_eq!(len % 256, 0);
++                assert!(offset + len <= meta.image_bytes);
++                spans += 1;
++                cache_bytes += len;
++            });
++        }
++        // Matches gx2-tiled-terrain-atlas README: 36 spans covering 82,944 bytes.
++        assert_eq!(spans, 36);
++        assert_eq!(cache_bytes, 82_944);
++
++        // Upsampled 16x16 -> 64x64 animation update on layer 62 and bottom-row layer 1280.
++        let small: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 29 + 11) as u8).collect();
++        for layer in [62u32, 1280] {
++            linear
++                .write_upsampled_layer(layer, &small, 16, &mut linear_buf[..linear_pitch_bytes * 2772], linear_pitch_bytes)
++                .unwrap();
++            tiled
++                .write_upsampled_layer(layer, &small, 16, &mut tiled_buf, meta.callback_pitch_bytes)
++                .unwrap();
++        }
++
++        // Verify all 5,685,248 texels again after animation + upsampled patches (zero neighbor bleed!).
++        for y in 0..2776usize {
++            for x in 0..2048usize {
++                let lin_off = (y * 2048 + x) * 4;
++                let til_off = tiled_1d_pixel_index(2048, x, y) * 4;
++                assert_eq!(
++                    &tiled_buf[til_off..til_off + 4],
++                    &linear_buf[lin_off..lin_off + 4],
++                    "post-animation mismatch at ({x}, {y})"
++                );
++            }
++        }
++    }
+ }
+diff --git a/wiiu/gx2_terrain/terrain.c b/wiiu/gx2_terrain/terrain.c
+index 0a2dd9a..487dc51 100644
+--- a/wiiu/gx2_terrain/terrain.c
++++ b/wiiu/gx2_terrain/terrain.c
+@@ -46,6 +46,10 @@ typedef struct TerrainPixelShader {
+ 
+ struct HorizonGx2Terrain {
+    uint8_t *atlas_storage;
++   uint32_t atlas_alloc_bytes;
++   uint32_t atlas_callback_pitch;
++   bool atlas_tiled;
++   bool tiled_patch_reported;
+    WHBGfxShaderGroup shader;
+    WHBGfxShaderGroup *half_shader;
+    uint32_t half_vertex_stride;
+@@ -502,7 +506,8 @@ bool horizon_gx2_terrain_load_compact_shader(HorizonGx2Terrain *t, const void *g
+ }
+ 
+ static int create_texture(GX2Texture *texture, uint32_t width, uint32_t height,
+-                          uint8_t **storage)
++                          uint8_t **storage, bool tiled,
++                          uint32_t *out_alloc_bytes, uint32_t *out_callback_pitch)
+ {
+    GX2Surface *s = &texture->surface;
+    s->use = GX2_SURFACE_USE_TEXTURE;
+@@ -512,16 +517,35 @@ static int create_texture(GX2Texture *texture, uint32_t width, uint32_t height,
+    s->depth = s->mipLevels = 1;
+    s->format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+    s->aa = GX2_AA_MODE1X;
+-   s->tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
++   s->tileMode = tiled ? GX2_TILE_MODE_TILED_1D_THIN1 : GX2_TILE_MODE_LINEAR_ALIGNED;
+    texture->viewNumMips = texture->viewNumSlices = 1;
+    texture->compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
+    if (storage) {
+       GX2CalcSurfaceSizeAndAlignment(s);
+       if (!s->imageSize || !s->alignment || s->mipmapSize) return -3;
+-      uint8_t *backing = MEMAllocFromDefaultHeapEx(s->imageSize, s->alignment);
++      uint32_t alloc_bytes = s->imageSize;
++      uint32_t callback_pitch = s->pitch;
++      if (tiled) {
++         const uint32_t padded_height = (height + 7u) & ~7u;
++         const uint64_t expected_bytes = (uint64_t)s->pitch * padded_height * 4u;
++         if ((s->alignment & (s->alignment - 1u)) != 0 || s->alignment < 32u ||
++             s->mipLevels != 1u || s->pitch < width || (s->pitch % 8u) != 0 ||
++             s->tileMode != GX2_TILE_MODE_TILED_1D_THIN1 ||
++             expected_bytes != s->imageSize ||
++             GX2GetSurfaceSwizzle(s) != 0 || (s->swizzle & 0x700u) != 0)
++            return -3;
++         const uint64_t row_divisor = (uint64_t)height * 4u;
++         const uint64_t cb_pitch = ((uint64_t)s->imageSize + row_divisor - 1u) / row_divisor;
++         const uint64_t cb_bytes = cb_pitch * row_divisor;
++         if (cb_pitch > UINT32_MAX || cb_bytes > UINT32_MAX || cb_bytes < s->imageSize)
++            return -3;
++         callback_pitch = (uint32_t)cb_pitch;
++         alloc_bytes = (uint32_t)cb_bytes;
++      }
++      uint8_t *backing = MEMAllocFromDefaultHeapEx(alloc_bytes, s->alignment);
+       if (!backing) {
+          OSReport("Horizon GX2 terrain backing unavailable: width=%u height=%u bytes=%u alignment=%u\n",
+-                  width, height, s->imageSize, s->alignment);
++                  width, height, alloc_bytes, s->alignment);
+          return -2;
+       }
+       if (!GX2RCreateSurfaceUserMemory(s, backing, NULL, texture_flags)) {
+@@ -529,7 +553,16 @@ static int create_texture(GX2Texture *texture, uint32_t width, uint32_t height,
+          memset(texture, 0, sizeof(*texture));
+          return -3;
+       }
++      if (tiled && (s->image != backing || s->tileMode != GX2_TILE_MODE_TILED_1D_THIN1 ||
++                    s->imageSize != (uint32_t)((uint64_t)s->pitch * ((height + 7u) & ~7u) * 4u))) {
++         GX2RDestroySurfaceEx(s, texture_flags);
++         MEMFreeToDefaultHeap(backing);
++         memset(texture, 0, sizeof(*texture));
++         return -3;
++      }
+       *storage = backing;
++      if (out_alloc_bytes) *out_alloc_bytes = alloc_bytes;
++      if (out_callback_pitch) *out_callback_pitch = callback_pitch;
+    } else if (!GX2RCreateSurface(s, texture_flags)) return -2;
+    if (s->pitch < width || (size_t)s->imageSize < (size_t)s->pitch * height * 4) return -3;
+    GX2InitTextureRegs(texture);
+@@ -561,9 +594,10 @@ uint32_t horizon_gx2_terrain_index_allocation_bytes(const HorizonGx2Terrain *ter
+ {
+    return terrain ? terrain->quad_index_allocation_bytes : 0;
+ }
+-int horizon_gx2_terrain_create_mapped(HorizonGx2Terrain **out, const void *gfd,
+-                                     uint32_t width, uint32_t height,
+-                                     HorizonTerrainFillTexture fill, void *context)
++static int terrain_create_mapped_internal(HorizonGx2Terrain **out, const void *gfd,
++                                          uint32_t width, uint32_t height,
++                                          HorizonTerrainFillTexture fill, void *context,
++                                          bool tiled, HorizonGx2TiledAtlasInfo *tiled_info)
+ {
+    if (!out) return -1;
+    *out = NULL;
+@@ -575,6 +609,7 @@ int horizon_gx2_terrain_create_mapped(HorizonGx2Terrain **out, const void *gfd,
+       OSReport("Horizon GX2 terrain initialization failed: context (-2)\n");
+       return -2;
+    }
++   t->atlas_tiled = tiled;
+    int result = -2;
+    if (!WHBGfxLoadGFDShaderGroup(&t->shader, 0, gfd)) goto fail;
+    t->shader_loaded = 1;
+@@ -617,20 +652,41 @@ int horizon_gx2_terrain_create_mapped(HorizonGx2Terrain **out, const void *gfd,
+       result = -3; goto fail;
+    }
+    stage = "atlas surface";
+-   result = create_texture(&t->texture, width, height, &t->atlas_storage);
++   result = create_texture(&t->texture, width, height, &t->atlas_storage, tiled,
++                           &t->atlas_alloc_bytes, &t->atlas_callback_pitch);
+    if (result) goto fail;
+    GX2Surface *s = &t->texture.surface;
+-   stage = "atlas mapping";
+-   uint8_t *pixels = GX2RLockSurfaceEx(s, 0, texture_flags);
+-   if (!pixels) { result = -2; goto fail; }
+-   stage = "atlas fill";
+-   memset(pixels, 0, (size_t)s->pitch * height * 4);
+-   result = fill(context, pixels, s->pitch);
+-   GX2RUnlockSurfaceEx(s, 0, texture_flags);
+-   if (result) goto fail;
++   if (tiled) {
++      if (tiled_info) {
++         *tiled_info = (HorizonGx2TiledAtlasInfo){
++            .pitch_texels = s->pitch,
++            .callback_pitch_texels = t->atlas_callback_pitch,
++            .image_bytes = s->imageSize,
++            .alloc_bytes = t->atlas_alloc_bytes,
++            .mip_levels = s->mipLevels,
++            .swizzle = s->swizzle,
++         };
++      }
++      stage = "atlas fill";
++      memset(t->atlas_storage, 0, t->atlas_alloc_bytes);
++      result = fill(context, t->atlas_storage, t->atlas_callback_pitch);
++      DCStoreRange(t->atlas_storage, s->imageSize);
++      OSMemoryBarrier();
++      GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, t->atlas_storage, s->imageSize);
++      if (result) goto fail;
++   } else {
++      stage = "atlas mapping";
++      uint8_t *pixels = GX2RLockSurfaceEx(s, 0, texture_flags);
++      if (!pixels) { result = -2; goto fail; }
++      stage = "atlas fill";
++      memset(pixels, 0, (size_t)s->pitch * height * 4);
++      result = fill(context, pixels, s->pitch);
++      GX2RUnlockSurfaceEx(s, 0, texture_flags);
++      if (result) goto fail;
++   }
+    GX2InitSampler(&t->sampler, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
+    stage = "lightmap surface";
+-   result = create_texture(&t->lightmap, 16, 16, NULL);
++   result = create_texture(&t->lightmap, 16, 16, NULL, false, NULL, NULL);
+    if (result) goto fail;
+    GX2InitSampler(&t->lightmap_sampler, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_LINEAR);
+    stage = "index buffer";
+@@ -644,6 +700,21 @@ fail:
+    horizon_gx2_terrain_destroy(t); return result;
+ }
+ 
++int horizon_gx2_terrain_create_mapped(HorizonGx2Terrain **out, const void *gfd,
++                                     uint32_t width, uint32_t height,
++                                     HorizonTerrainFillTexture fill, void *context)
++{
++   return terrain_create_mapped_internal(out, gfd, width, height, fill, context, false, NULL);
++}
++
++int horizon_gx2_terrain_create_mapped_tiled(HorizonGx2Terrain **out, const void *gfd,
++                                            uint32_t width, uint32_t height,
++                                            HorizonTerrainFillTexture fill, void *context,
++                                            HorizonGx2TiledAtlasInfo *info)
++{
++   return terrain_create_mapped_internal(out, gfd, width, height, fill, context, true, info);
++}
++
+ typedef struct AtlasRows {
+    const uint8_t *rgba;
+    uint32_t width, height;
+@@ -697,32 +768,66 @@ int horizon_gx2_terrain_patch_atlas_profiled(HorizonGx2Terrain *t, HorizonTerrai
+    if (!t || !fill || (count && !rects)) return -1;
+    if (!count) return 0;
+    const GX2Surface *s = &t->texture.surface;
+-   if (!t->atlas_storage || s->image != t->atlas_storage ||
+-       s->tileMode != GX2_TILE_MODE_LINEAR_ALIGNED || s->pitch < s->width ||
++   if (!t->atlas_storage || s->image != t->atlas_storage || s->pitch < s->width ||
+        (size_t)s->pitch * s->height * 4 > s->imageSize) return -1;
++   if (t->atlas_tiled) {
++      const uint32_t padded_height = (s->height + 7u) & ~7u;
++      if (s->tileMode != GX2_TILE_MODE_TILED_1D_THIN1 || (s->pitch % 8u) != 0 ||
++          (uint64_t)s->pitch * padded_height * 4u != s->imageSize ||
++          (uint64_t)t->atlas_callback_pitch * s->height * 4u > t->atlas_alloc_bytes)
++         return -1;
++   } else if (s->tileMode != GX2_TILE_MODE_LINEAR_ALIGNED) {
++      return -1;
++   }
+    for (size_t i = 0; i < count; ++i) {
+       const uint32_t *rect = rects[i];
+       if (!rect[2] || !rect[3] || rect[0] >= s->width || rect[1] >= s->height ||
+           rect[2] > s->width - rect[0] || rect[3] > s->height - rect[1]) return -1;
+    }
+ 
++   const uint32_t fill_pitch = t->atlas_tiled ? t->atlas_callback_pitch : s->pitch;
+    const uint64_t fill_start = phases ? (uint64_t)OSGetSystemTime() : 0;
+-   int result = fill(context, t->atlas_storage, s->pitch);
++   int result = fill(context, t->atlas_storage, fill_pitch);
+    const uint64_t cache_start = phases ? (uint64_t)OSGetSystemTime() : 0;
+-   // Flush only cache lines touched by these cells. A barrier makes all
+-   // stores visible before issuing the texture-cache invalidation.
+-   const uintptr_t cache_mask = 31;
+-   for (size_t i = 0; i < count; ++i) {
+-      const uint32_t *rect = rects[i];
+-      for (uint32_t y = rect[1]; y < rect[1] + rect[3]; ++y) {
+-         const uintptr_t start = (uintptr_t)t->atlas_storage +
+-            ((size_t)y * s->pitch + rect[0]) * 4;
+-         const uintptr_t aligned_start = start & ~cache_mask;
+-         const uintptr_t aligned_end = (start + rect[2] * 4 + cache_mask) & ~cache_mask;
+-         DCStoreRangeNoSync((void *)aligned_start, (uint32_t)(aligned_end - aligned_start));
++   if (t->atlas_tiled) {
++      const uint32_t tiles_per_row = s->pitch / 8u;
++      uint32_t total_spans = 0, total_cache_bytes = 0;
++      for (size_t i = 0; i < count; ++i) {
++         const uint32_t *rect = rects[i];
++         const uint32_t from_x = rect[0] / 8u;
++         const uint32_t to_x = (rect[0] + rect[2] + 7u) / 8u;
++         const uint32_t from_y = rect[1] / 8u;
++         const uint32_t to_y = (rect[1] + rect[3] + 7u) / 8u;
++         const uint32_t span_bytes = (to_x - from_x) * 256u;
++         for (uint32_t ty = from_y; ty < to_y; ++ty) {
++            void *span = t->atlas_storage + ((size_t)ty * tiles_per_row + from_x) * 256u;
++            DCStoreRangeNoSync(span, span_bytes);
++            ++total_spans;
++            total_cache_bytes += span_bytes;
++         }
++      }
++      OSMemoryBarrier();
++      if (!t->tiled_patch_reported && result == 0) {
++         t->tiled_patch_reported = true;
++         OSReport("Horizon GX2 tiled terrain atlas patch: rects=%u spans=%u cache_bytes=%u\n",
++                  (unsigned)count, total_spans, total_cache_bytes);
+       }
++   } else {
++      // Flush only cache lines touched by these cells. A barrier makes all
++      // stores visible before issuing the texture-cache invalidation.
++      const uintptr_t cache_mask = 31;
++      for (size_t i = 0; i < count; ++i) {
++         const uint32_t *rect = rects[i];
++         for (uint32_t y = rect[1]; y < rect[1] + rect[3]; ++y) {
++            const uintptr_t start = (uintptr_t)t->atlas_storage +
++               ((size_t)y * s->pitch + rect[0]) * 4;
++            const uintptr_t aligned_start = start & ~cache_mask;
++            const uintptr_t aligned_end = (start + rect[2] * 4 + cache_mask) & ~cache_mask;
++            DCStoreRangeNoSync((void *)aligned_start, (uint32_t)(aligned_end - aligned_start));
++         }
++      }
++      OSMemoryBarrier();
+    }
+-   OSMemoryBarrier();
+    const uint64_t invalidate_start = phases ? (uint64_t)OSGetSystemTime() : 0;
+    GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, t->atlas_storage, s->imageSize);
+    if (phases) {
+@@ -828,6 +933,20 @@ void horizon_gx2_terrain_set_solid_back_culling(HorizonGx2Terrain *terrain, bool
+    terrain->solid_back_culling = enabled;
+ }
+ 
++uint32_t horizon_gx2_terrain_opaque_db_shader_control(const HorizonGx2Terrain *terrain)
++{
++   return terrain && terrain->opaque_pixel.shader
++      ? terrain->opaque_pixel.shader->regs.db_shader_control
++      : 0;
++}
++
++void horizon_gx2_terrain_set_cull_back(HorizonGx2Terrain *terrain, bool enabled)
++{
++   if (!terrain || !terrain->bound) return;
++   GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE,
++                         (enabled || terrain->solid_back_culling) ? TRUE : FALSE);
++}
++
+ static void bind_section_uniforms(const HorizonGx2Terrain *t, const float clip_rows[16],
+                                   const float section_origin[4])
+ {
+diff --git a/wiiu/gx2_terrain/terrain.h b/wiiu/gx2_terrain/terrain.h
+index aa74ab5..8bbb1e8 100644
+--- a/wiiu/gx2_terrain/terrain.h
++++ b/wiiu/gx2_terrain/terrain.h
+@@ -59,9 +59,21 @@ typedef int (*HorizonTerrainFillVertices)(void *context, HorizonTerrainVertex *v
+ 
+ /* The callback is synchronous and receives the surface pitch in pixels. */
+ typedef int (*HorizonTerrainFillTexture)(void *context, uint8_t *pixels, uint32_t pitch);
++typedef struct HorizonGx2TiledAtlasInfo {
++   uint32_t pitch_texels;
++   uint32_t callback_pitch_texels;
++   uint32_t image_bytes;
++   uint32_t alloc_bytes;
++   uint32_t mip_levels;
++   uint32_t swizzle;
++} HorizonGx2TiledAtlasInfo;
+ int horizon_gx2_terrain_create_mapped(HorizonGx2Terrain **out, const void *gfd,
+                                      uint32_t width, uint32_t height,
+                                      HorizonTerrainFillTexture fill, void *context);
++int horizon_gx2_terrain_create_mapped_tiled(HorizonGx2Terrain **out, const void *gfd,
++                                            uint32_t width, uint32_t height,
++                                            HorizonTerrainFillTexture fill, void *context,
++                                            HorizonGx2TiledAtlasInfo *info);
+ int horizon_gx2_terrain_create(HorizonGx2Terrain **out, const void *gfd,
+                                uint32_t width, uint32_t height,
+                                const uint8_t *rgba, size_t length);
+@@ -136,6 +148,8 @@ void horizon_gx2_terrain_set_legacy_attributes(HorizonGx2Terrain *terrain, bool
+ void horizon_gx2_terrain_set_legacy_uniforms(HorizonGx2Terrain *terrain, bool enabled);
+ /* Compare stock WGPU back-face state for solid and cutout terrain. */
+ void horizon_gx2_terrain_set_solid_back_culling(HorizonGx2Terrain *terrain, bool enabled);
++uint32_t horizon_gx2_terrain_opaque_db_shader_control(const HorizonGx2Terrain *terrain);
++void horizon_gx2_terrain_set_cull_back(HorizonGx2Terrain *terrain, bool enabled);
+ /* Each ordered, non-overlapping pair gives the first quad and count. */
+ int horizon_gx2_terrain_draw_bound_solid_ranges(
+    HorizonGx2Terrain *t, HorizonGx2TerrainSection *s,
+diff --git a/wiiu/loading_app/src/hosted.rs b/wiiu/loading_app/src/hosted.rs
+index 610aa2a..bad1481 100644
+--- a/wiiu/loading_app/src/hosted.rs
++++ b/wiiu/loading_app/src/hosted.rs
+@@ -298,6 +298,13 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
+         return RESOURCES;
+     }
+     super::enable_cafe_startup_diagnostics();
++    let grouped_opaque = Path::new(CAFE_APP_ROOT)
++        .join("gx2-grouped-opaque.enable")
++        .is_file();
++    horizon_client::mesher::group_parts(grouped_opaque);
++    if grouped_opaque {
++        unsafe { super::OSReport(c"Horizon GX2 grouped opaque mesher enabled\n".as_ptr()) };
++    }
+     horizon_client_platform::cafe_memory::report("hosted.before_game");
+     #[cfg(feature = "stock-hud-seed")]
+     let stock_hud = stock_hud_request(&launch);
+diff --git a/wiiu/loading_host/cave_visibility.rs b/wiiu/loading_host/cave_visibility.rs
+index efbe16e..035e0a4 100644
+--- a/wiiu/loading_host/cave_visibility.rs
++++ b/wiiu/loading_host/cave_visibility.rs
+@@ -195,3 +195,203 @@ impl Probe {
+         }
+     }
+ }
++
++
++const CULL_MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-visgraph-cull.enable";
++const CULL_MAX_COLUMNS: usize = 4096;
++
++#[derive(Clone, Copy, Default)]
++pub(super) struct OutputCull {
++    pub(super) active: bool,
++    pub(super) candidates: u32,
++    pub(super) kept: u32,
++    pub(super) culled: u32,
++    pub(super) overhang_exempt: u32,
++    pub(super) seeds: u32,
++    pub(super) fallback: u32,
++}
++
++/// Active opt-in conservative connectivity-only `VisGraph` portal culler
++/// (`sees_camera` >60m corner-ray heuristic explicitly disabled).
++pub(super) struct Culler {
++    enabled: bool,
++    graph: Option<Box<SectionOcclusion>>,
++    pairs: u32,
++    reported_first: bool,
++}
++
++impl Culler {
++    pub(super) fn new() -> Self {
++        let enabled = std::path::Path::new(CULL_MARKER).is_file();
++        if enabled {
++            unsafe {
++                super::OSReport(
++                    c"Horizon GX2 visgraph culling enabled: mode=connectivity_only sees_camera=0\n"
++                        .as_ptr(),
++                );
++            }
++        }
++        Self {
++            enabled,
++            graph: None,
++            pairs: 0,
++            reported_first: false,
++        }
++    }
++
++    pub(super) fn enabled(&self) -> bool {
++        self.enabled
++    }
++
++    pub(super) fn set_layout(&mut self, layout: ColumnLayout) {
++        if !self.enabled {
++            return;
++        }
++        let min_y = layout.min_y();
++        let sections = layout.sections() as i32;
++        if (1..=64).contains(&sections) {
++            if self
++                .graph
++                .as_ref()
++                .is_none_or(|graph| graph.layout() != (min_y, sections))
++            {
++                self.graph = Some(Box::new(SectionOcclusion::new_conservative(min_y, sections)));
++            } else if let Some(graph) = &mut self.graph {
++                graph.clear_conservative();
++            }
++        } else {
++            self.graph = None;
++        }
++    }
++
++    pub(super) fn clear(&mut self) {
++        if let Some(graph) = &mut self.graph {
++            graph.clear_conservative();
++        }
++    }
++
++    pub(super) fn forget(&mut self, key: SectionKey) {
++        if let Some(graph) = &mut self.graph {
++            graph.set_conservative(key, ALL_VISIBLE, CULL_MAX_COLUMNS);
++        }
++    }
++
++    pub(super) fn publish(&mut self, key: SectionKey, visibility: u64) {
++        if let Some(graph) = &mut self.graph {
++            graph.set_conservative(key, visibility, CULL_MAX_COLUMNS);
++        }
++    }
++
++    pub(super) fn remove_columns<'a>(
++        &mut self,
++        columns: impl IntoIterator<Item = &'a (i32, i32)>,
++    ) {
++        if let Some(graph) = &mut self.graph {
++            for &(x, z) in columns {
++                graph.remove_column_conservative(x, z);
++            }
++        }
++    }
++
++    pub(super) fn prepare_output(
++        &mut self,
++        output: usize,
++        frame: &Frame<'_>,
++        camera: [f64; 3],
++        posed_eye: Option<[f64; 3]>,
++        near_margin: f64,
++    ) -> OutputCull {
++        if !self.enabled {
++            return OutputCull::default();
++        }
++        let allow_culling = !frame.title
++            && frame.cave_culling
++            && frame.detail_distance.is_finite()
++            && frame.distance.is_finite()
++            && frame.detail_distance >= 16.0;
++        let max_distance = frame.distance.max(frame.detail_distance).clamp(16.0, 256.0);
++        let radius = ((max_distance / 16.0).ceil() as i32 + 2).clamp(4, 18);
++        let Some(graph) = &mut self.graph else {
++            return OutputCull {
++                fallback: 1,
++                ..Default::default()
++            };
++        };
++        match graph.prepare_conservative_output(
++            output,
++            allow_culling,
++            camera,
++            posed_eye,
++            near_margin,
++            radius,
++        ) {
++            Some(seeds) => OutputCull {
++                active: true,
++                seeds: seeds as u32,
++                ..Default::default()
++            },
++            None => OutputCull {
++                fallback: 1,
++                ..Default::default()
++            },
++        }
++    }
++
++    #[inline]
++    pub(super) fn keep_section(
++        &self,
++        output: usize,
++        stats: &mut OutputCull,
++        key: SectionKey,
++        bounds_within_cube: bool,
++    ) -> bool {
++        if !self.enabled {
++            return true;
++        }
++        stats.candidates += 1;
++        if !bounds_within_cube {
++            stats.overhang_exempt += 1;
++            stats.kept += 1;
++            return true;
++        }
++        if !stats.active {
++            stats.kept += 1;
++            return true;
++        }
++        let visible = self
++            .graph
++            .as_ref()
++            .is_none_or(|graph| graph.is_conservative_visible(output, key, true));
++        if visible {
++            stats.kept += 1;
++        } else {
++            stats.culled += 1;
++        }
++        visible
++    }
++
++    pub(super) fn paired(&mut self, outputs: [OutputCull; 2]) {
++        if !self.enabled || (outputs[0].candidates == 0 && outputs[1].candidates == 0) {
++            return;
++        }
++        self.pairs = self.pairs.wrapping_add(1);
++        if !self.reported_first || self.pairs.is_multiple_of(120) {
++            self.reported_first = true;
++            for (output, sample) in outputs.iter().enumerate() {
++                unsafe {
++                    super::OSReport(
++                        c"Horizon GX2 visgraph cull pair=%u output=%u candidates=%u kept=%u culled=%u overhang_exempt=%u seeds=%u fallback=%u\n".as_ptr(),
++                        self.pairs,
++                        output as u32,
++                        sample.candidates,
++                        sample.kept,
++                        sample.culled,
++                        sample.overhang_exempt,
++                        sample.seeds,
++                        sample.fallback,
++                    );
++                }
++            }
++        }
++    }
++}
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index be7d432..660c0a7 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -56,7 +56,8 @@ use horizon_client_platform::cafe_profile::{self, Counter, Span, Stage};
+ use horizon_optifine::cit::Factor;
+ use horizon_wiiu_gx2_terrain::{
+     AtlasCellLayout, AtlasCellTerrainVertex, CompactTerrainVertex, HalfTerrainVertex,
+-    IndexedTerrainVertex, PreparedTerrainClip, TerrainAtlasLayout, TerrainClipRows, terrain_view_rows,
++    IndexedTerrainVertex, PreparedTerrainClip, SolidPartSplit, TerrainAtlasLayout,
++    TerrainClipRows, terrain_view_rows,
+ };
+ use horizon_wiiu_platform::hud::{
+     CitSlot,
+@@ -209,6 +210,17 @@ const _: () = {
+     assert!(std::mem::offset_of!(PanoramaVertex, direction) == 16);
+ };
+ 
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct HorizonGx2TiledAtlasInfo {
++    pitch_texels: u32,
++    callback_pitch_texels: u32,
++    image_bytes: u32,
++    alloc_bytes: u32,
++    mip_levels: u32,
++    swizzle: u32,
++}
++
+ extern "C" {
+     fn OSReport(format: *const std::ffi::c_char, ...);
+     fn horizon_loading_host_last_outputs() -> u32;
+@@ -319,6 +331,17 @@ extern "C" {
+         fill: unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32,
+         context: *mut c_void,
+     ) -> i32;
++    fn horizon_gx2_terrain_create_mapped_tiled(
++        out: *mut *mut c_void,
++        gfd: *const c_void,
++        width: u32,
++        height: u32,
++        fill: unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32,
++        context: *mut c_void,
++        info: *mut HorizonGx2TiledAtlasInfo,
++    ) -> i32;
++    fn horizon_gx2_terrain_opaque_db_shader_control(terrain: *const c_void) -> u32;
++    fn horizon_gx2_terrain_set_cull_back(terrain: *mut c_void, enabled: bool);
+     fn horizon_gx2_terrain_set_sprite_grid(terrain: *mut c_void, columns: u32, cell_size: u32) -> i32;
+     fn horizon_gx2_terrain_set_legacy_attributes(terrain: *mut c_void, enabled: bool);
+     fn horizon_gx2_profile_legacy_terrain_attributes() -> bool;
+@@ -865,6 +888,82 @@ unsafe extern "C" fn fill_terrain_atlas(context: *mut c_void, pixels: *mut u8, p
+     }
+ }
+ 
++struct TiledTerrainAtlasUpload<'a> {
++    layout: &'a TerrainAtlasLayout,
++    source: &'a horizon_client::assets::SpritePixels,
++    layer_bytes: usize,
++    info: HorizonGx2TiledAtlasInfo,
++    tiled_layout: Option<TerrainAtlasLayout>,
++}
++
++unsafe extern "C" fn fill_terrain_atlas_tiled(
++    context: *mut c_void,
++    pixels: *mut u8,
++    pitch: u32,
++) -> i32 {
++    let upload = unsafe { &mut *context.cast::<TiledTerrainAtlasUpload<'_>>() };
++    if pixels.is_null() || pitch != upload.info.callback_pitch_texels {
++        return -1;
++    }
++    let Ok(tiled_layout) = upload
++        .layout
++        .with_tiled_1d(upload.info.pitch_texels, upload.info.callback_pitch_texels)
++    else {
++        return -1;
++    };
++    let Some(meta) = tiled_layout.tiled_1d() else {
++        return -1;
++    };
++    if meta.image_bytes != upload.info.image_bytes as usize
++        || meta.alloc_bytes != upload.info.alloc_bytes as usize
++        || meta.alloc_bytes > isize::MAX as usize
++    {
++        return -1;
++    }
++    let pixels = unsafe { std::slice::from_raw_parts_mut(pixels, meta.alloc_bytes) };
++    let mut layer = 0;
++    let written = upload.source.visit_layers(upload.layer_bytes, |rgba| {
++        tiled_layout
++            .write_layer(layer, rgba, pixels, meta.callback_pitch_bytes)
++            .ok()?;
++        layer += 1;
++        Some(())
++    });
++    if written.is_some() && layer == tiled_layout.layers {
++        upload.tiled_layout = Some(tiled_layout);
++        0
++    } else {
++        -1
++    }
++}
++
++#[derive(Clone, Copy)]
++struct SolidSectionMeta {
++    #[allow(dead_code)]
++    sides: horizon_client::mesher::Sides,
++    split: SolidPartSplit,
++}
++
++#[derive(Clone, Copy)]
++struct VisibleSolidDraw {
++    dist_sq: f64,
++    key: SectionKey,
++    native: NonNull<c_void>,
++    clip_rows: TerrainClipRows,
++    section_origin: [f32; 4],
++    split: SolidPartSplit,
++}
++
++#[derive(Clone, Copy, Default)]
++struct GroupedSolidOutputSample {
++    sections: u32,
++    opaque_draws: u32,
++    cutout_draws: u32,
++    opaque_quads: u32,
++    cutout_quads: u32,
++    other_opaque_quads: u32,
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum HalfLayout {
+     Position24,
+@@ -946,6 +1045,14 @@ pub struct Gx2LoadingPresenter<'shader> {
+     resident_animations: Option<terrain_animation::ResidentAnimations>,
+     terrain_min_y: Option<i32>,
+     cave_visibility: cave_visibility::Probe,
++    visgraph_culler: cave_visibility::Culler,
++    grouped_opaque_requested: bool,
++    opaque_backcull_requested: bool,
++    tiled_atlas_requested: bool,
++    solid_section_meta: HashMap<SectionKey, SolidSectionMeta>,
++    visible_solid_scratch: Vec<VisibleSolidDraw>,
++    grouped_solid_pairs: u32,
++    grouped_solid_reported_first: bool,
+     opaque_tiles: Option<opaque_tiles::Probe>,
+     sections: HashMap<SectionKey, TerrainSection>,
+     block_entity_sections: Arc<CafeBlockEntitySections>,
+@@ -1018,6 +1125,19 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             return Err("GX2 loading presenter capacity is empty");
+         }
+         let outputs = output_dimensions()?;
++        let grouped_opaque_requested = std::path::Path::new(
++            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-grouped-opaque.enable",
++        )
++        .is_file();
++        horizon_client::mesher::group_parts(grouped_opaque_requested);
++        let opaque_backcull_requested = std::path::Path::new(
++            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-opaque-backcull.enable",
++        )
++        .is_file();
++        let tiled_atlas_requested = std::path::Path::new(
++            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-tiled-atlas.enable",
++        )
++        .is_file();
+         Ok(Self {
+             hud_shader,
+             panorama_shader,
+@@ -1040,6 +1160,14 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             resident_animations: None,
+             terrain_min_y: None,
+             cave_visibility: cave_visibility::Probe::new(),
++            visgraph_culler: cave_visibility::Culler::new(),
++            grouped_opaque_requested,
++            opaque_backcull_requested,
++            tiled_atlas_requested,
++            solid_section_meta: HashMap::new(),
++            visible_solid_scratch: Vec::new(),
++            grouped_solid_pairs: 0,
++            grouped_solid_reported_first: false,
+             opaque_tiles: opaque_tiles::Probe::from_marker(),
+             sections: HashMap::new(),
+             block_entity_sections: Arc::default(),
+@@ -1135,8 +1263,11 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+ 
+     /// Admit standalone renderer diagnostics only on the ordinary hosted entry.
+     pub fn enable_ordinary_renderer_trials(&mut self) {
+-        self.atlas_cells_requested = unsafe { horizon_gx2_profile_atlas_cells() };
+-        self.centered_light_requested = unsafe { horizon_gx2_profile_centered_light() }
++        let grouped_shader_needed = self.grouped_opaque_requested;
++        self.atlas_cells_requested =
++            !grouped_shader_needed && unsafe { horizon_gx2_profile_atlas_cells() };
++        self.centered_light_requested = !grouped_shader_needed
++            && unsafe { horizon_gx2_profile_centered_light() }
+             && !horizon_client::graphics::cafe_dynamic_resolution_trial();
+         self.compact_half_requested = self.half_position_requested
+             && unsafe { horizon_gx2_profile_compact_half() }
+@@ -1760,12 +1891,14 @@ impl CafeLoadingPresenter for Gx2LoadingPresenter<'_> {
+ 
+ type PrepareDrc = unsafe extern "C" fn(*mut c_void, u64) -> bool;
+ 
+-#[derive(PartialEq)]
++#[derive(Clone, Copy, PartialEq)]
+ struct TerrainProjection {
+     camera: [f64; 3],
+     min_y: i32,
+     clip: TerrainClipRows,
+     axis_eye: Option<[f64; 3]>,
++    vis_eye: Option<[f64; 3]>,
++    vis_near_margin: f64,
+ }
+ 
+ impl TerrainProjection {
+@@ -1775,19 +1908,17 @@ impl TerrainProjection {
+         let view =
+             frame.bob * frame.spin * horizon_client::camera::view_matrix(frame.yaw, frame.pitch);
+         let focal = 1.0 / (frame.fov_degrees.to_radians() * 0.5).tan();
+-        // Axis tests assume a perspective view with ordinary winding. The
+-        // inverse affine view includes bob/spin translation at the actual eye.
+-        let axis_eye = if unsafe { horizon_gx2_profile_solid_axis_ranges() }
+-            && focal.is_finite()
++        let camera = frame.camera.to_array();
++        let pose_valid = focal.is_finite()
+             && focal > 0.0
+             && aspect.is_finite()
+             && aspect > 0.0
+-            && view.row(3).to_array() == [0.0, 0.0, 0.0, 1.0]
+-        {
+-            let view = view.as_dmat4();
+-            let determinant = view.determinant();
++            && view.row(3).to_array() == [0.0, 0.0, 0.0, 1.0];
++        let local_eye = if pose_valid {
++            let view_d = view.as_dmat4();
++            let determinant = view_d.determinant();
+             if determinant.is_normal() && determinant > 0.0 {
+-                let eye = view.inverse().w_axis.truncate().to_array();
++                let eye = view_d.inverse().w_axis.truncate().to_array();
+                 eye.iter().all(|x| x.is_finite()).then_some(eye)
+             } else {
+                 None
+@@ -1795,10 +1926,27 @@ impl TerrainProjection {
+         } else {
+             None
+         };
++        // Axis tests assume a perspective view with ordinary winding. The
++        // inverse affine view includes bob/spin translation at the actual eye.
++        let axis_eye = if unsafe { horizon_gx2_profile_solid_axis_ranges() } {
++            local_eye
++        } else {
++            None
++        };
++        let vis_eye = local_eye.map(|[ex, ey, ez]| [camera[0] + ex, camera[1] + ey, camera[2] + ez]);
++        let vis_near_margin = if pose_valid {
++            let half_h = f64::from(near) / f64::from(focal);
++            let half_w = half_h * f64::from(aspect);
++            (f64::from(near).powi(2) + half_w * half_w + half_h * half_h).sqrt()
++        } else {
++            f64::NAN
++        };
+         Self {
+-            camera: frame.camera.to_array(),
++            camera,
+             min_y,
+             axis_eye,
++            vis_eye,
++            vis_near_margin,
+             clip: terrain_view_rows(
+                 view.transpose().to_cols_array_2d(),
+                 focal,
+@@ -2042,7 +2190,7 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+         if self.terrain_generation != Some(artwork.terrain_generation) || self.terrain.is_none() {
+             let _upload = Span::new(Stage::TextureUpload);
+             self.lightmap = None;
+-            let layout = TerrainAtlasLayout::for_layers(
++            let mut layout = TerrainAtlasLayout::for_layers(
+                 artwork.terrain_sprite_size,
+                 artwork.terrain_layers,
+             )?;
+@@ -2053,12 +2201,51 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             }
+             artwork.terrain_pixels.pack();
+             horizon_client_platform::cafe_memory::report("terrain.before_atlas");
+-            let mut upload = TerrainAtlasUpload {
+-                layout: &layout,
+-                source: artwork.terrain_pixels,
+-                layer_bytes,
+-            };
++            let tiled_requested = self.tiled_atlas_requested;
++            let mut resolved_tiled: Option<(TerrainAtlasLayout, HorizonGx2TiledAtlasInfo)> = None;
+             let mut create = |shader: *const u8| -> horizon_client::Result<NonNull<c_void>> {
++                if tiled_requested {
++                    let mut tiled_upload = TiledTerrainAtlasUpload {
++                        layout: &layout,
++                        source: artwork.terrain_pixels,
++                        layer_bytes,
++                        info: HorizonGx2TiledAtlasInfo::default(),
++                        tiled_layout: None,
++                    };
++                    let mut native = std::ptr::null_mut();
++                    let info_ptr = &raw mut tiled_upload.info;
++                    let code = unsafe {
++                        horizon_gx2_terrain_create_mapped_tiled(
++                            &mut native,
++                            shader.cast(),
++                            layout.width,
++                            layout.height,
++                            fill_terrain_atlas_tiled,
++                            (&raw mut tiled_upload).cast(),
++                            info_ptr,
++                        )
++                    };
++                    if code == 0 {
++                        if let (Some(non_null), Some(tiled_layout)) =
++                            (NonNull::new(native), tiled_upload.tiled_layout)
++                        {
++                            resolved_tiled = Some((tiled_layout, tiled_upload.info));
++                            return Ok(non_null);
++                        }
++                    }
++                    unsafe {
++                        OSReport(
++                            c"Horizon GX2 tiled terrain atlas unavailable (%d), falling back to linear\n"
++                                .as_ptr(),
++                            code,
++                        );
++                    }
++                }
++                let mut upload = TerrainAtlasUpload {
++                    layout: &layout,
++                    source: artwork.terrain_pixels,
++                    layer_bytes,
++                };
+                 let mut native = std::ptr::null_mut();
+                 let code = unsafe {
+                     horizon_gx2_terrain_create_mapped(
+@@ -2083,15 +2270,41 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+                         unsafe {
+                             OSReport(c"Horizon GX2 centered light initialization failed, using stock light\n".as_ptr());
+                         }
++                        resolved_tiled = None;
+                         (create(stock)?, TerrainEncoding::Stock)
+                     }
+                 }
+             } else {
+                 (create(stock)?, TerrainEncoding::Stock)
+             };
++            if let Some((tiled_layout, info)) = resolved_tiled {
++                layout = tiled_layout;
++                unsafe {
++                    OSReport(
++                        c"Horizon GX2 tiled terrain atlas active: mode=1d_thin1 width=%u height=%u pitch=%u mip_levels=%u image_bytes=%u alloc_bytes=%u swizzle=0x%08x\n"
++                            .as_ptr(),
++                        layout.width,
++                        layout.height,
++                        info.pitch_texels,
++                        info.mip_levels,
++                        info.image_bytes,
++                        info.alloc_bytes,
++                        info.swizzle,
++                    );
++                }
++            }
+             let centered_light = matches!(encoding, TerrainEncoding::CenteredLight);
++            if self.opaque_backcull_requested && !self.grouped_opaque_requested {
++                unsafe {
++                    OSReport(
++                        c"Horizon GX2 opaque backcull ignored without gx2-grouped-opaque.enable\n"
++                            .as_ptr(),
++                    );
++                }
++            }
+             let opaque_shader_requested = !centered_light
+-                && unsafe { horizon_gx2_profile_opaque_terrain_shader() };
++                && (self.grouped_opaque_requested
++                    || unsafe { horizon_gx2_profile_opaque_terrain_shader() });
+             let opaque_shader = if opaque_shader_requested {
+                 let loaded = unsafe {
+                     horizon_gx2_terrain_load_opaque_shader(
+@@ -2110,6 +2323,20 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             } else {
+                 false
+             };
++            if self.grouped_opaque_requested || self.opaque_backcull_requested {
++                let db_ctrl =
++                    unsafe { horizon_gx2_terrain_opaque_db_shader_control(native.as_ptr()) };
++                unsafe {
++                    OSReport(
++                        c"Horizon GX2 grouped opaque state: grouped=%u opaque_shader=%u db_shader_control=0x%08x opaque_backcull=%u\n"
++                            .as_ptr(),
++                        u32::from(self.grouped_opaque_requested),
++                        u32::from(opaque_shader),
++                        db_ctrl,
++                        u32::from(self.opaque_backcull_requested),
++                    );
++                }
++            }
+             let mut terrain = Terrain {
+                 native,
+                 opaque_shader,
+@@ -2217,6 +2444,8 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             self.terrain_atlas = Some(layout);
+             self.terrain_generation = Some(artwork.terrain_generation);
+             self.terrain_animation.reset();
++            self.grouped_solid_pairs = 0;
++            self.grouped_solid_reported_first = false;
+             self.clear_native_sections();
+         }
+         if let Some(residents) = self.resident_animations.as_mut() {
+@@ -2312,6 +2541,8 @@ impl Gx2LoadingPresenter<'_> {
+             probe.forget(key);
+         }
+         self.cave_visibility.forget(key);
++        self.visgraph_culler.forget(key);
++        self.solid_section_meta.remove(&key);
+         if self.solid_draw_plan_enabled {
+             for plan in &mut self.solid_draw_plans {
+                 plan.invalidate();
+@@ -2362,6 +2593,9 @@ impl Gx2LoadingPresenter<'_> {
+             probe.clear();
+         }
+         self.cave_visibility.clear();
++        self.visgraph_culler.clear();
++        self.solid_section_meta.clear();
++        self.visible_solid_scratch.clear();
+         self.retired_pair = 0;
+         self.block_entity_sections = Arc::default();
+         if let Some(residents) = self.resident_animations.as_mut() {
+@@ -2414,6 +2648,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+         // A failed or deferred attempt cannot leave an older diagnostic
+         // barrier closing a portal. Publish the new mask only after upload.
+         self.cave_visibility.forget(key);
++        self.visgraph_culler.forget(key);
+         if let Some(probe) = &mut self.opaque_tiles {
+             probe.forget(key);
+         }
+@@ -2439,6 +2674,12 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+             if let Some(old) = self.remove_native_section(key) {
+                 self.retire_section(old)
+             }
++            self.visgraph_culler.publish(key, mesh.visibility);
++            if self.visgraph_culler.enabled() && self.solid_draw_plan_enabled {
++                for plan in &mut self.solid_draw_plans {
++                    plan.invalidate();
++                }
++            }
+             Arc::make_mut(&mut self.block_entity_sections).replace(key, &mesh.block_entities);
+             self.deferred_terrain.remove(&key);
+             self.record_terrain_upload(CafeTerrainUpload::Empty, 0);
+@@ -2570,8 +2811,25 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+                 .unwrap()
+                 .insert(rank, budget_bytes);
+         }
++        let has_solid = section.solid.is_some();
+         self.terrain_resident_bytes += budget_bytes;
+         self.sections.insert(key, section);
++        if has_solid && self.grouped_opaque_requested {
++            let ends = std::array::from_fn(|i| mesh.sides.part_end(i));
++            if let Some(split) = SolidPartSplit::from_grouped_parts(
++                &mesh.solid,
++                ends,
++                mesh.sides.is_grouped(),
++            ) {
++                self.solid_section_meta.insert(
++                    key,
++                    SolidSectionMeta {
++                        sides: mesh.sides,
++                        split,
++                    },
++                );
++            }
++        }
+         self.invalidate_solid_lists();
+         if let Some(census) = &mut self.solid_list_census {
+             census.resident_changed();
+@@ -2580,6 +2838,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+             probe.capture(key, self.terrain_generation, &mesh.solid);
+         }
+         self.cave_visibility.publish(key, mesh.visibility);
++        self.visgraph_culler.publish(key, mesh.visibility);
+         if self.solid_draw_plan_enabled {
+             for plan in &mut self.solid_draw_plans {
+                 plan.invalidate();
+@@ -2652,6 +2911,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+         self.terrain_min_y = Some(layout.min_y());
+         self.clear_native_sections();
+         self.cave_visibility.set_layout(layout);
++        self.visgraph_culler.set_layout(layout);
+     }
+ 
+     fn remove_columns(&mut self, columns: &mut dyn Iterator<Item = (i32, i32)>) {
+@@ -2673,6 +2933,12 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+             }
+             self.deferred_terrain
+                 .retain(|(x, _, z), _| !removed.contains(&(*x, *z)));
++            self.visgraph_culler.remove_columns(&removed);
++            if self.visgraph_culler.enabled() && self.solid_draw_plan_enabled {
++                for plan in &mut self.solid_draw_plans {
++                    plan.invalidate();
++                }
++            }
+         }
+         if self.terrain_retired_bytes >= RETIRE_BATCH_BYTES {
+             self.flush_retired()
+@@ -2902,6 +3168,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             result: Result<(), &'static str>,
+             profile: Gx2ProfileDelta,
+             cave_sample: Option<cave_visibility::Sample>,
++            visgraph_samples: [cave_visibility::OutputCull; 2],
++            grouped_samples: [GroupedSolidOutputSample; 2],
++            grouped_active: bool,
+             solid_list_census: Option<solid_list_census::Pair>,
+             solid_lists: Option<solid_lists::Frame>,
+             half_usage: Option<HalfUsage>,
+@@ -3185,7 +3454,8 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     draw.presenter.terrain_ranks = None;
+                     plan.invalidate();
+                 }
+-                let projection = draw.presenter.terrain_views[index].as_ref();
++                let projection_copy = draw.presenter.terrain_views[index];
++                let projection = projection_copy.as_ref();
+                 let sections = &draw.presenter.sections;
+                 let list_stable = match (
+                     draw.solid_lists.as_mut(),
+@@ -3343,34 +3613,374 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         }
+                     }
+                 }
++                let mut vis_sample = match projection {
++                    Some(view) => draw.presenter.visgraph_culler.prepare_output(
++                        index,
++                        draw.frame,
++                        view.camera,
++                        view.vis_eye,
++                        view.vis_near_margin,
++                    ),
++                    None => cave_visibility::OutputCull::default(),
++                };
++                let grouped_two_pass = draw.presenter.grouped_opaque_requested
++                    && opaque_shader
++                    && !legacy_bindings
++                    && replay.is_none();
+                 let mut bound = None;
+                 let mut indices = replay.map_or(0, |(counts, _)| counts.indices);
+                 let mut sections_drawn = replay.map_or(0, |(counts, _)| counts.drawn);
+                 let mut sections_tested =
+                     replay.map_or(cached.map_or(0, |(tested, _)| tested), |(counts, _)| counts.tested);
+-                let mut all = sections.iter();
+-                let mut prepared = cached.map(|(_, draws)| {
+-                    // A queued list already consumed this exact ordered plan.
+-                    let recorded = if replay.is_some() { &draws[..0] } else { draws };
+-                    recorded.iter()
+-                });
+-                let candidates = std::iter::from_fn(|| {
+-                    if let Some(prepared) = &mut prepared {
+-                        let draw = prepared.next()?;
+-                        Some((draw.key, &sections[&draw.key], Some(draw)))
+-                    } else {
+-                        all.next().map(|(&key, entry)| (key, entry, None))
+-                    }
+-                });
+-                for (key, entry, prepared) in candidates {
+-                    let Some(section) = entry.solid.as_ref() else {
+-                        continue;
+-                    };
+-                    sections_tested += usize::from(prepared.is_none());
+-                    let Some(projection) = projection else {
+-                        draw.result = Err("GX2 terrain section layout is not prepared");
++                if grouped_two_pass {
++                    draw.grouped_active = true;
++                    let opaque_backcull = draw.presenter.opaque_backcull_requested;
++                    let collect_result: Result<(), &'static str> = (|| {
++                        let presenter = &mut *draw.presenter;
++                        presenter.visible_solid_scratch.clear();
++                        let sections = &presenter.sections;
++                        let part_meta = &presenter.solid_section_meta;
++                        let visgraph = &presenter.visgraph_culler;
++                        let cave_observer = &presenter.cave_visibility;
++                        let plans = &presenter.solid_draw_plans;
++                        let cached_draws = (plan_enabled || list_stable)
++                            .then(|| plans[index].ready())
++                            .flatten();
++                        let mut all = sections.iter();
++                        let mut prepared = cached_draws.map(|(_, draws)| draws.iter());
++                        let candidates = std::iter::from_fn(|| {
++                            if let Some(prepared) = &mut prepared {
++                                let d = prepared.next()?;
++                                Some((d.key, &sections[&d.key], Some(d)))
++                            } else {
++                                all.next().map(|(&key, entry)| (key, entry, None))
++                            }
++                        });
++                        for (key, entry, prepared_draw) in candidates {
++                            let Some(section) = entry.solid.as_ref() else {
++                                continue;
++                            };
++                            sections_tested += usize::from(prepared_draw.is_none());
++                            let Some(projection) = projection else {
++                                return Err("GX2 terrain section layout is not prepared");
++                            };
++                            if visgraph.enabled() {
++                                let within_cube = entry
++                                    .bounds
++                                    .is_some_and(|b| b.within_section_cube())
++                                    && section.bounds.is_some_and(|b| b.within_section_cube());
++                                if !visgraph.keep_section(index, &mut vis_sample, key, within_cube)
++                                {
++                                    continue;
++                                }
++                            }
++                            let proj_start = GX2_PROFILE_ENABLED.then(Instant::now);
++                            let computed_draw;
++                            let resolved = if let Some(d) = prepared_draw {
++                                d
++                            } else {
++                                let params = match (prepared_cull.as_ref(), section.bounds) {
++                                    (Some(frustum), Some(bounds)) => {
++                                        solid_draw_plan::SolidDraw::project_prepared(
++                                            key, bounds, projection, frustum,
++                                        )
++                                    }
++                                    _ => solid_draw_plan::SolidDraw::project(
++                                        key,
++                                        section.bounds,
++                                        projection,
++                                    ),
++                                };
++                                let Some(params) = params else {
++                                    continue;
++                                };
++                                computed_draw = params;
++                                &computed_draw
++                            };
++                            let total_quads = section.vertex_count / 4;
++                            if total_quads == 0 {
++                                continue;
++                            }
++                            if let Some(sample) = draw.cave_sample.as_mut() {
++                                cave_observer.solid(sample, index, key);
++                            }
++                            let origin = resolved.origin;
++                            let [x, y, z] = origin.map(|v| v as f32);
++                            let dist_sq = (origin[0] + 8.0).powi(2)
++                                + (origin[1] + 8.0).powi(2)
++                                + (origin[2] + 8.0).powi(2);
++                            let split = part_meta
++                                .get(&key)
++                                .map(|m| m.split)
++                                .filter(|s| s.total_quads == total_quads)
++                                .unwrap_or(SolidPartSplit {
++                                    total_quads,
++                                    opaque_quad_count: 0,
++                                    axis_opaque_ranges: [[0; 2]; 2],
++                                    axis_opaque_len: 0,
++                                    other_opaque_range: [0, 0],
++                                });
++                            presenter.visible_solid_scratch.push(VisibleSolidDraw {
++                                dist_sq,
++                                key,
++                                native: section.native,
++                                clip_rows: resolved.clip,
++                                section_origin: [x, y, z, 0.0],
++                                split,
++                            });
++                            sections_drawn += 1;
++                            if let Some(start) = proj_start {
++                                draw.profile.projection_ns =
++                                    draw.profile.projection_ns.saturating_add(elapsed_ns(start));
++                            }
++                        }
++                        presenter.visible_solid_scratch.sort_unstable_by(|a, b| {
++                            a.dist_sq
++                                .total_cmp(&b.dist_sq)
++                                .then_with(|| a.key.cmp(&b.key))
++                        });
++                        Ok(())
++                    })();
++                    if let Err(err) = collect_result {
++                        draw.result = Err(err);
+                         return -1;
++                    }
++
++                    let submit_start = GX2_PROFILE_ENABLED.then(Instant::now);
++                    let mut out_sample = GroupedSolidOutputSample {
++                        sections: sections_drawn as u32,
++                        ..Default::default()
+                     };
++                    let visible_draws = &draw.presenter.visible_solid_scratch;
++
++                    // Pass 1 (Part::Opaque): bind terrain_opaque.gsh (KILL=0, DB_SHADER_CONTROL=0x10) once.
++                    if !opaque_backcull {
++                        if visible_draws.iter().any(|s| s.split.opaque_quad_count > 0) {
++                            if !bind_opaque_state(true) {
++                                draw.result = Err("GX2 opaque solid terrain state failed");
++                                return -1;
++                            }
++                            for item in visible_draws {
++                                let count = item.split.opaque_quad_count;
++                                if count == 0 {
++                                    continue;
++                                }
++                                let rc = unsafe {
++                                    if count == item.split.total_quads {
++                                        horizon_gx2_terrain_draw_bound(
++                                            terrain.as_ptr(),
++                                            item.native.as_ptr(),
++                                            item.clip_rows.rows.as_ptr().cast(),
++                                            item.section_origin.as_ptr(),
++                                        )
++                                    } else {
++                                        let range = [[0u32, count]];
++                                        horizon_gx2_terrain_draw_bound_solid_ranges(
++                                            terrain.as_ptr(),
++                                            item.native.as_ptr(),
++                                            item.clip_rows.rows.as_ptr().cast(),
++                                            item.section_origin.as_ptr(),
++                                            range.as_ptr(),
++                                            1,
++                                        )
++                                    }
++                                };
++                                if rc != 0 {
++                                    draw.result = Err("GX2 opaque terrain draw failed");
++                                    return -1;
++                                }
++                                out_sample.opaque_draws += 1;
++                                out_sample.opaque_quads += count;
++                                out_sample.other_opaque_quads += item.split.other_opaque_range[1];
++                            }
++                        }
++                    } else {
++                        // Separate axis-aligned Part::Opaque backface culling:
++                        // - 6 axis-aligned Part::Opaque buckets run with cull_back = true
++                        // - Bucket::Other inside Part::Opaque stays two-sided (cull_back = false)
++                        let has_axis = visible_draws
++                            .iter()
++                            .any(|s| !s.split.axis_ranges().is_empty());
++                        let has_other = visible_draws
++                            .iter()
++                            .any(|s| s.split.other_range().is_some());
++                        if has_axis || has_other {
++                            if !bind_opaque_state(true) {
++                                draw.result = Err("GX2 opaque solid terrain state failed");
++                                return -1;
++                            }
++                        }
++                        if has_axis {
++                            unsafe { horizon_gx2_terrain_set_cull_back(terrain.as_ptr(), true) };
++                            for item in visible_draws {
++                                let ranges = item.split.axis_ranges();
++                                if ranges.is_empty() {
++                                    continue;
++                                }
++                                let rc = unsafe {
++                                    if ranges.len() == 1
++                                        && ranges[0] == [0, item.split.total_quads]
++                                    {
++                                        horizon_gx2_terrain_draw_bound(
++                                            terrain.as_ptr(),
++                                            item.native.as_ptr(),
++                                            item.clip_rows.rows.as_ptr().cast(),
++                                            item.section_origin.as_ptr(),
++                                        )
++                                    } else {
++                                        horizon_gx2_terrain_draw_bound_solid_ranges(
++                                            terrain.as_ptr(),
++                                            item.native.as_ptr(),
++                                            item.clip_rows.rows.as_ptr().cast(),
++                                            item.section_origin.as_ptr(),
++                                            ranges.as_ptr(),
++                                            ranges.len() as u32,
++                                        )
++                                    }
++                                };
++                                if rc != 0 {
++                                    draw.result = Err("GX2 backculled opaque terrain draw failed");
++                                    return -1;
++                                }
++                                out_sample.opaque_draws += ranges.len() as u32;
++                                for r in ranges {
++                                    out_sample.opaque_quads += r[1];
++                                }
++                            }
++                        }
++                        if has_other {
++                            unsafe { horizon_gx2_terrain_set_cull_back(terrain.as_ptr(), false) };
++                            for item in visible_draws {
++                                let Some(other) = item.split.other_range() else {
++                                    continue;
++                                };
++                                let range = [other];
++                                let rc = unsafe {
++                                    horizon_gx2_terrain_draw_bound_solid_ranges(
++                                        terrain.as_ptr(),
++                                        item.native.as_ptr(),
++                                        item.clip_rows.rows.as_ptr().cast(),
++                                        item.section_origin.as_ptr(),
++                                        range.as_ptr(),
++                                        1,
++                                    )
++                                };
++                                if rc != 0 {
++                                    draw.result = Err("GX2 two-sided other-opaque draw failed");
++                                    return -1;
++                                }
++                                out_sample.opaque_draws += 1;
++                                out_sample.opaque_quads += other[1];
++                                out_sample.other_opaque_quads += other[1];
++                            }
++                        }
++                    }
++
++                    // Pass 2 (Part::Cutout): bind stock terrain.gsh (KILL=1, LEQUAL, two-sided) once.
++                    if visible_draws
++                        .iter()
++                        .any(|s| s.split.cutout_range().is_some())
++                    {
++                        if !bind_opaque_state(false) {
++                            draw.result = Err("GX2 cutout terrain state failed");
++                            return -1;
++                        }
++                        for item in visible_draws {
++                            let Some(cutout) = item.split.cutout_range() else {
++                                continue;
++                            };
++                            let rc = unsafe {
++                                if cutout == [0, item.split.total_quads] {
++                                    horizon_gx2_terrain_draw_bound(
++                                        terrain.as_ptr(),
++                                        item.native.as_ptr(),
++                                        item.clip_rows.rows.as_ptr().cast(),
++                                        item.section_origin.as_ptr(),
++                                    )
++                                } else {
++                                    let range = [cutout];
++                                    horizon_gx2_terrain_draw_bound_solid_ranges(
++                                        terrain.as_ptr(),
++                                        item.native.as_ptr(),
++                                        item.clip_rows.rows.as_ptr().cast(),
++                                        item.section_origin.as_ptr(),
++                                        range.as_ptr(),
++                                        1,
++                                    )
++                                }
++                            };
++                            if rc != 0 {
++                                draw.result = Err("GX2 cutout terrain draw failed");
++                                return -1;
++                            }
++                            out_sample.cutout_draws += 1;
++                            out_sample.cutout_quads += cutout[1];
++                        }
++                    }
++
++                    let submitted_indices =
++                        (out_sample.opaque_quads + out_sample.cutout_quads) * 6;
++                    indices += submitted_indices as usize;
++                    if let Some(start) = submit_start {
++                        draw.profile.draw_submit_ns = draw
++                            .profile
++                            .draw_submit_ns
++                            .saturating_add(elapsed_ns(start));
++                    }
++                    if GX2_PROFILE_ENABLED {
++                        draw.profile.section_draws = draw
++                            .profile
++                            .section_draws
++                            .saturating_add(out_sample.opaque_draws + out_sample.cutout_draws);
++                        draw.profile.vertex_draws = draw
++                            .profile
++                            .vertex_draws
++                            .saturating_add(submitted_indices);
++                        draw.profile.opaque_shader_indices = draw
++                            .profile
++                            .opaque_shader_indices
++                            .saturating_add(out_sample.opaque_quads * 6);
++                    }
++                    draw.grouped_samples[index] = out_sample;
++                } else {
++                    let sections = &draw.presenter.sections;
++                    let mut all = sections.iter();
++                    let mut prepared = cached.map(|(_, draws)| {
++                        // A queued list already consumed this exact ordered plan.
++                        let recorded = if replay.is_some() { &draws[..0] } else { draws };
++                        recorded.iter()
++                    });
++                    let candidates = std::iter::from_fn(|| {
++                        if let Some(prepared) = &mut prepared {
++                            let draw = prepared.next()?;
++                            Some((draw.key, &sections[&draw.key], Some(draw)))
++                        } else {
++                            all.next().map(|(&key, entry)| (key, entry, None))
++                        }
++                    });
++                    for (key, entry, prepared) in candidates {
++                        let Some(section) = entry.solid.as_ref() else {
++                            continue;
++                        };
++                        sections_tested += usize::from(prepared.is_none());
++                        let Some(projection) = projection else {
++                            draw.result = Err("GX2 terrain section layout is not prepared");
++                            return -1;
++                        };
++                        if draw.presenter.visgraph_culler.enabled() {
++                            let within_cube = entry
++                                .bounds
++                                .is_some_and(|b| b.within_section_cube())
++                                && section.bounds.is_some_and(|b| b.within_section_cube());
++                            if !draw.presenter.visgraph_culler.keep_section(
++                                index,
++                                &mut vis_sample,
++                                key,
++                                within_cube,
++                            ) {
++                                continue;
++                            }
++                        }
+                     let projection_start = GX2_PROFILE_ENABLED.then(Instant::now);
+                     let draw_parameters;
+                     let prepared = if let Some(prepared) = prepared {
+@@ -3532,6 +4142,8 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         }
+                     }
+                 }
++                }
++                draw.visgraph_samples[index] = vis_sample;
+                 #[cfg(feature = "gx2-clear-fog")]
+                 if clear_bound && !unsafe { clear_fog::select(terrain, false, &fog_color, &fog_ranges) }
+                     && !bind_opaque_state(true)
+@@ -4038,6 +4650,8 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             && per_output_terrain_waits && !skip_terrain_waits && opaque_viewports.is_null()
+             && !prepared_solid_frustum && !self.solid_draw_plan_enabled && !self.half_position_requested
+             && !self.retry_world_scale && self.opaque_tiles.is_none() && cave_sample.is_none()
++            && !self.grouped_opaque_requested && !self.opaque_backcull_requested
++            && !self.visgraph_culler.enabled()
+             && self.world_scale.resolution().is_some_and(|resolution| {
+                 resolution.requested_scale == 75 && resolution.effective_scale == 75
+             })
+@@ -4088,6 +4702,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             result: Ok(()),
+             profile: Gx2ProfileDelta::default(),
+             cave_sample,
++            visgraph_samples: Default::default(),
++            grouped_samples: Default::default(),
++            grouped_active: false,
+             solid_list_census,
+             solid_lists,
+             half_usage,
+@@ -4165,6 +4782,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         let profile = draw.profile;
+         let draw_result = draw.result;
+         let cave_sample = draw.cave_sample.take();
++        let visgraph_samples = draw.visgraph_samples;
++        let grouped_samples = draw.grouped_samples;
++        let grouped_active = draw.grouped_active;
+         let solid_list_sample = draw.solid_list_census.take();
+         let solid_lists = draw.solid_lists.take();
+         let half_usage = draw.half_usage.take();
+@@ -4203,6 +4823,33 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 }
+             }
+             self.cave_visibility.paired(cave_sample);
++            self.visgraph_culler.paired(visgraph_samples);
++            if grouped_active
++                && (grouped_samples[0].sections > 0 || grouped_samples[1].sections > 0)
++            {
++                self.grouped_solid_pairs = self.grouped_solid_pairs.wrapping_add(1);
++                if !self.grouped_solid_reported_first
++                    || self.grouped_solid_pairs.is_multiple_of(120)
++                {
++                    self.grouped_solid_reported_first = true;
++                    for (output, sample) in grouped_samples.iter().enumerate() {
++                        unsafe {
++                            OSReport(
++                                c"Horizon GX2 grouped solid pair=%u output=%u sections=%u opaque_draws=%u cutout_draws=%u opaque_quads=%u cutout_quads=%u other_opaque_quads=%u backcull=%u\n".as_ptr(),
++                                self.grouped_solid_pairs,
++                                output as u32,
++                                sample.sections,
++                                sample.opaque_draws,
++                                sample.cutout_draws,
++                                sample.opaque_quads,
++                                sample.cutout_quads,
++                                sample.other_opaque_quads,
++                                u32::from(self.opaque_backcull_requested),
++                            );
++                        }
++                    }
++                }
++            }
+             if let (Some(census), Some(pair)) = (&mut self.solid_list_census, solid_list_sample) {
+                 let sequence = pair.sequence();
+                 if let Some(window) = census.paired(pair) {

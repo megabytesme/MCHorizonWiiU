@@ -1,0 +1,24 @@
+# Selective opt-level = 2 profile overrides for hot simulation, meshing, and math crates.
+# Baseline code-heap.json: expanded_executable_bytes = 46,950,328 (44.78 MiB),
+# observed_contiguous_bytes = 67,096,512, remaining_bytes = 12,376,768 (11.80 MiB headroom).
+# Workspace default remains opt-level = "z" with lto = "fat" and codegen-units = 1.
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.horizon-world]
+opt-level = 2
+
+[profile.release.package.horizon-client-render]
+opt-level = 2
+
+[profile.release.package.horizon-core]
+opt-level = 2
+
+[profile.release.package.glam]
+opt-level = 2
+
+[profile.release.package.horizon-terrain-data]
+opt-level = 2

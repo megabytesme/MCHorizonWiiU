@@ -267,6 +267,32 @@ static void direct(Fixture *f, enum Arm arm, const float clip[16], const float o
    horizon_gx2_terrain_draw_quads(f->terrain, Vertices);
 }
 
+static TailReceipt finish_pair_tail(Stage *stage)
+{
+   TailReceipt receipt = {
+      .before_submit = GX2GetLastSubmittedTimeStamp(),
+      .before_retire = GX2GetRetiredTimeStamp(),
+   };
+   stage->marker.value = UINT64_MAX;
+   DCFlushRange(&stage->marker, sizeof(stage->marker));
+   GX2SampleBottomGPUCycle(&stage->marker.value);
+   GX2Flush();
+   receipt.after_flush = GX2GetLastSubmittedTimeStamp();
+   WHBGfxFinishRender();
+   receipt.wait_ok = true;
+   receipt.submitted = GX2GetLastSubmittedTimeStamp();
+   receipt.retired = GX2GetRetiredTimeStamp();
+   DCInvalidateRange(&stage->marker, sizeof(stage->marker));
+   OSMemoryBarrier();
+   receipt.cycle = *(volatile uint64_t *)&stage->marker.value;
+   receipt.complete = completed_tail(receipt.wait_ok, receipt.cycle, stage->last_cycle,
+                                     receipt.submitted, receipt.retired, receipt.before_retire,
+                                     receipt.before_submit, receipt.after_flush);
+   if (receipt.complete && receipt.cycle != UINT64_MAX)
+      stage->last_cycle = receipt.cycle;
+   return receipt;
+}
+
 static bool render(Fixture *f, enum Arm arm, bool flat)
 {
    const GX2ColorBuffer *colors[2] = {WHBGfxGetTVColourBuffer(), WHBGfxGetDRCColourBuffer()};
@@ -295,10 +321,8 @@ static bool render(Fixture *f, enum Arm arm, bool flat)
       if (output) WHBGfxFinishRenderDRC();
       else WHBGfxFinishRenderTV();
    }
-   const OSTime before = GX2GetLastSubmittedTimeStamp();
-   WHBGfxFinishRender();
-   const OSTime submitted = GX2GetLastSubmittedTimeStamp(), retired = GX2GetRetiredTimeStamp();
-   if (!ok || submitted <= before || retired < submitted) return false;
+   const TailReceipt tail = finish_pair_tail(&f->stage);
+   if (!ok || !tail.complete) return false;
    for (unsigned i = 0; i < 2; ++i) {
       if (stage_read(&f->stage, colors[i], f->rgba, RGBA_CAP) != READ_OK) return false;
       const size_t pixels = (size_t)colors[i]->surface.width * colors[i]->surface.height;
