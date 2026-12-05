@@ -1899,7 +1899,7 @@ index efbe16e..035e0a4 100644
 +    }
 +}
 diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
-index be7d432..660c0a7 100644
+index be7d432..4db87d1 100644
 --- a/wiiu/loading_host/lib.rs
 +++ b/wiiu/loading_host/lib.rs
 @@ -56,7 +56,8 @@ use horizon_client_platform::cafe_profile::{self, Counter, Span, Stage};
@@ -2176,7 +2176,7 @@ index be7d432..660c0a7 100644
                  artwork.terrain_sprite_size,
                  artwork.terrain_layers,
              )?;
-@@ -2053,12 +2201,51 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+@@ -2053,12 +2201,52 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
              }
              artwork.terrain_pixels.pack();
              horizon_client_platform::cafe_memory::report("terrain.before_atlas");
@@ -2188,6 +2188,7 @@ index be7d432..660c0a7 100644
 +            let tiled_requested = self.tiled_atlas_requested;
 +            let mut resolved_tiled: Option<(TerrainAtlasLayout, HorizonGx2TiledAtlasInfo)> = None;
              let mut create = |shader: *const u8| -> horizon_client::Result<NonNull<c_void>> {
++                resolved_tiled = None;
 +                if tiled_requested {
 +                    let mut tiled_upload = TiledTerrainAtlasUpload {
 +                        layout: &layout,
@@ -2233,14 +2234,7 @@ index be7d432..660c0a7 100644
                  let mut native = std::ptr::null_mut();
                  let code = unsafe {
                      horizon_gx2_terrain_create_mapped(
-@@ -2083,15 +2270,41 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
-                         unsafe {
-                             OSReport(c"Horizon GX2 centered light initialization failed, using stock light\n".as_ptr());
-                         }
-+                        resolved_tiled = None;
-                         (create(stock)?, TerrainEncoding::Stock)
-                     }
-                 }
+@@ -2089,9 +2277,34 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
              } else {
                  (create(stock)?, TerrainEncoding::Stock)
              };
@@ -2469,13 +2463,13 @@ index be7d432..660c0a7 100644
 +                    draw.grouped_active = true;
 +                    let opaque_backcull = draw.presenter.opaque_backcull_requested;
 +                    let collect_result: Result<(), &'static str> = (|| {
-+                        let presenter = &mut *draw.presenter;
-+                        presenter.visible_solid_scratch.clear();
-+                        let sections = &presenter.sections;
-+                        let part_meta = &presenter.solid_section_meta;
-+                        let visgraph = &presenter.visgraph_culler;
-+                        let cave_observer = &presenter.cave_visibility;
-+                        let plans = &presenter.solid_draw_plans;
++                        let visible_solid_scratch = &mut draw.presenter.visible_solid_scratch;
++                        visible_solid_scratch.clear();
++                        let sections = &draw.presenter.sections;
++                        let part_meta = &draw.presenter.solid_section_meta;
++                        let visgraph = &draw.presenter.visgraph_culler;
++                        let cave_observer = &draw.presenter.cave_visibility;
++                        let plans = &draw.presenter.solid_draw_plans;
 +                        let cached_draws = (plan_enabled || list_stable)
 +                            .then(|| plans[index].ready())
 +                            .flatten();
@@ -2553,7 +2547,7 @@ index be7d432..660c0a7 100644
 +                                    axis_opaque_len: 0,
 +                                    other_opaque_range: [0, 0],
 +                                });
-+                            presenter.visible_solid_scratch.push(VisibleSolidDraw {
++                            visible_solid_scratch.push(VisibleSolidDraw {
 +                                dist_sq,
 +                                key,
 +                                native: section.native,
@@ -2567,7 +2561,7 @@ index be7d432..660c0a7 100644
 +                                    draw.profile.projection_ns.saturating_add(elapsed_ns(start));
 +                            }
 +                        }
-+                        presenter.visible_solid_scratch.sort_unstable_by(|a, b| {
++                        visible_solid_scratch.sort_unstable_by(|a, b| {
 +                            a.dist_sq
 +                                .total_cmp(&b.dist_sq)
 +                                .then_with(|| a.key.cmp(&b.key))
