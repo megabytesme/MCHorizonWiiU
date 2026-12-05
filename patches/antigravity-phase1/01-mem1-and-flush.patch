@@ -1,5 +1,5 @@
 diff --git a/wiiu/loading_host/gx2_profile.c b/wiiu/loading_host/gx2_profile.c
-index 9d81845..2c00231 100644
+index 9d81845..fd287f5 100644
 --- a/wiiu/loading_host/gx2_profile.c
 +++ b/wiiu/loading_host/gx2_profile.c
 @@ -142,6 +142,8 @@ static _Atomic uint32_t workers[WORKERS][2];
@@ -11,7 +11,7 @@ index 9d81845..2c00231 100644
  static int marker_mode = EOF, marker_variant = EOF;
  static bool recording, legacy_pacing, legacy_terrain_bindings, legacy_terrain_attributes;
  static bool legacy_terrain_uniforms, shared_hud_upload, profile_terrain_animation;
-@@ -696,11 +698,36 @@ bool horizon_gx2_profile_solid_list_census(void)
+@@ -696,37 +698,89 @@ bool horizon_gx2_profile_solid_list_census(void)
     return solid_list_census && !atlas_cell_vertices && !mem1_tv_depth;
  }
  
@@ -51,7 +51,9 @@ index 9d81845..2c00231 100644
  
     const char *const incompatible[] = {
        ROOT "gx2-grouped-present.enable",
-@@ -710,23 +737,51 @@ static void init_mem1_tv_depth(void)
+       ROOT "gx2-hud-view-lanes.enable",
+-      ROOT "gx2-screen-overlays.enable",
+       ROOT "gx2-scaled-color-clear.enable",
        ROOT "gx2-clear-fog.enable",
        ROOT "gx2-clear-fog-vertex.enable",
        ROOT "gx2-half-position.enable",
@@ -111,7 +113,7 @@ index 9d81845..2c00231 100644
  }
  
  #ifdef HORIZON_GX2_CLEAR_FOG
-@@ -759,6 +814,9 @@ static void init_centered_light(void)
+@@ -759,6 +813,9 @@ static void init_centered_light(void)
        ROOT "gx2-prepared-solid-frustum.enable",
        ROOT "gx2-reverse-translucent.enable",
        ROOT "gx2-mem1-tv-depth.enable",
@@ -121,7 +123,7 @@ index 9d81845..2c00231 100644
        ROOT "gx2-tv-terrain-wait.enable",
        ROOT "gx2-grouped-present.enable",
        ROOT "gx2-hud-view-lanes.enable",
-@@ -801,6 +859,9 @@ static void init_compact_half(void)
+@@ -801,6 +858,9 @@ static void init_compact_half(void)
        ROOT "gx2-prepared-solid-frustum.enable",
        ROOT "gx2-reverse-translucent.enable",
        ROOT "gx2-mem1-tv-depth.enable",
@@ -131,7 +133,7 @@ index 9d81845..2c00231 100644
        ROOT "gx2-tv-terrain-wait.enable",
        ROOT "gx2-grouped-present.enable",
        ROOT "gx2-hud-view-lanes.enable",
-@@ -833,6 +894,8 @@ void horizon_gx2_profile_init(void)
+@@ -833,6 +893,8 @@ void horizon_gx2_profile_init(void)
        fclose(reverse);
        OSReport("Horizon GX2 reverse translucent quad reuse requested\n");
     }
@@ -140,7 +142,7 @@ index 9d81845..2c00231 100644
     FILE *marker = fopen(ROOT "gx2-profile.enable", "rb");
     if (!marker) return;
     marker_mode = fgetc(marker);
-@@ -890,7 +953,6 @@ void horizon_gx2_profile_init(void)
+@@ -890,7 +952,6 @@ void horizon_gx2_profile_init(void)
        if (solid_list_replay && deadline_enabled)
           OSReport("Horizon GX2 solid list replay skipped during present-deadline capture\n");
        init_tv_terrain_wait_trial();
@@ -148,7 +150,7 @@ index 9d81845..2c00231 100644
  #ifdef HORIZON_GX2_CLEAR_FOG
        FILE *near_fog = fopen(ROOT "gx2-near-fog.enable", "rb");
        if (near_fog) {
-@@ -946,6 +1008,7 @@ void horizon_gx2_profile_init(void)
+@@ -946,6 +1007,7 @@ void horizon_gx2_profile_init(void)
     if (frame_laps_mode) OSReport("Horizon Cafe frame-thread wall lap capture enabled\n");
     OSReport("Horizon GX2 hosted HUD submission: %s\n", shared_hud_upload ? "shared" : "direct");
     if (hud_patch_mode) OSReport("Horizon GX2 HUD patch profile mode=%u\n", hud_patch_mode);
@@ -156,7 +158,7 @@ index 9d81845..2c00231 100644
     FILE *worker_marker = fopen(ROOT "gx2-worker-profile.enable", "rb");
     if (worker_marker) {
        fclose(worker_marker);
-@@ -1437,7 +1500,7 @@ static void update_worker_capture_phase(uint32_t phase)
+@@ -1437,7 +1499,7 @@ static void update_worker_capture_phase(uint32_t phase)
  {
     server_pump_set_active(server_pump_ordinary_focused && history == &process_history &&
                            phase == PLAYING_PHASE);
@@ -165,7 +167,7 @@ index 9d81845..2c00231 100644
        horizon_worker_schedule_enable(history == &process_history &&
                                       (phase == PLAYING_PHASE || phase == CLOSING_PHASE));
     const bool active = worker_marker_enabled && phase == PLAYING_PHASE;
-@@ -1750,7 +1813,7 @@ static bool flush_to(const char *path, const char *temporary)
+@@ -1750,7 +1812,7 @@ static bool flush_to(const char *path, const char *temporary)
  void horizon_gx2_profile_checkpoint_session(void)
  {
     horizon_gx2_profile_server_pump_scope(false);
@@ -174,7 +176,7 @@ index 9d81845..2c00231 100644
        horizon_worker_schedule_enable(false);
        if (history == &process_history) horizon_worker_schedule_report();
     }
-@@ -1783,7 +1846,7 @@ bool horizon_gx2_profile_begin_trial(uint32_t mode)
+@@ -1783,7 +1845,7 @@ bool horizon_gx2_profile_begin_trial(uint32_t mode)
        for (uint32_t j = 0; j < 2; ++j)
           trial->worker_base[i][j] = atomic_load_explicit(&workers[i][j], memory_order_relaxed);
     trial->epoch = (uint64_t)OSGetSystemTime();
