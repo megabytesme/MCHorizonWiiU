@@ -506,7 +506,7 @@ index 064068e..e35f86d 100644
      /// and broadcasts `ClientboundGameEventPacket` (event 12) with 1.0 (on) or 0.0 (off) to guests.
      #[test]
 diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
-index d2b9066..029b8f1 100644
+index d2b9066..553c501 100644
 --- a/wiiu/loading_host/worker_schedule.c
 +++ b/wiiu/loading_host/worker_schedule.c
 @@ -5,11 +5,28 @@
@@ -558,7 +558,7 @@ index d2b9066..029b8f1 100644
 +static atomic_uint role_migrations[ROLES];
 +static atomic_uint role_contention[ROLES];
 +static atomic_uint role_completed[ROLES];
-+static atomic_uint_least64_t role_wall_ticks[ROLES];
++static atomic_uint role_wall_us[ROLES];
  static Lane lanes[ROLES][WORKERS];
  
 +static const char *const role_names[ROLES] = {
@@ -659,9 +659,9 @@ index d2b9066..029b8f1 100644
 +      const unsigned c2 = atomic_load_explicit(&role_core_visits[role][2], memory_order_relaxed);
 +      const unsigned mig = atomic_load_explicit(&role_migrations[role], memory_order_relaxed);
 +      const unsigned cont = atomic_load_explicit(&role_contention[role], memory_order_relaxed);
-+      const uint64_t ticks = atomic_load_explicit(&role_wall_ticks[role], memory_order_relaxed);
-+      OSReport("Horizon Cafe worker observe role=%s samples=%u cores=%u/%u/%u migrations=%u contention=%u max_active=%u wall_ticks=%llu\n",
-+               role_names[role], count, c0, c1, c2, mig, cont, max_act, (unsigned long long)ticks);
++      const unsigned wall_us = atomic_load_explicit(&role_wall_us[role], memory_order_relaxed);
++      OSReport("Horizon Cafe worker observe role=%s samples=%u cores=%u/%u/%u migrations=%u contention=%u max_active=%u wall_us=%u\n",
++               role_names[role], count, c0, c1, c2, mig, cont, max_act, wall_us);
 +   }
 +}
 +
@@ -740,8 +740,8 @@ index d2b9066..029b8f1 100644
 +         atomic_fetch_add_explicit(&role_migrations[role], 1u, memory_order_relaxed);
 +      }
 +      atomic_fetch_add_explicit(&role_completed[role], 1u, memory_order_relaxed);
-+      atomic_fetch_add_explicit(&role_wall_ticks[role], (uint64_t)(sample->end - sample->start),
-+                                memory_order_relaxed);
++      const uint32_t us = (uint32_t)OSTicksToMicroseconds(sample->end - sample->start);
++      atomic_fetch_add_explicit(&role_wall_us[role], us, memory_order_relaxed);
 +      const unsigned total = atomic_fetch_add_explicit(&observe_completed, 1u, memory_order_relaxed) + 1u;
 +      if (total % OBSERVE_REPORT_STRIDE == 0) {
 +         const unsigned emitted = atomic_fetch_add_explicit(&observe_reports_emitted, 1u, memory_order_relaxed);
