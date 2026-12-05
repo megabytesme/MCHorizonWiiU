@@ -1,3 +1,30 @@
+diff --git a/crates/horizon-client-platform/src/cafe_profile.rs b/crates/horizon-client-platform/src/cafe_profile.rs
+index 098e7a6..c05b78f 100644
+--- a/crates/horizon-client-platform/src/cafe_profile.rs
++++ b/crates/horizon-client-platform/src/cafe_profile.rs
+@@ -112,6 +112,7 @@ unsafe extern "C" {
+     fn horizon_gx2_profile_server_pump_scope(ordinary_focused: bool);
+     fn horizon_worker_schedule_begin(role: u32, worker: u32) -> u32;
+     fn horizon_worker_schedule_end(ticket: u32);
++    fn horizon_worker_schedule_pin_role(role: u32);
+     fn horizon_gx2_profile_count(counter: u32, value: u32);
+     fn horizon_gx2_profile_world(requested: u32, effective: u32, dimensions: *const u32, bytes: u32);
+     fn horizon_gx2_profile_sorted_index_bytes(bytes: u32);
+@@ -215,6 +216,14 @@ pub fn server_pump_scope(ordinary_focused: bool) {
+ }
+ 
+ /// End the active observation generation on the foreground host before release.
++/// Pin the current chunk-decoder worker thread to Cores 0 & 2 when `gx2-core-pin.enable` is active.
++pub fn pin_chunk_decoder_thread() {
++    #[cfg(target_os = "cafe")]
++    unsafe {
++        horizon_worker_schedule_pin_role(6);
++    }
++}
++
+ pub fn suspend_worker_schedule() {
+     unsafe { horizon_worker_schedule_enable(false) }
+ }
 diff --git a/crates/horizon-client-render/src/streaming.rs b/crates/horizon-client-render/src/streaming.rs
 index 829a904..39e7ad5 100644
 --- a/crates/horizon-client-render/src/streaming.rs
@@ -121,7 +148,7 @@ index 93c0df9..10fbdd7 100644
          // The block events and block changes of a piston clock start and end
          // thousands of moves at once: the collision view and the renderer
 diff --git a/crates/horizon-client/src/game/network/remote_chunks.rs b/crates/horizon-client/src/game/network/remote_chunks.rs
-index 47efbd6..4b34e74 100644
+index 47efbd6..85eef29 100644
 --- a/crates/horizon-client/src/game/network/remote_chunks.rs
 +++ b/crates/horizon-client/src/game/network/remote_chunks.rs
 @@ -17,14 +17,24 @@ use horizon_protocol::{
@@ -189,22 +216,15 @@ index 47efbd6..4b34e74 100644
          let (finished, done) = mpsc::channel();
          let queue = Arc::new((
              Mutex::new(DecoderQueue {
-@@ -266,6 +294,14 @@ impl ChunkDecoder {
+@@ -266,6 +294,7 @@ impl ChunkDecoder {
                  .name(format!("Chunk decoder {i}"))
                  .spawn(move || {
                      horizon_threads::chunk_decoder_current();
-+                    #[cfg(target_os = "cafe")]
-+                    {
-+                        unsafe extern "C" {
-+                            fn horizon_worker_schedule_pin_role(role: u32);
-+                        }
-+                        // Role 6 = HORIZON_SCHEDULE_ROLE_CHUNK_DECODE (Cores 0 & 2).
-+                        unsafe { horizon_worker_schedule_pin_role(6) };
-+                    }
++                    horizon_client_platform::cafe_profile::pin_chunk_decoder_thread();
                      'worker: loop {
                          let job = {
                              let mut q = match queue.0.lock() {
-@@ -319,9 +355,19 @@ impl ChunkDecoder {
+@@ -319,9 +348,19 @@ impl ChunkDecoder {
                  next_submit: 0,
                  next_deliver: 0,
                  ready: BTreeMap::new(),
@@ -224,7 +244,7 @@ index 47efbd6..4b34e74 100644
          }
      }
  
-@@ -367,10 +413,31 @@ impl ChunkDecoder {
+@@ -367,10 +406,31 @@ impl ChunkDecoder {
          while let Ok(res) = ret.done.try_recv() {
              ret.ready.insert(res.seq, (res.packet, res.column));
          }
@@ -260,7 +280,7 @@ index 47efbd6..4b34e74 100644
          }
          if self.workers_alive.load(Ordering::Relaxed) == 0 {
              return Next::Lost;
-@@ -459,7 +526,9 @@ impl Game<'_> {
+@@ -459,7 +519,9 @@ impl Game<'_> {
          let chunk = match column {
              Ok(chunk) => chunk,
              Err(e) => {
@@ -271,7 +291,7 @@ index 47efbd6..4b34e74 100644
                  return;
              }
          };
-@@ -672,6 +741,74 @@ mod tests {
+@@ -672,6 +734,74 @@ mod tests {
          assert!(matches!(decoder.next(), Next::Decoding));
      }
  
