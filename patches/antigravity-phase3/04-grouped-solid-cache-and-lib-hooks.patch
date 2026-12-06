@@ -1,0 +1,470 @@
+diff --git a/wiiu/loading_host/grouped_solid_cache.rs b/wiiu/loading_host/grouped_solid_cache.rs
+new file mode 100644
+index 0000000..85a42ac
+--- /dev/null
++++ b/wiiu/loading_host/grouped_solid_cache.rs
+@@ -0,0 +1,257 @@
++//! Per-output cached sorted visible draw list for `grouped_two_pass` when
++//! camera projection, resident sections, and VisGraph state are unchanged.
++//! Guarded by default-off `gx2-grouped-solid-cache.enable`.
++
++const MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-grouped-solid-cache.enable";
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(crate) struct CacheKey {
++    pub(crate) sections_epoch: u64,
++    pub(crate) visgraph_epoch: u64,
++    pub(crate) visgraph_enabled: bool,
++    pub(crate) vis_allow_culling: bool,
++    pub(crate) vis_radius: i32,
++    pub(crate) vis_active: bool,
++    pub(crate) vis_seeds: u32,
++    pub(crate) vis_camera_bits: [u64; 3],
++    pub(crate) vis_eye_bits: Option<[u64; 3]>,
++    pub(crate) vis_near_margin_bits: u64,
++    pub(crate) opaque_backcull: bool,
++}
++
++impl CacheKey {
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn new(
++        sections_epoch: u64,
++        visgraph_epoch: u64,
++        visgraph_enabled: bool,
++        vis_allow_culling: bool,
++        vis_radius: i32,
++        vis_active: bool,
++        vis_seeds: u32,
++        camera: [f64; 3],
++        vis_eye: Option<[f64; 3]>,
++        vis_near_margin: f64,
++        opaque_backcull: bool,
++    ) -> Self {
++        Self {
++            sections_epoch,
++            visgraph_epoch,
++            visgraph_enabled,
++            vis_allow_culling,
++            vis_radius,
++            vis_active,
++            vis_seeds,
++            vis_camera_bits: camera.map(f64::to_bits),
++            vis_eye_bits: vis_eye.map(|eye| eye.map(f64::to_bits)),
++            vis_near_margin_bits: vis_near_margin.to_bits(),
++            opaque_backcull,
++        }
++    }
++}
++
++struct CachedOutput<Draw, Vis> {
++    key: CacheKey,
++    draws: Vec<Draw>,
++    sections_tested: usize,
++    sections_drawn: usize,
++    vis_sample: Vis,
++}
++
++pub(crate) struct GroupedSolidCache<Draw, Vis> {
++    enabled: bool,
++    slots: [Option<CachedOutput<Draw, Vis>>; 2],
++    sections_epoch: u64,
++    visgraph_epoch: u64,
++    reported_first_hit: [bool; 2],
++}
++
++impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
++    pub(crate) fn new() -> Self {
++        let enabled = std::path::Path::new(MARKER).is_file();
++        Self::with_enabled(enabled)
++    }
++
++    pub(crate) fn with_enabled(enabled: bool) -> Self {
++        Self {
++            enabled,
++            slots: [None, None],
++            sections_epoch: 0,
++            visgraph_epoch: 0,
++            reported_first_hit: [false, false],
++        }
++    }
++
++    pub(crate) fn is_enabled(&self) -> bool {
++        self.enabled
++    }
++
++    pub(crate) fn epochs(&self) -> (u64, u64) {
++        (self.sections_epoch, self.visgraph_epoch)
++    }
++
++    pub(crate) fn bump_sections(&mut self) {
++        self.sections_epoch = self.sections_epoch.wrapping_add(1);
++        self.slots = [None, None];
++    }
++
++    pub(crate) fn bump_visgraph(&mut self) {
++        self.visgraph_epoch = self.visgraph_epoch.wrapping_add(1);
++        self.slots = [None, None];
++    }
++
++    pub(crate) fn try_get(
++        &mut self,
++        index: usize,
++        same_view: bool,
++        key: &CacheKey,
++    ) -> Option<(&[Draw], usize, usize, Vis, bool)> {
++        if !self.enabled || !same_view || index >= 2 {
++            return None;
++        }
++        let slot = self.slots[index].as_ref()?;
++        if &slot.key != key {
++            return None;
++        }
++        let first_hit = !self.reported_first_hit[index];
++        self.reported_first_hit[index] = true;
++        Some((
++            &slot.draws,
++            slot.sections_tested,
++            slot.sections_drawn,
++            slot.vis_sample,
++            first_hit,
++        ))
++    }
++
++    pub(crate) fn store(
++        &mut self,
++        index: usize,
++        key: CacheKey,
++        draws: &[Draw],
++        sections_tested: usize,
++        sections_drawn: usize,
++        vis_sample: Vis,
++    ) {
++        if !self.enabled || index >= 2 {
++            return;
++        }
++        if let Some(slot) = self.slots[index].as_mut() {
++            slot.key = key;
++            slot.draws.clear();
++            slot.draws.extend_from_slice(draws);
++            slot.sections_tested = sections_tested;
++            slot.sections_drawn = sections_drawn;
++            slot.vis_sample = vis_sample;
++        } else {
++            self.slots[index] = Some(CachedOutput {
++                key,
++                draws: draws.to_vec(),
++                sections_tested,
++                sections_drawn,
++                vis_sample,
++            });
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[derive(Clone, Copy, Default, PartialEq, Debug)]
++    struct DummyVis(u32);
++
++    fn sample_key(
++        cache: &GroupedSolidCache<u32, DummyVis>,
++        allow_culling: bool,
++        radius: i32,
++        vis_active: bool,
++        backcull: bool,
++    ) -> CacheKey {
++        let (sec, vis) = cache.epochs();
++        CacheKey::new(
++            sec,
++            vis,
++            true,
++            allow_culling,
++            radius,
++            vis_active,
++            1,
++            [1.5, 64.0, -3.25],
++            Some([1.5, 65.62, -3.25]),
++            0.1,
++            backcull,
++        )
++    }
++
++    #[test]
++    fn default_off_never_hits_or_stores() {
++        let mut cache = GroupedSolidCache::<u32, DummyVis>::with_enabled(false);
++        assert!(!cache.is_enabled());
++        let key = sample_key(&cache, true, 10, true, false);
++        cache.store(0, key, &[10, 20, 30], 50, 3, DummyVis(7));
++        assert!(cache.try_get(0, true, &key).is_none());
++    }
++
++    #[test]
++    fn hits_on_same_view_and_invalidates_on_view_or_epoch_changes() {
++        let mut cache = GroupedSolidCache::<u32, DummyVis>::with_enabled(true);
++        let key = sample_key(&cache, true, 10, true, false);
++
++        // Initial miss
++        assert!(cache.try_get(0, true, &key).is_none());
++        cache.store(0, key, &[1, 2, 3], 120, 3, DummyVis(42));
++
++        // First hit reports first_hit=true
++        let (draws, tested, drawn, vis, first_hit) = cache.try_get(0, true, &key).unwrap();
++        assert_eq!(draws, &[1, 2, 3]);
++        assert_eq!(tested, 120);
++        assert_eq!(drawn, 3);
++        assert_eq!(vis, DummyVis(42));
++        assert!(first_hit);
++
++        // Second hit reports first_hit=false
++        let (_, _, _, _, first_hit_2) = cache.try_get(0, true, &key).unwrap();
++        assert!(!first_hit_2);
++
++        // !same_view misses
++        assert!(cache.try_get(0, false, &key).is_none());
++
++        // opaque_backcull toggle misses
++        let key_backcull = sample_key(&cache, true, 10, true, true);
++        assert!(cache.try_get(0, true, &key_backcull).is_none());
++
++        // bump_sections invalidates
++        cache.bump_sections();
++        assert!(cache.try_get(0, true, &key).is_none());
++
++        // Re-populate both TV (0) and DRC (1) independently
++        let key2 = sample_key(&cache, true, 10, true, false);
++        cache.store(0, key2, &[4, 5], 100, 2, DummyVis(11));
++        cache.store(1, key2, &[6, 7, 8], 100, 3, DummyVis(22));
++        assert_eq!(cache.try_get(0, true, &key2).unwrap().0, &[4, 5]);
++        assert_eq!(cache.try_get(1, true, &key2).unwrap().0, &[6, 7, 8]);
++
++        // bump_visgraph invalidates both
++        cache.bump_visgraph();
++        assert!(cache.try_get(0, true, &key2).is_none());
++        assert!(cache.try_get(1, true, &key2).is_none());
++    }
++
++    #[test]
++    fn invalidates_when_visgraph_frame_inputs_change_on_same_view() {
++        let mut cache = GroupedSolidCache::<u32, DummyVis>::with_enabled(true);
++        let key = sample_key(&cache, true, 10, true, false);
++        cache.store(0, key, &[10, 11], 64, 2, DummyVis(99));
++        assert!(cache.try_get(0, true, &key).is_some());
++
++        // cave_culling turned off (allow_culling=false) or vis_active=false must miss!
++        let key_cull_off = sample_key(&cache, false, 10, false, false);
++        assert!(cache.try_get(0, true, &key_cull_off).is_none());
++
++        // Render distance / BFS radius change must miss!
++        let key_radius = sample_key(&cache, true, 12, true, false);
++        assert!(cache.try_get(0, true, &key_radius).is_none());
++    }
++}
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 149a368..4d69a04 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -293,6 +293,7 @@ extern "C" {
+     ) -> i32;
+     fn horizon_gx2_profile_rez_terrain() -> bool;
+     fn horizon_gx2_profile_frame_overlap() -> bool;
++    fn horizon_gx2_profile_overlap_defer_flip() -> bool;
+     fn horizon_loading_host_guarded_hud_available() -> bool;
+     fn horizon_loading_host_guarded_hud_reuse(retired_pair: u64) -> bool;
+     fn horizon_loading_host_present_guarded_hud(
+@@ -720,6 +721,7 @@ struct DeferredTerrain {
+     bounds: Option<horizon_wiiu_gx2_terrain::TerrainBounds>,
+ }
+ 
++mod grouped_solid_cache;
+ mod solid_draw_plan;
+ mod terrain_translucency;
+ mod terrain_translucent_reuse;
+@@ -1075,6 +1077,7 @@ pub struct Gx2LoadingPresenter<'shader> {
+     rez_reported_first: bool,
+     solid_section_meta: HashMap<SectionKey, SolidSectionMeta>,
+     visible_solid_scratch: Vec<VisibleSolidDraw>,
++    grouped_solid_cache: grouped_solid_cache::GroupedSolidCache<VisibleSolidDraw, cave_visibility::OutputCull>,
+     grouped_solid_pairs: u32,
+     grouped_solid_reported_first: bool,
+     opaque_tiles: Option<opaque_tiles::Probe>,
+@@ -1194,6 +1197,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             rez_reported_first: false,
+             solid_section_meta: HashMap::new(),
+             visible_solid_scratch: Vec::new(),
++            grouped_solid_cache: grouped_solid_cache::GroupedSolidCache::new(),
+             grouped_solid_pairs: 0,
+             grouped_solid_reported_first: false,
+             opaque_tiles: opaque_tiles::Probe::from_marker(),
+@@ -2596,6 +2600,7 @@ impl Gx2LoadingPresenter<'_> {
+     fn remove_native_section(&mut self, key: SectionKey) -> Option<TerrainSection> {
+         Arc::make_mut(&mut self.block_entity_sections).remove(key);
+         let section = self.sections.remove(&key)?;
++        self.grouped_solid_cache.bump_sections();
+         self.invalidate_solid_lists();
+         if let Some(census) = &mut self.solid_list_census {
+             census.resident_changed();
+@@ -2605,6 +2610,7 @@ impl Gx2LoadingPresenter<'_> {
+         }
+         self.cave_visibility.forget(key);
+         self.visgraph_culler.forget(key);
++        self.grouped_solid_cache.bump_visgraph();
+         self.solid_section_meta.remove(&key);
+         if self.solid_draw_plan_enabled {
+             for plan in &mut self.solid_draw_plans {
+@@ -2663,6 +2669,7 @@ impl Gx2LoadingPresenter<'_> {
+         self.cave_visibility.clear();
+         self.visgraph_culler.clear();
+         self.solid_section_meta.clear();
++        self.grouped_solid_cache.bump_sections();
+         self.visible_solid_scratch.clear();
+         self.retired_pair = 0;
+         self.block_entity_sections = Arc::default();
+@@ -2717,6 +2724,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+         // barrier closing a portal. Publish the new mask only after upload.
+         self.cave_visibility.forget(key);
+         self.visgraph_culler.forget(key);
++        self.grouped_solid_cache.bump_visgraph();
+         if let Some(probe) = &mut self.opaque_tiles {
+             probe.forget(key);
+         }
+@@ -2743,6 +2751,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+                 self.retire_section(old)
+             }
+             self.visgraph_culler.publish(key, mesh.visibility);
++            self.grouped_solid_cache.bump_visgraph();
+             if self.visgraph_culler.enabled() && self.solid_draw_plan_enabled {
+                 for plan in &mut self.solid_draw_plans {
+                     plan.invalidate();
+@@ -2882,6 +2891,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+         let has_solid = section.solid.is_some();
+         self.terrain_resident_bytes += budget_bytes;
+         self.sections.insert(key, section);
++        self.grouped_solid_cache.bump_sections();
+         if has_solid && self.grouped_opaque_requested {
+             let ends = std::array::from_fn(|i| mesh.sides.part_end(i));
+             if let Some(split) = SolidPartSplit::from_grouped_parts(
+@@ -2980,6 +2990,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+         self.clear_native_sections();
+         self.cave_visibility.set_layout(layout);
+         self.visgraph_culler.set_layout(layout);
++        self.grouped_solid_cache.bump_visgraph();
+     }
+ 
+     fn remove_columns(&mut self, columns: &mut dyn Iterator<Item = (i32, i32)>) {
+@@ -3002,6 +3013,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+             self.deferred_terrain
+                 .retain(|(x, _, z), _| !removed.contains(&(*x, *z)));
+             self.visgraph_culler.remove_columns(&removed);
++            self.grouped_solid_cache.bump_visgraph();
+             if self.visgraph_culler.enabled() && self.solid_draw_plan_enabled {
+                 for plan in &mut self.solid_draw_plans {
+                     plan.invalidate();
+@@ -3755,6 +3767,58 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 if grouped_two_pass {
+                     draw.grouped_active = true;
+                     let opaque_backcull = draw.presenter.opaque_backcull_requested;
++                    let (sec_epoch, vis_epoch) = draw.presenter.grouped_solid_cache.epochs();
++                    let allow_culling = !draw.frame.title
++                        && draw.frame.cave_culling
++                        && draw.frame.detail_distance.is_finite()
++                        && draw.frame.distance.is_finite()
++                        && draw.frame.detail_distance >= 16.0;
++                    let max_distance = draw
++                        .frame
++                        .distance
++                        .max(draw.frame.detail_distance)
++                        .clamp(16.0, 256.0);
++                    let vis_radius = ((max_distance / 16.0).ceil() as i32 + 2).clamp(4, 18);
++                    let cache_key = projection.filter(|_| {
++                        draw.presenter.grouped_solid_cache.is_enabled() && draw.cave_sample.is_none()
++                    }).map(|view| {
++                        grouped_solid_cache::CacheKey::new(
++                            sec_epoch,
++                            vis_epoch,
++                            draw.presenter.visgraph_culler.enabled(),
++                            allow_culling,
++                            vis_radius,
++                            vis_sample.active,
++                            vis_sample.seeds,
++                            view.camera,
++                            view.vis_eye,
++                            view.vis_near_margin,
++                            opaque_backcull,
++                        )
++                    });
++                    let mut cache_hit = false;
++                    if let Some(key) = cache_key.as_ref() {
++                        if let Some((cached_draws, cached_tested, cached_drawn, cached_vis, first_hit)) =
++                            draw.presenter.grouped_solid_cache.try_get(index, same_view, key)
++                        {
++                            if first_hit {
++                                unsafe {
++                                    OSReport(
++                                        c"Horizon GX2 grouped solid cache active target=%u sections=%u\n"
++                                            .as_ptr(),
++                                        target,
++                                        cached_drawn as u32,
++                                    );
++                                }
++                            }
++                            let _ = cached_draws;
++                            sections_tested = cached_tested;
++                            sections_drawn = cached_drawn;
++                            vis_sample = cached_vis;
++                            cache_hit = true;
++                        }
++                    }
++                    if !cache_hit {
+                     let collect_result: Result<(), &'static str> = (|| {
+                         let visible_solid_scratch = &mut draw.presenter.visible_solid_scratch;
+                         visible_solid_scratch.clear();
+@@ -3866,12 +3930,33 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         return -1;
+                     }
+ 
++                    if let Some(key) = cache_key {
++                        draw.presenter.grouped_solid_cache.store(
++                            index,
++                            key,
++                            &draw.presenter.visible_solid_scratch,
++                            sections_tested,
++                            sections_drawn,
++                            vis_sample,
++                        );
++                    }
++                    }
++
+                     let submit_start = GX2_PROFILE_ENABLED.then(Instant::now);
+                     let mut out_sample = GroupedSolidOutputSample {
+                         sections: sections_drawn as u32,
+                         ..Default::default()
+                     };
+-                    let visible_draws = &draw.presenter.visible_solid_scratch;
++                    let visible_draws: &[VisibleSolidDraw] = if cache_hit {
++                        let key = cache_key.as_ref().expect("cache_key required on hit");
++                        draw.presenter
++                            .grouped_solid_cache
++                            .try_get(index, same_view, key)
++                            .expect("cached entry must remain valid")
++                            .0
++                    } else {
++                        &draw.presenter.visible_solid_scratch
++                    };
+ 
+                     // Pass 1 (Part::Opaque): bind terrain_opaque.gsh (KILL=0, DB_SHADER_CONTROL=0x10) once.
+                     if !opaque_backcull {
+@@ -4717,8 +4802,10 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             && !view_hud_requested
+             && scaled_color_clear_enabled()
+             && !unsafe { horizon_gx2_profile_frame_laps_mode() };
+-        let defer_flip = !frame.title && self.terrain.is_some()
+-            && unsafe { horizon_gx2_profile_defer_flip() };
++        let defer_flip = !frame.title
++            && self.terrain.is_some()
++            && (unsafe { horizon_gx2_profile_defer_flip() }
++                || (frame_overlap_active && unsafe { horizon_gx2_profile_overlap_defer_flip() }));
+         let present = if defer_flip {
+             horizon_loading_host_present_deferred_flip
+         } else {
