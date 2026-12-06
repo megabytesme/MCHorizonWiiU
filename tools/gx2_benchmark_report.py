@@ -263,13 +263,18 @@ def load_report(path):
         return json.load(file)
 
 
-def village_window(frames, coverage, first_sequence=None):
+def village_window(frames, coverage, first_sequence=None, trace_range=None):
     count = int(coverage["host_frames"])
     if count <= 0:
         raise ValueError("Village profile correlation requires measured host frames")
     matched = None
     for start in range(len(frames) - count + 1):
         if first_sequence is not None and frames[start]["sequence"] != first_sequence:
+            continue
+        if trace_range is not None and (
+            frames[start]["sequence"] > trace_range[0]
+            or frames[start + count - 1]["sequence"] < trace_range[1]
+        ):
             continue
         rows = frames[start:start + count]
         if any(row["phase"] != "playing" for row in rows):
@@ -424,7 +429,9 @@ def village_streaming_samples(rows, lines):
 def village_profile(summary, frames, first_sequence=None, serial=()):
     if summary["scenario"] != "village" or summary["coverage"]["evidence"] == "missing":
         raise ValueError("profile correlation requires a stock Village coverage report")
-    rows, intervals, gaps = village_window(frames, summary["coverage"], first_sequence)
+    trace_seqs = [int(match[1]) for line in serial if (match := VILLAGE_TRACE.search(line))]
+    trace_range = (min(trace_seqs), max(trace_seqs)) if trace_seqs else None
+    rows, intervals, gaps = village_window(frames, summary["coverage"], first_sequence, trace_range)
     start_ms = rows[0]["start_ms"]
     tested = ("tv_sections_tested", "drc_sections_tested")
     return {

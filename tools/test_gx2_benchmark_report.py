@@ -328,3 +328,24 @@ class StationaryComparisonTests(unittest.TestCase):
         trial["metrics"]["cafe.omitted_pass_mask"] = metric(0)
         with self.assertRaisesRegex(ValueError, "mismatched or missing cafe.omitted_pass_mask"):
             audit.compare_stationary(control, trial)
+
+    def test_village_profile_uses_serial_trace_range_to_disambiguate_earlier_window(self):
+        result = audit.summarize(benchmark(
+            host_frames=3, paired_frames=3, terrain_paired_frames=3,
+            eligible_intervals=2, paired_terrain_intervals=2,
+            eligible_interval_ms=300, longest_ineligible_run_frames=0,
+        ))
+        rows = [
+            village_frame(10, 5), village_frame(11, 5), village_frame(12, 5),
+            village_frame(20, 5), village_frame(21, 5), village_frame(22, 5),
+        ]
+        trace = (
+            "Cafe Village streaming seq=21 elapsed_ms=3150 reason=progress camera=-960.00,87.20"
+            " sections=5/5 columns=60 client_pending=0 uploads=0 remote_pending=0"
+            " forward_resident=f forward_lit=f"
+        )
+        with self.assertRaisesRegex(ValueError, "multiple Village windows match"):
+            audit.village_profile(result, rows)
+        profile = audit.village_profile(result, rows, serial=[trace])
+        self.assertEqual(profile["first_sequence"], 20)
+        self.assertEqual(profile["last_sequence"], 22)
