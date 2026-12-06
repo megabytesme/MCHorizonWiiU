@@ -56,3 +56,24 @@ Preserve `G:\wiiu\apps\HorizonWiiU\HorizonWiiU.wuhb.rc70-pre-quad-20261204` (`b9
 5. **P2-T5 (`phase2-opt2` without `worker-nice`):** `BASE` on `phase2-opt2` (`91e6293c...`) -> verify physical boot past `160-2200` and isolated `opt-level=2` CPU/frame-time effect.
 6. **P2-T6 (`phase2-oz` + Worker Nice):** `BASE + gx2-worker-nice.enable` on `phase2-oz` (`26fd6736...`) -> verify `p95`/spike effect and confirm no regression in terrain readiness, Village traversal, or simulation.
 7. **P2-T7 (Combined Verified Winners):** Combine only individually verified physical improvements on `phase2-opt2` (if P2-T5 boots and helps) or `phase2-oz`.
+
+## Physical Wii U Qualification Results (`P2-T1` – `P2-T7`)
+
+All gameplay arms measured on settled `146`-section Village terrain at fixed `75%` (`1440x809` TV + `641x360` GamePad, `11,378,688 B`), RD 6, SD 5, DRS off, `omitted_passes=0x0`, `gx2-profile.enable=4` (`CAPACITY=8192`), `0` playing-ring rollover, `save_barrier_ok=true`, and `bulk_free=234,880,920 B` full recovery:
+
+| Arm | Build & Markers | Settled Window | Paired/s (ms/pair) | Median / P95 / P99 (ms) | GX2 27 MHz Span TV / DRC / Total (ms) | TPS | Outcome |
+|---|---|---|---:|---:|---:|---:|---|
+| **P2-T1** | `phase2-oz` + `BASE` | `64.701 s` (`1,556` pairs) | **24.049** (`41.582`) | `34.09 / 60.14 / 66.57` | `16.912 / 6.145 / 22.786` | `20.000` | Baseline parity |
+| **P2-T2** | `phase2-oz` + `BASE + Re-Z` | `98.610 s` (`2,595` pairs) | **26.316** (`38.000`, **+9.4%**) | `33.53 / 54.10 / 57.60` | `15.107 / 6.108 / 20.866` | `20.008` | **PASS (Winner)** |
+| **P2-T3** | `phase2-oz` + `BASE + Overlap` | `62.465 s` (`1,818` pairs) | **29.104** (`34.359`, **+21.0%**) | `33.40 / 41.79 / 43.90` | `15.110 / 4.113 / 19.583` | `19.899` | **PASS (Winner)** |
+| **P2-T4** | `phase2-oz` + `BASE + MEM1` | `80.512 s` (`2,056` pairs) | **25.537** (`39.159`, **+6.2%**) | `33.76 / 52.21 / 55.11` | `11.360 / 6.363 / 17.095` | `19.997` | **PASS (Winner)** |
+| **P2-T5** | `phase2-opt2` + `BASE` | — | — | — | — | — | **FAIL (`160-2200` / `-470084`, `0x04020000` needed vs `64 MiB` heap)** |
+| **P2-T6** | `phase2-oz` + `BASE + Worker Nice` | `76.349 s` (`2,278` pairs) | `29.837` (`33.516`) | `33.41 / 35.62 / 37.32` | `14.389 / 6.472 / 20.787` | **`17.237`** | **REJECTED (`9.38 TPS` dips; server thread demoted to prio 20)** |
+| **P2-T7** | `phase2-oz` + `BASE + Re-Z + Overlap + MEM1` | `72.321 s` (`3,485` pairs) | **48.188** (`20.752`, **+100.4%**) | **`16.89 / 34.18 / 39.03`** | **`8.259 / 3.773 / 11.997`** | **`19.994`** | **PASS (Combined Checkpoint)** |
+
+### Key Receipts & Findings
+- **P2-T3 (`Frame Overlap`)**: `overlapped_frames=2160 timestamp_waits=2159 fallback_drains=0 forced_drains=0`, `gx2_wait_ms` reduced from `20.81 ms` to `10.73 ms` (`3.9–5.0 ms` late), clean `HOME`/foreground release.
+- **P2-T4 (`MEM1`)**: `Horizon GX2 MEM1: mode=tv_cbdb result=active tv_color=mem1 tv_depth=mem1 mem1_free_before=13516780 mem1_free_after=4112364`, `release: result=retired_and_freed submitted=46227 retired=46227 bytes=9400320 mem1_free_after=13516780`, TV GPU span `-32.8%`.
+- **P2-T5 (`phase2-opt2`)**: `LiCacheLineCorrectAlloc(32772) failed`, `used 482:67065536, free 1:30976`, `needed code heap is (0x04020000)` (~`128 KiB` over the `64 MiB` `max_codesize` ceiling).
+- **P2-T6 (`worker-nice`)**: `worker_schedule.c` `apply_priority_if_enabled` exempted `HORIZON_SCHEDULE_ROLE_MAIN` but not `HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK`, demoting the Core 0 server thread to priority `20` and starving TPS to `17.237`.
+- **P2-T7 (`Combined Winners`)**: `ReZ active=1 eligible_draws=222 cutout_draws=222`, `MEM1 mode=tv_cbdb result=active` + `retired_and_freed` (`40082/40082`), `overlapped_frames=3720 timestamp_waits=3719 fallback_drains=0 forced_drains=0`, `gx2_wait_ms` avg `5.432 ms`, `7,928 / 8,192` HZP frames retained (`4,622` playing frames, `0` overwritten). Sustained **`48.188` paired/s** (`+100.4%` vs `P2-T1`, **`16.89 ms`** median pacing, **`19.994 TPS`**), surpassing the 30 FPS and 40 FPS milestones cleanly.
