@@ -1,0 +1,225 @@
+diff --git a/crates/horizon-client-render/src/gfx/occlusion.rs b/crates/horizon-client-render/src/gfx/occlusion.rs
+index c809031..b4099b8 100644
+--- a/crates/horizon-client-render/src/gfx/occlusion.rs
++++ b/crates/horizon-client-render/src/gfx/occlusion.rs
+@@ -2642,4 +2642,220 @@ mod tests {
+         }
+         assert!(checked > 20_000 && culled > 1_000, "checked={checked} culled={culled}");
+     }
++
++    #[test]
++    fn conservative_open_terrain_and_sky_band_stay_visible_while_sealed_underground_culls() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        // Solid bedrock/stone strata in y = 0..=6, open terrain surface at y = 7..23.
++        for x in -6..=6 {
++            for z in -6..=6 {
++                for y in 0..=6 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        let eye = DVec3::new(8.5, 118.5, 8.5); // section y = 11 (above open ground)
++        let seeds = cons
++            .prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 6)
++            .unwrap();
++        assert_eq!(seeds, 1);
++
++        // Open terrain surface and sky sections stay visible.
++        for x in -5..=5 {
++            for z in -5..=5 {
++                for y in [7, 8, 11, 18, 23] {
++                    assert!(
++                        cons.is_conservative_visible(0, (x, y, z), true),
++                        "open terrain/sky section ({x}, {y}, {z}) must stay visible"
++                    );
++                }
++            }
++        }
++        // Sealed underground cave pockets below solid roof (y <= 5) are culled,
++        // while overhangs (bounds_within_cube = false) remain exempt.
++        for key in [(0, 4, 0), (3, 2, -2), (-4, 5, 3)] {
++            assert!(
++                !cons.is_conservative_visible(0, key, true),
++                "sealed underground section {key:?} should cull"
++            );
++            assert!(
++                cons.is_conservative_visible(0, key, false),
++                "overhang in sealed section {key:?} must stay visible"
++            );
++        }
++    }
++
++    #[test]
++    fn conservative_cutout_and_translucent_walls_never_cull_behind() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        // Seal a 3D box around the corridor, then place a cutout/translucent wall
++        // (leaves, glass, water -> VisGraph keeps opposing faces open: ALL_VISIBLE)
++        // at (0, 8, 1) between camera (0, 8, 0) and target (0, 8, 2).
++        for x in -3..=3 {
++            for z in -2..=4 {
++                for y in 6..=10 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        cons.set_conservative((0, 8, 0), connects(3, 3), 4096);
++        // Cutout/translucent section does not occlude VisGraph faces.
++        cons.set_conservative((0, 8, 1), ALL_VISIBLE, 4096);
++        cons.set_conservative((0, 8, 2), connects(2, 2), 4096);
++
++        let eye = DVec3::new(8.5, 72.5, 8.5);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(
++            cons.is_conservative_visible(0, (0, 8, 2), true),
++            "target behind cutout/translucent section must remain visible"
++        );
++
++        // Replacing the cutout wall with a solid opaque wall culls the section behind it.
++        cons.set_conservative((0, 8, 1), 0, 4096);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(
++            !cons.is_conservative_visible(0, (0, 8, 2), true),
++            "target behind solid opaque wall should cull"
++        );
++    }
++
++    #[test]
++    fn conservative_unloaded_neighbors_dynamic_revisions_and_column_cap_fail_open() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        for x in -2..=2 {
++            for z in -2..=3 {
++                for y in 7..=9 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        let eye = DVec3::new(8.5, 72.5, 8.5);
++        // Initially (0, 8, 1) is solid, hiding (0, 8, 2).
++        cons.set_conservative((0, 8, 0), connects(3, 3), 4096);
++        cons.set_conservative((0, 8, 2), connects(2, 2), 4096);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(0, (0, 8, 2), true));
++
++        // Dynamic revision 1: dig tunnel through (0, 8, 1) -> visible immediately on next prepare.
++        cons.set_conservative((0, 8, 1), connects(2, 3), 4096);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(cons.is_conservative_visible(0, (0, 8, 2), true));
++
++        // Dynamic revision 2: seal (0, 8, 1) back up -> culled again.
++        cons.set_conservative((0, 8, 1), 0, 4096);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(0, (0, 8, 2), true));
++
++        // Unloaded neighbor: removing column (0, 1) restores ALL_VISIBLE and re-opens (0, 8, 2).
++        cons.remove_column_conservative(0, 1);
++        cons.prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(
++            cons.is_conservative_visible(0, (0, 8, 2), true),
++            "unloaded/removed neighbor column must fail open to ALL_VISIBLE"
++        );
++
++        // Column-cap overflow: attempting to insert a solid blocker beyond max_columns=1
++        // leaves the column conservatively ALL_VISIBLE.
++        let mut capped = Occlusion::new_conservative(-64, 24);
++        capped.set_conservative((10, 8, 10), 0, 1); // fills cap with 1 column
++        capped.set_conservative((0, 8, 1), 0, 1); // exceeds cap -> ignored (stays ALL_VISIBLE)
++        capped
++            .prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 4)
++            .unwrap();
++        assert!(capped.is_conservative_visible(0, (0, 8, 2), true));
++    }
++
++    #[test]
++    fn conservative_l_bend_vertical_shaft_and_look_direction_independence() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        for x in -2..=4 {
++            for z in -2..=4 {
++                for y in 6..=11 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        // Carve a 3D dog-leg cave: (0,8,0) --S--> (0,8,1) --E--> (1,8,1) --U--> (1,9,1) --E--> (2,9,1).
++        // Negative regression for bad single-axis / backface culling: every turn uses perpendicular faces.
++        let path = [
++            ((0, 8, 0), connects(3, 3)),
++            ((0, 8, 1), connects(2, 5)), // North <-> East
++            ((1, 8, 1), connects(4, 1)), // West  <-> Up
++            ((1, 9, 1), connects(0, 5)), // Down  <-> East
++            ((2, 9, 1), connects(4, 4)), // West chamber
++        ];
++        for (key, vis) in path {
++            cons.set_conservative(key, vis, 4096);
++        }
++        // Connectivity-only conservative BFS does not depend on camera look direction:
++        // small eye offsets simulating different look/bob vectors from the same cell keep all
++        // dog-leg sections visible while culling sealed rock.
++        let base = DVec3::new(8.5, 72.5, 8.5);
++        for delta in [
++            DVec3::new(0.0, 0.0, 0.0),
++            DVec3::new(0.1, 0.05, -0.1),
++            DVec3::new(-0.1, -0.05, 0.1),
++            DVec3::new(0.0, 0.2, 0.0),
++        ] {
++            let posed = base + delta;
++            cons.prepare_conservative_output(0, true, base.to_array(), Some(posed.to_array()), 0.15, 5)
++                .unwrap();
++            for &(key, _) in &path {
++                assert!(
++                    cons.is_conservative_visible(0, key, true),
++                    "dog-leg cave section {key:?} must stay visible for posed offset {delta:?}"
++                );
++            }
++            assert!(!cons.is_conservative_visible(0, (2, 8, 1), true));
++            assert!(!cons.is_conservative_visible(0, (0, 9, 1), true));
++        }
++    }
++
++    #[test]
++    fn conservative_tv_gamepad_distinct_margins_radii_and_alias_invalidation() {
++        let mut cons = Occlusion::new_conservative(-64, 24);
++        for x in -3..=3 {
++            for z in -3..=3 {
++                for y in 7..=9 {
++                    cons.set_conservative((x, y, z), 0, 4096);
++                }
++            }
++        }
++        // Section (0, 8, 0) is sealed east; section (1, 8, 0) opens east to (2, 8, 0).
++        cons.set_conservative((1, 8, 0), connects(5, 5), 4096);
++        cons.set_conservative((2, 8, 0), connects(4, 4), 4096);
++
++        // Camera at x = 15.55: TV near_margin=0.15 (padded 0.35 -> max_x=15.90, 1 seed in (0,8,0))
++        // vs GamePad wider near_margin=0.60 (max_x=16.15 -> 2 seeds including (1,8,0)!).
++        let eye = DVec3::new(15.55, 72.5, 8.5);
++        let tv_seeds = cons
++            .prepare_conservative_output(0, true, eye.to_array(), Some(eye.to_array()), 0.15, 5)
++            .unwrap();
++        let drc_seeds = cons
++            .prepare_conservative_output(1, true, eye.to_array(), Some(eye.to_array()), 0.60, 5)
++            .unwrap();
++        assert_eq!(tv_seeds, 1);
++        assert_eq!(drc_seeds, 2);
++        assert!(!cons.is_conservative_visible(0, (2, 8, 0), true));
++        assert!(
++            cons.is_conservative_visible(1, (2, 8, 0), true),
++            "GamePad wider near_margin must seed (1, 8, 0) independently of TV"
++        );
++
++        // Aliasing + invalidating output 0 must fail output 1 conservatively open (true).
++        cons.prepare_conservative_output(1, true, eye.to_array(), Some(eye.to_array()), 0.15, 5)
++            .unwrap();
++        assert!(!cons.is_conservative_visible(1, (2, 8, 0), true));
++        cons.invalidate_conservative_output(0);
++        assert!(
++            cons.is_conservative_visible(1, (2, 8, 0), true),
++            "invalidating aliased output 0 must fail output 1 conservatively open"
++        );
++    }
+ }
