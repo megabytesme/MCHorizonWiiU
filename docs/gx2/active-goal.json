@@ -1,7 +1,47 @@
 {
   "schema": 1,
   "status": "active",
-  "verified_on": "2026-11-27",
+  "verified_on": "2026-12-06",
+  "phase2_checkpoint": {
+    "branch": "antigravity/native-performance-phase2",
+    "verified_result_commit": "83fe6d9a1f3dd49f4ba5e7dbc6fe09d203b9cc66",
+    "provisional_baseline": "P2-T7",
+    "wuhb_sha256": "26fd6736ee51211ed24cb019f11e04a2f8813fa5f8c65a4f01afb613c69c9f73",
+    "rpx_sha256": "9f7247b49efd4c0587f1b274082f6bb0a5a6cbca36f942a7184caa3e5d9935f6",
+    "rollback_rc70_wuhb_sha256": "b97e7de16f8c4888927e8a8f9f3abeb8e3bf578179f727294acf47bb6f472d29",
+    "milestones_demonstrated_in_tested_scene": ["30_fps_paired", "40_fps_paired"],
+    "sustained_60_fps_achieved": false,
+    "unique_physical_scanout_verified": false,
+    "broader_heavy_scene_and_visibility_qualification_pending": true,
+    "splitscreen_deferred": true,
+    "security_and_auth_hold": "pending_separate_review",
+    "p2_t7_settled_146_section_village": {
+      "duration_s": 72.321,
+      "paired_submissions": 3485,
+      "paired_per_second": 48.188,
+      "elapsed_per_pair_ms": 20.752,
+      "median_ms": 16.89,
+      "p95_ms": 34.175,
+      "p99_ms": 39.025,
+      "gx2_27mhz_span_median_ms": {"tv": 8.259, "drc": 3.773, "total": 11.997},
+      "cpu_wall_ms": {"game": 20.442, "redraw": 9.686, "submit": 4.707, "gx2_wait": 5.432},
+      "integrated_server_tps": 19.994,
+      "omitted_passes": 0,
+      "bulk_free_bytes": 234880920,
+      "save_barrier_ok": true,
+      "hzp_ring_retained": 7928,
+      "hzp_ring_capacity": 8192,
+      "playing_rollover_detected": false
+    },
+    "phase3_priorities": [
+      "spike_attribution_above_16_67ms",
+      "fix_worker_nice_exempt_integrated_tick",
+      "resolve_160_2200_opt2_code_heap_overflow",
+      "evaluate_both_output_mem1_capacity",
+      "reduce_cpu_redraw_and_submit",
+      "qualify_unique_scanout_heavy_scenes_traversal_and_visgraph_parity"
+    ]
+  },
   "overnight_focus": {
     "independent_game_development": true,
     "authentication_and_security_changes": "pending_separate_review",

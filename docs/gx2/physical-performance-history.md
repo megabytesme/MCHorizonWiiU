@@ -1,0 +1,96 @@
+# Physical Wii U Performance History
+
+This is the permanent physical Nintendo Wii U performance record for `MCHorizonWiiU` (`Minecraft: Java Edition 26.3` in Rust/GX2), spanning the earlier Codex programme (`RC 26`–`RC 70`) through Antigravity Phase 1 and Phase 2.
+
+> [!IMPORTANT]
+> **Measurement & Attribution Rules**
+> 1. **Paired submissions ≠ unique physical scanouts:** `paired/s` counts paired TV + GamePad submissions. Unique physical scanout cadence has not yet been independently established at 48–60 Hz.
+> 2. **27 MHz GX2 timestamps ≠ pure GPU busy time:** GX2 top-to-bottom intervals bracket GPU execution plus pipeline latency, inter-output gaps, and CPU/driver waits.
+> 3. **Workloads are not automatically interchangeable:** Earlier `294`-section (`RC 29`), `174`-section (`RC 38`), `205`/`210`/`215`-section (`RC 70` / Phase 1 stock), and `146`-section visibility-culled (`w2-t10` / Phase 2) runs differ in submitted geometry; conservative visibility correctness across broader scenes remains to be qualified.
+> 4. **Emulator vs Hardware:** Cemu multicore/interpreter runs and host-only tests are correctness/functional gates only and are strictly separated from the physical Wii U progression.
+
+---
+
+## 1. Historical Codex Programme Progression (Nov – Dec 2026)
+
+All primary gameplay comparisons below used stock **Full Performance**, fixed **75%** (`1440×809` TV + `641×360` GamePad, `11,378,688 B`), **Render Distance 6**, **Simulation Distance 5**, **DRS off**, and independently rendered TV + GamePad outputs.
+
+| Date / Candidate | Source & Package Identity | Settings & Coverage | Duration / Pairs | Paired/s (`ms/pair`) | P50 / P95 / P99 (`ms`) | GX2 27 MHz Span (TV / DRC / Total) | TPS & Integrity | Notes & Outcome |
+|---|---|---|---|---:|---|---:|---|---|
+| **2026-11-24** `RC 26` | Port `aa8d4601`, WUHB `cf62fef3...`, RPX `7ad154a1...` | 75%, RD 6, SD 5 | — | — | — | — | `bulk_free` 234.88 MB | Fixed-scale 75% TV/GamePad showed dark world background (resolved later). [rc26](physical-rc26.md) |
+| **~2026-11-25** `RC 29` | Port `c231d779772e`, tree `53dae280...` | 75%, **294** sec, `omit=0x8000` (incomplete) | `30.604 s` (`244` pairs) | **7.97** (`125.43`) | `126.09 / 135.05 / 135.05` | `42.59 / 18.45 / 62.36 ms` | `20.00 TPS`; `bulk_free=234880920` | Artwork `38.76 ms`, HUD `GX2DrawDone` inside submit (`60.17 ms`). [scorecard](gameplay-scorecard.md) |
+| **2026-11-26** `RC 38` | Port `4f79e04090c3`, WUHB `226116e5...`, RPX `2da87b74...` | 75%, **174** sec, direct HUD `4a` | `98.593 s` (`1,969` pairs) | **19.971** (`50.07`) | `— / — / 54.391` | — | `bulk_free=234880920`; warm entry `106.9 s` | Major baseline jump (`29.965 ms` in HUD callbacks). [rc38](rc38-validation.md) |
+| **2026-12-03** `RC 70` Stock | Rollback WUHB `b97e7de1...`, RPX `f23dd591...` | 75%, **205** sec, `0x0 -> 0x200` | `154.929 s` (`2,756` pairs) | **17.782** (`56.24`) | `53.29 / 77.84 / 87.89` | `— / — / 43.414 ms` | Save/exit clean | Incomplete-pass (`0x200` screen effects omitted). [compact](physical-2026-12-03-compact.md) |
+| **2026-12-03** `RC 70` + `screen-overlays` | WUHB `b97e7de1...` + `gx2-screen-overlays.enable` | 75%, **205** sec, `0x0` (1 partial) | `145.975 s` (`2,526` pairs) | **17.297** (`57.81`) | `51.95 / 83.63 / 95.58` | `— / — / 41.984 ms` | Save/exit clean | Established complete-pass `0x0` baseline cost. [compact](physical-2026-12-03-compact.md) |
+| **2026-12-03** `RC 70` Instrumented Pass | Diagnostic WUHB `fb27ba2a...` | 75%, **209** sec, `0x0` | `334.49 s` (`3,690` loops) | *Instrumented* (`~10 Hz`) | `99.98 / 100.31 / —` | `TV solid=19.38, setup=6.60`; `Total=45.96 ms` | Save/exit clean | Identified solid terrain (`19.38 ms` TV / `8.21 ms` DRC) & HUD submit (`36.45 ms` wall) as top targets. |
+
+---
+
+## 2. Antigravity Phase 1 Physical Results (`antigravity/native-performance-phase1` @ `aa2dcbc`, 2026-12-04)
+
+- **Toolchain & Packages**: Cafe 1.1.1 reconstruction (`/var/tmp/mchorizon-rc70-toolchain-1.1.1`).
+  - `phase1-oz`: WUHB `314eec785412be46e9afe17b833c23fa3edf64a1eafa881c37a9c1606c02e037`, RPX `87adbf63...` (`11.75 MiB` est. headroom).
+  - `phase1-opt2`: WUHB `ebd72555bde8769b6d0d0cdb0b2bdf66419f7aa0f5d718df3a8e080dad12b521`, RPX `e1e36ab5...` (**booted `160-2200` on hardware**).
+- **Fixed Conditions**: `75%` (`1440×809` + `641×360`), RD 6, SD 5, DRS off, `inactivityFpsLimit:"minimized"`, `gx2-screen-overlays.enable=1` (`omitted_passes=0x0`), `gx2-profile.enable=4` (`CAPACITY=4096`).
+- **Artifacts**: `C:\dev\personal\MCHorizonWiiU-artifacts\antigravity-phase1-20261204\physical\`.
+
+| Run | Arm & Markers | Window (`pairs`) | Paired/s (`ms/pair`) | Median / P95 (`ms`) | GX2 27 MHz Span (TV / DRC / Total) | TPS | Sec | Rollover | Decision |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| `w1-t1` | Stock (`phase1-oz`) | `42.634 s` (`645`) | `15.129` | `59.98 / —` | `27.807 / 11.845 / 40.161` | `19.937` | `215` | `0` | Control |
+| `w3-r1` | Stock (`>= 60 s` repeat) | `77.103 s` (`1,170`) | **`15.174`** | `60.56 / —` | `28.632 / 12.121 / 40.812` | `19.999` | `210` | `0` | **Control baseline** |
+| `w1-t4` | `grouped_opaque` | `56.760 s` (`1,145`) | `20.173` (`+33.3%`) | `43.67 / —` | `19.587 / 8.098 / 27.510` | `20.014` | `215` | `0` | Winner |
+| `w3-r2` | `grouped_opaque` (`>= 60 s` repeat) | `60.772 s` (`1,217`) | **`20.026`** (`+32.0%`) | `-16.24 ms` vs `w3-r1` | `-13.637 ms` vs `w3-r1` | `19.993` | `210` | `0` | **Verified Winner** |
+| `w2-t5` | `grouped_opaque + opaque_backcull` | `75.0 s` | `19.730` (`-2.2%` vs `w1-t4`) | — | `— / — / 27.098` | — | `215` | `0` | **Rejected** (slower) |
+| `w2-t6` | `grouped_opaque + tiled_atlas` | `115.2 s` (`2,798`) | `24.327` | `34.99 / —` | `17.110 / 7.602 / 24.648` | — | `215` | `true (3,100)` | Rolled over; repeated in `w3-r3` |
+| `w3-r3` | `grouped_opaque + tiled_atlas` (`>= 60 s` repeat) | `60.868 s` (`1,400`) | **`23.001`** (`+51.6%` vs `w3-r1`) | `36.76 / 64.29` | `17.893 / 7.349 / 25.425` | `20.010` | `210` | `0` | **Verified Winner** |
+| `w2-t7` | `grouped_opaque + visgraph_cull` | `58.5 s` | `21.690` (`+7.5%` vs `w1-t4`) | — | — | — | `136` | `0` | **Winner** (visually verified) |
+| `w2-t8` | `grouped_opaque + world_setup_flush + tv_post_submit_flush` | `62.8 s` | `22.825` (`+13.2%` vs `w1-t4`) | — | `16.597 / 7.831 / 24.523` | — | `210` | `0` | **Winner** |
+| `w2-t9` | `grouped_opaque + core_pin` | `64.8 s` | `21.405` (`+6.1%` vs `w1-t4`) | — | — | — | `210` | `0` | **Winner** |
+| **`w2-t10`** | **Combined Phase 1 Baseline** (`grouped_opaque + tiled_atlas + visgraph_cull + flushes + core_pin`) | `80.748 s` (`1,928`) | **`23.877`** (`+57.3%` vs `w3-r1`) | **`34.00 / 59.15`** | **`16.541 / 6.513 / 22.922`** | **`20.000`** | **`146`** | **`0`** | **Provisional Baseline** (`game=41.48, gx2_wait=20.91 ms`, `bulk_free=234880920`) |
+
+### Standalone Physical Re-Z Diagnostic (`w3-r4-rez-diagnostic`, 2026-12-04)
+- **Package**: `HorizonReZ.wuhb` SHA-256 `52efdf7eb2eba85c07475ed207c0e769f8b062e212120b33ade8e6f14a3f46bf`.
+- **Parity**: `GX2 ReZ parity stage result=PASS`, `GX2 ReZ fixture result=PASS` (`28` repeated dual-output controls, wrong-KILL negative control `diff=97682` TV / `17542` GamePad).
+- **27 MHz GPU Intervals (`48` paired samples)**:
+  - TV (`1920×1080`): `0` far `1.597 -> 1.433 ms` (`-10.3%`); `8` far order 0 `11.574 -> 7.132 ms` (`-38.4%`); `8` far order 1 `11.586 -> 8.652 ms` (`-25.3%`); `24` far order 0 `31.770 -> 18.239 ms` (`-42.6%`); `24` far order 1 `31.834 -> 22.803 ms` (`-28.4%`).
+  - GamePad (`854×480`): `0` far `0.294 -> 0.265 ms` (`-9.8%`); `8` far order 0 `2.111 -> 1.288 ms` (`-39.0%`); `8` far order 1 `2.113 -> 1.571 ms` (`-25.6%`); `24` far order 0 `5.783 -> 3.307 ms` (`-42.9%`); `24` far order 1 `5.784 -> 4.135 ms` (`-28.5%`).
+
+---
+
+## 3. Antigravity Phase 2 Physical Results (`antigravity/native-performance-phase2`, 2026-12-05 – 2026-12-06)
+
+- **Verified Packages**:
+  - `phase2-oz`: WUHB `26fd6736ee51211ed24cb019f11e04a2f8813fa5f8c65a4f01afb613c69c9f73`, RPX `9f7247b49efd4c0587f1b274082f6bb0a5a6cbca36f942a7184caa3e5d9935f6` (`CAPACITY=8192` HZP ring).
+  - `phase2-opt2`: WUHB `91e6293c9502a1d7f30222525d2f351b2382f13439f3dbcc9401232a59ca800a`, RPX `70e040f6561787403a5a21b98166d9833b5798bcae9e8348f7f25d812e9589bb` (**booted `160-2200` on hardware**).
+- **Fixed Conditions**: `BASE` = `gx2-grouped-opaque.enable`, `gx2-tiled-atlas.enable`, `gx2-visgraph-cull.enable`, `gx2-world-setup-flush.enable`, `gx2-tv-post-submit-flush.enable`, `gx2-core-pin.enable`, `gx2-screen-overlays.enable=1` (`omitted_passes=0x0`), `gx2-profile.enable=4` (`CAPACITY=8192`). Fixed `75%` (`1440×809` + `641×360`, `11,378,688 B`), RD 6, SD 5, DRS off, Minimized-only inactivity limiting, settled `146`-section Village (`tv_sections=146`, `gamepad_sections=146`).
+- **Artifacts**: `C:\dev\personal\MCHorizonWiiU-artifacts\antigravity-phase2-20261205\physical\`.
+
+| Arm | Build & Extra Markers | Settled Window (`pairs`) | Paired/s (`ms/pair`) | P50 / P95 / P99 (`ms`) | CPU Wall (`game` / `gx2_wait` `ms`) | GX2 27 MHz Span (TV / DRC / Total `ms`) | TPS | HZP Retained (`playing`) | Decision & Key Receipts |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| **P2-T1** | `phase2-oz` + `BASE` | `64.701 s` (`1,556`) | **24.049** (`41.582`) | `34.09 / 60.14 / 66.57` | `41.229 / 20.807` | `16.912 / 6.145 / 22.786` | `20.000` | `6,050 / 8,192` (`2,718`, `0` rollover) | **Control baseline** (`save_barrier_ok`, `bulk_free=234880920`). |
+| **P2-T2** | `phase2-oz` + `BASE + gx2-rez-terrain.enable` | `98.610 s` (`2,595`) | **26.316** (`38.000`, **+9.4%**) | `33.53 / 54.10 / 57.60` | `37.725 / 20.200` | `15.107 / 6.108 / 20.866` | `20.008` | `7,059 / 8,192` (`3,710`, `0` rollover) | **Winner**. `ReZ: active=1 db_shader_control=0x00000070 eligible_draws=222 cutout_draws=222`; visuals clean (`seq=134` UART collision excluded). |
+| **P2-T3** | `phase2-oz` + `BASE + gx2-frame-overlap.enable` | `62.465 s` (`1,818`) | **29.104** (`34.359`, **+21.0%**) | `33.40 / 41.79 / 43.90` | `33.772 / 10.733` (`3.9–5.0` late) | `15.110 / 4.113 / 19.583` | `19.899` | `6,382 / 8,192` (`3,003`, `0` rollover) | **Winner**. `overlapped_frames=2160 timestamp_waits=2159 fallback_drains=0 forced_drains=0`, `direct_hud_wait=0.0`, clean `HOME` foreground release + save. |
+| **P2-T4** | `phase2-oz` + `BASE + gx2-mem1-tv-cbdb.enable` | `80.512 s` (`2,056`) | **25.537** (`39.159`, **+6.2%**) | `33.76 / 52.21 / 55.11` | `38.888 / 18.978` | **`11.360`** / `6.363` / **`17.095`** | `19.997` | `6,463 / 8,192` (`3,199`, `0` rollover) | **Winner**. `MEM1 mode=tv_cbdb result=active mem1_free_before=13516780 mem1_free_after=4112364`; `retired_and_freed submitted=46227 retired=46227`. |
+| **P2-T5** | `phase2-opt2` + `BASE` | — | — | — | — | — | — | — | **Boot FAIL (`160-2200`)**. `LiSetupOneRPL(usb_mic) err=-470084`, `used 482:67065536, free 1:30976`, `needed 0x04020000` vs `64 MiB` heap. |
+| **P2-T6** | `phase2-oz` + `BASE + gx2-worker-nice.enable` | `76.349 s` (`2,278`) | `29.837` (`33.516`) | `33.41 / 35.62 / 37.32` | `33.276 / 19.624` | `14.389 / 6.472 / 20.787` | **`17.237`** | `7,371 / 8,192` (`3,439`, `0` rollover) | **REJECTED**. Starved integrated server down to `9.38–12.99 TPS` dips (`HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK` demoted to prio `20`). |
+| **P2-T7** | `phase2-oz` + `BASE + Re-Z + Overlap + MEM1` | `72.321 s` (`3,485`) | **`48.188`** (`20.752`, **+100.4%**) | **`16.89 / 34.18 / 39.03`** | **`20.442 / 5.432`** | **`8.259 / 3.773 / 11.997`** | **`19.994`** | `7,928 / 8,192` (`4,622`, `0` rollover) | **Combined Checkpoint**. `ReZ=active`, `MEM1=active` (`40082/40082` retired), `overlapped=3720 timestamp_waits=3719 fallback=0 forced=0`, `save_barrier_ok`, `bulk_free=234880920`. |
+
+---
+
+## 4. Unsuccessful, Rejected, Inconclusive & Deferred Experiments
+
+Do **not** repeat these without new evidence addressing the exact failure mode recorded below:
+
+| Experiment | Tested? | Observed Result | Root Cause / Limitation | Condition to Revisit |
+|---|---|---|---|---|
+| **Compact 24-byte / 20-byte terrain** (`RC 69` / `RC 70`) | Partially (`0x200` partial) | `17.623` / `17.905` vs `17.782` stock (`205` sec) | No significant gain in `RC 70`; `partial=1` (`0x200`) invalidated parity gate. | Only if bandwidth-bound after CPU/HUD/overlap bottlenecks are cleared, with `0x0` passes. |
+| **Automatic native quads** (`RC 69`) | Cemu diagnostic only | 22/22 Cemu fixture checks passed; physical unmeasured | Superseded by higher-yield grouped opaque + Re-Z + overlap work. | Only if index-fetch bandwidth proves material after 48+ FPS. |
+| **Terrain solid-list replay** (`RC 66`–`RC 70`) | Inconclusive | `16.758`–`17.727` paired/s; no admission receipt | `RC 70` physical run emitted zero replay admission receipts; grouped opaque superseded it. | Not needed while grouped opaque draws 146 culled sections cleanly. |
+| **Axis / Backface culling (`4b`, `4r`, `opaque_backcull`)** | Yes | `4b`/`4r` dropped visible terrain; `opaque_backcull` `-2.20%` (`w2-t5`) | `4b`/`4r` had geometry bugs; `opaque_backcull` added CPU/state cost exceeding fragment savings. | Re-Z already rejects hidden fragments without backface culling bugs. |
+| **Prepared solid frustum (`RC 63`)** | Cemu only | Differed (`48` indices / `114` states), slower CPU stages | Incorrect culling boundary & higher CPU cost; superseded by `visgraph_cull`. | Only if `visgraph_cull` needs tighter frustum pre-rejection. |
+| **Cave visibility heuristic (`RC 56`)** | Host/Cemu | Hid visible corridors in exact cave mode | Non-conservative visibility rejection. | `visgraph_cull` uses safe `connectivity_only` (`sees_camera=0`); broader scene parity still required. |
+| **HiZ allocation (`gx2-world-hiz`)** | Diagnostic only | Unsuccessful HiZ allocation / unused in gameplay | Re-Z (`db_shader_control=0x00000070`) achieves hardware early/late-Z gains without separate HiZ buffer. | Only if custom HiZ resolves a remaining shader bottleneck. |
+| **Packed / gutter atlas remap (`RC 69`)** | Cemu only | Failed compact float addressing (`196`/`558` px diff) | Texture coordinate precision/gutter mismatch. | Superseded by `gx2-tiled-atlas` (`1d_thin1`, `+14.9%`–`+20.6%` physical win). |
+| **Phase 1 MEM1 (`w1-t2`)** | **NOT tested** (MEM2 fallback) | `result=unverified_arena`, fell back to MEM2 | `MEMFindContainHeap` failed across WHB buffers on Cafe OS. | **Resolved in Phase 2 (`P2-T4` & `P2-T7`)** via verified MEM1 expanded-heap ownership (`-32.8%` TV GPU span). |
+| **Phase 1 & Phase 2 `opt-level=2` (`w1-t3`, `P2-T5`)** | **NOT tested** (boot fail) | `160-2200` / `-470084` (`ZLIB_UncompressFromStream`) | `0x04020000` needed vs `0x04000000` (`64 MiB`) heap (~`128 KiB` over). **Does NOT test `opt-level=2` gameplay speed.** | **Phase 3 priority:** trim `> 128 KiB` (re-narrow 1–2 crates) and verify physical boot before measuring CPU speedup. |
+| **Worker-nice (`P2-T6`)** | Yes | `29.837` paired/s, **TPS dropped to `17.237`** (`9.38` dips) | `worker_schedule.c` exempted `MAIN` but demoted `INTEGRATED_TICK` to priority `20`. | **Phase 3 priority:** exempt `INTEGRATED_TICK` (and deadline-critical roles) and re-test. |

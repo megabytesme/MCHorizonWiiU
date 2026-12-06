@@ -1,6 +1,12 @@
 # Wii U active engineering goal
 
-> **4 December checkpoint:** The programme is active and the 60 FPS objective
+> **6 December 2026 checkpoint (Phase 2 complete):** The programme remains **active** and the sustained physical **60 FPS** objective remains **unmet**.
+> - **Demonstrated in tested scene (`146`-section settled Village, fixed 75%, RD 6, SD 5, DRS off, `0x0` omitted passes, independent TV + GamePad):** Phase 2 combined candidate **`P2-T7`** (`phase2-oz` + `BASE + gx2-rez-terrain.enable + gx2-frame-overlap.enable + gx2-mem1-tv-cbdb.enable`) achieved **48.188 paired submissions/s** over `72.321 s` (`3,485` pairs, `20.752 ms` avg, `16.89 ms` median, `34.18 ms` P95, `39.03 ms` P99, `11.997 ms` GX2 27 MHz GPU interval, `5.432 ms` explicit GX2 wait, **`19.994 TPS`**, `bulk_free=234880920`, `save_barrier_ok=true`, `0` playing rollover). **30 FPS and 40 FPS paired-throughput milestones are demonstrated in this tested scene.**
+> - **Still outstanding:** Sustained physical **60 FPS** (`<= 16.67 ms` avg & tight tails), independent **unique physical scanout** verification, **heavier-scene & active traversal/Village** qualification, broader **conservative visibility (`visgraph_cull`)** correctness validation, resolving the **`160-2200` `opt-level=2` code-heap overflow**, fixing **`worker-nice` TPS starvation (`INTEGRATED_TICK`)**, and remaining functional gates (sub-60 s loading, automatic DRS, online mode).
+> - **Provisional baseline:** `P2-T7` on `antigravity/native-performance-phase2` (`83fe6d9a1` + handover docs). Preserve `RC 70` (`b97e7de1...`) rollback, the security/authentication hold, independent outputs, and world integrity; keep splitscreen-exclusive work deferred until ordinary single-player gameplay is thoroughly optimised.
+> - **References:** [Physical performance history](physical-performance-history.md) · [Performance roadmap](performance-roadmap.md) · [Phase 2 registry](antigravity-phase2-registry.md) · [Session handover (2026-12-06)](session-handover-2026-12-06.md) · [Machine-readable status](active-goal.json)
+
+> **4 December checkpoint (historical):** The programme is active and the 60 FPS objective
 > remains unmet. The current verified SD rollback is RC70; the physical
 > 205-section stock/24-byte/20-byte results were 17.782/17.623/17.905 paired
 > submissions per second, with incomplete-pass limitations. Native Cafe 1.1.1
