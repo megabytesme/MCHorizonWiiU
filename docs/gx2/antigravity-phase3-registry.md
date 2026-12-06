@@ -2,7 +2,7 @@
 
 - **Repo branch**: `antigravity/native-performance-phase3` (branched from `antigravity/native-performance-phase2` @ `9cc1e9aa23cce4ddcc9e71baf3ab45b47656e5b2`)
 - **Worktree**: `C:\dev\personal\MCHorizonWiiU-antigravity`
-- **WSL Native Source**: `/var/tmp/antigravity-phase3-20261206/source` (reconstructed cleanly from `d10f35b` via `tools/apply_antigravity_patches.sh`, verified zero diff vs `/var/tmp/antigravity-phase2-20261205/source`)
+- **WSL Native Source**: `/var/tmp/antigravity-phase3-20261206/source` (reconstructed cleanly from `d10f35b` via `tools/apply_antigravity_patches.sh`, verified zero diff after Phase 1 + Phase 2 and after Phase 3 patches `01`..`05`)
 - **Toolchain**: Cafe 1.1.1 (`/var/tmp/mchorizon-rc70-toolchain-1.1.1/environment.sh`)
 - **Artifacts**: `C:\dev\personal\MCHorizonWiiU-artifacts\antigravity-phase3-20261206\`
 
@@ -15,17 +15,48 @@
 | `antigravity/native-performance-phase2` | `9cc1e9aa23cce4ddcc9e71baf3ab45b47656e5b2` | Phase 2 checkpoint (`48.188` paired/s `P2-T7`, handover `96511759d`, plus `04` patch duplicate-hunk fix `9cc1e9aa2`) |
 | `antigravity/native-performance-phase3` | *(active)* | Phase 3 development branch (`60 FPS` & beyond) |
 
-## Phase 2 Provisional Baseline (`P2-T7`, `phase2-oz`)
+## Phase 3 Implementation Commits & Portable Patches
 
-- **Package**: `HorizonWiiU.wuhb` SHA-256 `26fd6736ee51211ed24cb019f11e04a2f8813fa5f8c65a4f01afb613c69c9f73`, `HorizonWiiU.rpx` SHA-256 `9f7247b49efd4c0587f1b274082f6bb0a5a6cbca36f942a7184caa3e5d9935f6`.
-- **Markers**: `gx2-profile.enable` (`4`), `gx2-screen-overlays.enable`, `gx2-grouped-opaque.enable`, `gx2-tiled-atlas.enable`, `gx2-visgraph-cull.enable`, `gx2-world-setup-flush.enable`, `gx2-tv-post-submit-flush.enable`, `gx2-core-pin.enable`, `gx2-rez-terrain.enable`, `gx2-frame-overlap.enable`, `gx2-mem1-tv-cbdb.enable`.
-- **Results**: `48.188` paired/s (`72.321 s`, `3,485` pairs, `20.752 ms` avg, `16.89 ms` P50, `34.18 ms` P95, `39.03 ms` P99, `19.994 TPS`, `11.997 ms` GX2 27 MHz GPU interval, `5.432 ms` `gx2_wait`, `0x0` omitted passes, `bulk_free=234880920`, `save_barrier_ok=true`).
-
-## Phase 3 Workstream Ownership
-
-| Workstream | Worker | Model | Owned Scope |
+| Commit | Summary | Portable Artifact(s) | Host / PPC Verification |
 |---|---|---|---|
-| **A — CPU Scheduling & Spike Stability** | `worker-a` | Gemini 4 Hydrogen (Medium) | `wiiu/loading_host/worker_schedule.{c,h}`, `tools/phase2_spike_analyze.py`, worker-nice policy fix + host tests, spike attribution, bounded CPU `redraw`/`submit` reductions |
-| **B — Loader Budget & Bootable `opt-level=2`** | `worker-b` | Gemini 4 Carbon (High) | `tools/phase2_code_heap_audit.py`, `tools/test_phase2_code_heap_audit.py`, `patches/antigravity-phase3/*cargo*opt2*`, `160-2200` reconciliation, per-crate `.text` audit, PPC codegen inspection |
-| **C — Both-Output MEM1, Overlap & VisGraph** | `worker-c` | Gemini 4 Neon (Medium) | `wiiu/loading_host/world_scale.{c,h,rs}`, `wiiu/diagnostics/gx2-mem1-probe/*`, `wiiu/loading_host/loading_host.c` overlap wait audit, `wiiu/loading_host/cave_visibility.rs` / `occlusion.rs` conservative VisGraph fixtures |
-| **Verifier — Adversarial Read-Only Audit** | `verifier` | Gemini 4 Neon (High) | Read-only verification of source reconstruction, host tests, code-heap math, MEM1 proofs, worker-priority policy, overlap invariants, Cemu receipts |
+| `2950e90cf` | Initialize Phase 3 registry & record remote preservation | `docs/gx2/antigravity-phase3-registry.md` | `check_public_tree.py` PASS |
+| `3c971923c` | Calibrate code-heap auditor against `phase2-oz` & `phase2-opt2` `usb_mic` failure | `tools/phase2_code_heap_audit.py`, `tools/test_phase2_code_heap_audit.py` | `5/5` Python unittest OK; `build-oz` rc=0, `build-opt2` rc=2 |
+| `bbd807567` | Add Phase 3 narrow `opt-level=2` Cargo profile candidates | `patches/antigravity-phase3/01-cargo-phase3-leaf-terrain-math-opt2-profile.toml`, `02-cargo-phase3-render-host-opt2-profile.toml` | Verified per-crate `nm` deltas & PPC `objdump` |
+| `e19372701` | Add 16.7ms/33.4ms frame buckets & 28ms slow-window spike attribution | `tools/phase2_spike_analyze.py`, `tools/test_phase2_spike_analyze.py` | `2/2` Python unittest OK; `P2-T7` `4,622` frames analyzed |
+| `d0600aac5` | Protect `INTEGRATED_TICK` & `REGION_WRITE` under `worker-nice` | `patches/antigravity-phase3/01-worker-nice-protect-server-and-save.patch`, `wiiu/diagnostics/worker-schedule-test/` | `45/45` host C checks PASS; `worker_schedule.c` PPC `-Werror` OK |
+| `83b624c7f` | Add conservative VisGraph visibility regression fixtures | `patches/antigravity-phase3/02-visgraph-conservative-tests.patch`, `wiiu/diagnostics/visgraph-conservative-probe/` | `29/29` Rust host tests PASS (3 ignored) |
+| `7b88e1000` | Add guarded both-output MEM1 `all_cbdb` & overlap `defer-flip` switches | `patches/antigravity-phase3/03-mem1-all-cbdb-and-overlap-defer-flip.patch`, `wiiu/diagnostics/gx2-mem1-probe/{host_test.c,host_tests.rs}` | `8/8` C + `6/6` Rust tests PASS; PPC `-Werror` OK |
+| `55cd3b028` | Add guarded same-view grouped solid draw cache | `patches/antigravity-phase3/04-grouped-solid-cache-and-lib-hooks.patch` | `3/3` Rust unit tests PASS |
+| `56858e194` | Dead-code-eliminate unreachable dedicated server on Wii U | `patches/antigravity-phase3/05-cafe-dce-dedicated-server.patch` | Native LTO build verified (`-293.5 KiB` `.text` in `phase3-oz`) |
+
+## Native Packages & Recalibrated Code-Heap Audit (`phase2_code_heap_audit.py`)
+
+Both packages built with Cafe `1.1.1` and verified by `@verifier`:
+
+| Build | Profile | `HorizonWiiU.rpx` Size & SHA-256 | `HorizonWiiU.wuhb` Size & SHA-256 | Expanded `.text` | Delta Footprint vs `phase2-oz` | Conservative Physical Headroom | `usb_mic` Margin | Gate |
+|---|---|---|---|---:|---:|---:|---:|---|
+| **`phase3-oz`** | Workspace `-Oz` + Cafe DCE | `37,716,966 B` (`5542960fce2bc4fe7d0f4383637183169fa96ff549f1af112a08c91c467f4adf`) | `37,717,788 B` (`bd7e6db61a660c7520710f5241fbe07c40f39b0c28b37ab0329068bc9ff5806b`) | `46,713,084 B` | `-352,256 B` | **`+344.00 KiB`** | `+789,376 B` | **PASS** |
+| **`phase3-opt2`** | `02-cargo-phase3-render-host-opt2-profile.toml` (`glam`, `horizon-terrain-data`, `horizon-wiiu-gx2-terrain`, `horizon-wiiu-loading-host` @ `opt-level=2`) + Cafe DCE | `37,784,091 B` (`b5640b698bf6240f72c4d808b776e7deaf54d4ce54cd637092e2f2da145f63ef`) | `37,784,908 B` (`04afb327c20339b1cfba81b2a73b1ffb1252fb8718eae7f259cbeff44b7dd74f`) | `46,839,780 B` | `-220,544 B` | **`+215.38 KiB`** | `+657,664 B` | **PASS** |
+
+## Cemu Village Qualification (`Cemu-v2.6-rc70-4d0a4885.exe`, `--cpu-mode multi`, Fixed 75%, RD 6, SD 5)
+
+All 4 arms ran with `gx2-profile.enable=4`, `gx2-screen-overlays.enable`, and `BASE + Re-Z + Overlap`:
+
+| Arm | Build | Extra Markers | In-Game Receipts & Steady-State Passes | Save & Bulk Heap | Harness Exit & PNGs |
+|---|---|---|---|---|---|
+| **`p3-opt2-control`** | `phase3-opt2` | `gx2-mem1-tv-cbdb.enable` | `556/556` steady `omitted_passes=0x0`, `MEM1=tv_cbdb active`, `ReZ=active`, `frame overlap active=1 defer_flip=0` | `save_barrier_ok=true`, `bulk_free=234880920` | **FULL PASS** (`rc=0`, `coreinit.exit(0)`, distinct `1920x1080` TV + `854x480` DRC PNGs) |
+| **`p3-mem1-all-cbdb`** | `phase3-oz` | `gx2-mem1-all-cbdb.enable` | `524/524` steady `omitted_passes=0x0`, `MEM1: mode=all_cbdb result=active tv_color=mem1 tv_depth=mem1 drc_color=mem1 drc_depth=mem1 mem1_free_before=13516780 mem1_free_after=2129900`, `retired_and_freed slots=0xf bytes=11378688 mem1_free_after=13516780` | `save_barrier_ok=true`, `bulk_free=234880920` | In-game PASS; post-flight `gx2_cemu_village.py` threw `multiple Village windows match` (`rc=1`, no PNGs/`exit(0)`) |
+| **`p3-worker-nice-defer-flip`** | `phase3-oz` | `gx2-mem1-tv-cbdb.enable`, `gx2-worker-nice.enable`, `gx2-overlap-defer-flip.enable` | `770/770` steady `omitted_passes=0x0`, `protected={main,integrated-tick,region-write} demoted={stream,mesh,proto-save,chunk-decode}`, `frame overlap: active=1 grouped=0 defer_flip=1 fallback_drains=0` (`forced_drains=0` mid-run, `8` at teardown) | `save_barrier_ok=true`, `bulk_free=234880920` | In-game PASS; post-flight `gx2_cemu_village.py` threw `multiple Village windows match` (`rc=1`, no PNGs/`exit(0)`) |
+| **`p3-grouped-solid-cache`** | `phase3-oz` | `gx2-mem1-tv-cbdb.enable`, `gx2-grouped-solid-cache.enable` | `564/564` steady `omitted_passes=0x0`, `grouped solid cache active target=0` & `target=1` | `save_barrier_ok=true`, `bulk_free=234880920` | **FULL PASS** (`rc=0`, `coreinit.exit(0)`, distinct `1920x1080` TV + `854x480` DRC PNGs, bit-identical to `p3-opt2-control`) |
+
+## Minimal Supervised Physical Wii U Test Matrix (`COM7`, Fixed 75%, RD 6, SD 5, DRS Off, `>= 60 s` Settled)
+
+Preserve `G:\wiiu\apps\HorizonWiiU\HorizonWiiU.wuhb.rc70-pre-quad-20261204` (`b97e7de1...`) and `phase2-oz` (`26fd6736...`). Keep `gx2-profile.enable=4`, `gx2-screen-overlays.enable`, Minimized-only inactivity limiting, and `P2-T7` base markers (`BASE + gx2-rez-terrain.enable + gx2-frame-overlap.enable`):
+
+1. **`P3-T1` (`phase3-oz` + `P2-T7` Control)**: Verify physical parity with `P2-T7` (`~48.19` paired/s, `~20.0 TPS`).
+2. **`P3-T2` (`phase3-oz` + `P2-T7` + `gx2-worker-nice.enable`)**: Verify `protected={main,integrated-tick,region-write}`, `TPS >= 19.9` (zero `9-13 TPS` starvation dips), and P95/P99 reduction.
+3. **`P3-T3` (`phase3-opt2` + `P2-T7` without `worker-nice`)**: Verify physical boot past `160-2200` (`+215.38 KiB` below `phase2-oz` ceiling) and isolated `opt-level=2` `redraw`/`submit` CPU speedup.
+4. **`P3-T4` (`phase3-oz` + `P2-T7` swapping `tv-cbdb` -> `gx2-mem1-all-cbdb.enable`)**: Verify `mode=all_cbdb result=active`, `retired_and_freed`, and DRC GPU span reduction.
+5. **`P3-T5` (`phase3-oz` + `P2-T7` + `gx2-overlap-defer-flip.enable`)**: Verify `defer_flip=1` receipt and `wait_flip_ms` reduction without extra `forced_drains`.
+6. **`P3-T6` (`phase3-oz` + `P2-T7` + `gx2-grouped-solid-cache.enable`)**: Verify `grouped solid cache active` and stationary `redraw` CPU savings + visual parity.
+7. **`P3-T7` (Combined Physical Winners on `phase3-opt2`)**: Combine only individually verified physical winners to evaluate sustained `>= 60 FPS` (`<= 16.67 ms`) + follow with Village traversal, `200+`-section scenes, and unique scanout verification.
