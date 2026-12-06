@@ -115,7 +115,7 @@ def analyze_playing_frames(
     frames: list[dict],
     *,
     spike_threshold_ms: float = 80.0,
-    elevated_bucket_ms: float = 50.0,
+    elevated_bucket_ms: float = 28.0,
     bucket_ms: float = 5000.0,
 ) -> dict:
     """Attribute isolated frame spikes and sustained CPU slowdown windows."""
@@ -124,6 +124,10 @@ def analyze_playing_frames(
         return {"playing_frames": 0, "isolated_spikes": [], "steady_vs_elevated": None}
 
     loops = sorted(f["loop_ms"] for f in playing)
+    n_playing = len(loops)
+    le_16_7 = sum(1 for v in loops if v <= 16.7)
+    between_16_7_33_4 = sum(1 for v in loops if 16.7 < v <= 33.4)
+    gt_33_4 = sum(1 for v in loops if v > 33.4)
     gaps = [
         playing[i]["start_ms"] - playing[i - 1]["start_ms"]
         for i in range(1, len(playing))
@@ -191,6 +195,14 @@ def analyze_playing_frames(
 
     return {
         "playing_frames": len(playing),
+        "frame_time_buckets": {
+            "le_16_7ms": le_16_7,
+            "le_16_7ms_pct": round(le_16_7 * 100.0 / n_playing, 1),
+            "between_16_7_33_4ms": between_16_7_33_4,
+            "between_16_7_33_4ms_pct": round(between_16_7_33_4 * 100.0 / n_playing, 1),
+            "gt_33_4ms": gt_33_4,
+            "gt_33_4ms_pct": round(gt_33_4 * 100.0 / n_playing, 1),
+        },
         "loop_ms": {
             "median": round(median(loops), 2),
             "p95": round(percentile(loops, 95) or 0.0, 2),

@@ -62,8 +62,10 @@ class SpikeAnalyzeTests(unittest.TestCase):
             })
             t += loop
 
-        res = spike_mod.analyze_playing_frames(frames)
+        res = spike_mod.analyze_playing_frames(frames, elevated_bucket_ms=50.0)
         self.assertEqual(res["playing_frames"], 20)
+        self.assertEqual(res["frame_time_buckets"]["between_16_7_33_4ms"], 10)
+        self.assertEqual(res["frame_time_buckets"]["gt_33_4ms"], 10)
         self.assertGreaterEqual(res["isolated_spike_count"], 1)
         sve = res["steady_vs_elevated"]
         self.assertIsNotNone(sve)
