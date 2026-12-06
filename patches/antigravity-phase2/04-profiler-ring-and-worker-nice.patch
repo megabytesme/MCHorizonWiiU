@@ -17,65 +17,8 @@ index c05b78f..5353b02 100644
  pub fn pin_chunk_decoder_thread() {
      #[cfg(target_os = "cafe")]
      unsafe {
-diff --git a/crates/horizon-client-render/src/streaming.rs b/crates/horizon-client-render/src/streaming.rs
-index 39e7ad5..88c28a8 100644
---- a/crates/horizon-client-render/src/streaming.rs
-+++ b/crates/horizon-client-render/src/streaming.rs
-@@ -5557,7 +5557,13 @@ const FORWARD_STREAM_MARKER: &str =
- 
- fn forward_stream_enabled() -> bool {
-     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
--    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
-+    *ENABLED.get_or_init(|| {
-+        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
-+        if on {
-+            log::info!("Horizon Cafe forward-cone streaming enabled: source=streaming");
-+        }
-+        on
-+    })
- }
- 
- /// Forward-cone priority bias for `gx2-forward-stream.enable`:
-diff --git a/crates/horizon-client/src/game/network/remote_chunks.rs b/crates/horizon-client/src/game/network/remote_chunks.rs
-index 85eef29..00ac588 100644
---- a/crates/horizon-client/src/game/network/remote_chunks.rs
-+++ b/crates/horizon-client/src/game/network/remote_chunks.rs
-@@ -32,7 +32,13 @@ const FORWARD_STREAM_MAX_CHUNKS_PER_FRAME: usize = 6;
- 
- fn forward_stream_enabled() -> bool {
-     static ENABLED: OnceLock<bool> = OnceLock::new();
--    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
-+    *ENABLED.get_or_init(|| {
-+        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
-+        if on {
-+            log::info!("Horizon Cafe forward-cone chunk retirement enabled: source=remote_chunks");
-+        }
-+        on
-+    })
- }
- 
- /// What turning a chunk packet into a client column depends on: the
-diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
-index e35f86d..db454c6 100644
---- a/crates/horizon-client/src/lan/hub.rs
-+++ b/crates/horizon-client/src/lan/hub.rs
-@@ -699,7 +699,13 @@ const FORWARD_STREAM_MARKER: &str =
- 
- fn forward_stream_enabled() -> bool {
-     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
--    *ENABLED.get_or_init(|| std::path::Path::new(FORWARD_STREAM_MARKER).is_file())
-+    *ENABLED.get_or_init(|| {
-+        let on = std::path::Path::new(FORWARD_STREAM_MARKER).is_file();
-+        if on {
-+            log::info!("Horizon Cafe forward-cone server chunk queue enabled: source=lan_hub");
-+        }
-+        on
-+    })
- }
- 
- fn forward_cone_priority(dist_sq: i64, rx: i64, rz: i64, dir: (i64, i64)) -> i64 {
 diff --git a/wiiu/loading_host/gx2_profile.c b/wiiu/loading_host/gx2_profile.c
-index 5d790c6..97a5968 100644
+index fd287f5..97a5968 100644
 --- a/wiiu/loading_host/gx2_profile.c
 +++ b/wiiu/loading_host/gx2_profile.c
 @@ -19,7 +19,7 @@
@@ -112,15 +55,7 @@ index 5d790c6..97a5968 100644
  static void init_mem1_placement(void)
  {
     uint32_t requested = HORIZON_MEM1_NONE;
-@@ -732,7 +743,6 @@ static void init_mem1_placement(void)
-    const char *const incompatible[] = {
-       ROOT "gx2-grouped-present.enable",
-       ROOT "gx2-hud-view-lanes.enable",
--      ROOT "gx2-screen-overlays.enable",
-       ROOT "gx2-scaled-color-clear.enable",
-       ROOT "gx2-clear-fog.enable",
-       ROOT "gx2-clear-fog-vertex.enable",
-@@ -784,6 +794,16 @@ bool horizon_gx2_profile_tv_post_submit_flush(void)
+@@ -783,6 +794,16 @@ bool horizon_gx2_profile_tv_post_submit_flush(void)
     return tv_post_submit_flush;
  }
  
@@ -137,7 +72,7 @@ index 5d790c6..97a5968 100644
  #ifdef HORIZON_GX2_CLEAR_FOG
  static bool near_fog_requested;
  
-@@ -896,6 +916,7 @@ void horizon_gx2_profile_init(void)
+@@ -895,6 +916,7 @@ void horizon_gx2_profile_init(void)
     }
     init_flush_experiments();
     init_mem1_placement();
@@ -145,41 +80,6 @@ index 5d790c6..97a5968 100644
     FILE *marker = fopen(ROOT "gx2-profile.enable", "rb");
     if (!marker) return;
     marker_mode = fgetc(marker);
-@@ -1008,6 +1029,7 @@ void horizon_gx2_profile_init(void)
-    if (frame_laps_mode) OSReport("Horizon Cafe frame-thread wall lap capture enabled\n");
-    OSReport("Horizon GX2 hosted HUD submission: %s\n", shared_hud_upload ? "shared" : "direct");
-    if (hud_patch_mode) OSReport("Horizon GX2 HUD patch profile mode=%u\n", hud_patch_mode);
-+   horizon_worker_schedule_pin_role(HORIZON_SCHEDULE_ROLE_MAIN);
-    FILE *worker_marker = fopen(ROOT "gx2-worker-profile.enable", "rb");
-    if (worker_marker) {
-       fclose(worker_marker);
-@@ -1499,7 +1521,7 @@ static void update_worker_capture_phase(uint32_t phase)
- {
-    server_pump_set_active(server_pump_ordinary_focused && history == &process_history &&
-                           phase == PLAYING_PHASE);
--   if (worker_schedule_requested)
-+   if (worker_schedule_requested || horizon_worker_schedule_observe_enabled())
-       horizon_worker_schedule_enable(history == &process_history &&
-                                      (phase == PLAYING_PHASE || phase == CLOSING_PHASE));
-    const bool active = worker_marker_enabled && phase == PLAYING_PHASE;
-@@ -1812,7 +1834,7 @@ static bool flush_to(const char *path, const char *temporary)
- void horizon_gx2_profile_checkpoint_session(void)
- {
-    horizon_gx2_profile_server_pump_scope(false);
--   if (worker_schedule_requested) {
-+   if (worker_schedule_requested || horizon_worker_schedule_observe_enabled()) {
-       horizon_worker_schedule_enable(false);
-       if (history == &process_history) horizon_worker_schedule_report();
-    }
-@@ -1845,7 +1867,7 @@ bool horizon_gx2_profile_begin_trial(uint32_t mode)
-       for (uint32_t j = 0; j < 2; ++j)
-          trial->worker_base[i][j] = atomic_load_explicit(&workers[i][j], memory_order_relaxed);
-    trial->epoch = (uint64_t)OSGetSystemTime();
--   if (worker_schedule_requested) horizon_worker_schedule_enable(false);
-+   if (worker_schedule_requested || horizon_worker_schedule_observe_enabled()) horizon_worker_schedule_enable(false);
-    server_pump_set_active(false);
-    history = trial;
-    select_mode('4', mode == 1 ? 'q' : mode == 2 ? 'r' : EOF);
 diff --git a/wiiu/loading_host/gx2_profile.h b/wiiu/loading_host/gx2_profile.h
 index 0e562ad..ef4a72c 100644
 --- a/wiiu/loading_host/gx2_profile.h
@@ -194,18 +94,9 @@ index 0e562ad..ef4a72c 100644
  bool horizon_gx2_profile_near_fog_requested(void);
  #endif
 diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
-index 553c501..7b2aa39 100644
+index 5cedcfe..7b2aa39 100644
 --- a/wiiu/loading_host/worker_schedule.c
 +++ b/wiiu/loading_host/worker_schedule.c
-@@ -13,7 +13,7 @@ enum {
-    SAMPLES = 4,
-    WORK_STRIDE = 64,
-    CORE_COUNT = 3,
--   OBSERVE_REPORT_STRIDE = 64,
-+   OBSERVE_REPORT_STRIDE = 8,
-    MAX_OBSERVE_REPORTS = 4,
- };
- _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
 @@ -27,6 +27,12 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
  #define HORIZON_CORE_PIN_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-core-pin.enable"
  #endif
@@ -251,7 +142,7 @@ index 553c501..7b2aa39 100644
        atomic_store_explicit(&marker_init_state, 2, memory_order_release);
        return;
     }
-@@ -127,10 +142,35 @@ static void apply_pin_if_enabled(uint32_t role)
+@@ -127,16 +142,35 @@ static void apply_pin_if_enabled(uint32_t role)
     }
  }
  
@@ -267,12 +158,12 @@ index 553c501..7b2aa39 100644
 +   }
 +}
 +
-+bool horizon_worker_schedule_observe_enabled(void)
-+{
-+   ensure_markers_initialized();
-+   return atomic_load_explicit(&observe_enabled, memory_order_relaxed);
-+}
-+
+ bool horizon_worker_schedule_observe_enabled(void)
+ {
+    ensure_markers_initialized();
+    return atomic_load_explicit(&observe_enabled, memory_order_relaxed);
+ }
+ 
 +bool horizon_worker_schedule_nice_enabled(void)
 +{
 +   ensure_markers_initialized();
@@ -287,7 +178,7 @@ index 553c501..7b2aa39 100644
  }
  
  void horizon_worker_schedule_enable(bool active)
-@@ -166,10 +206,12 @@ uint32_t horizon_worker_schedule_begin(uint32_t role, uint32_t worker)
+@@ -172,10 +206,12 @@ uint32_t horizon_worker_schedule_begin(uint32_t role, uint32_t worker)
     ensure_markers_initialized();
     const unsigned active_generation = atomic_load_explicit(&generation, memory_order_acquire);
     const bool pin_on = atomic_load_explicit(&pin_enabled, memory_order_acquire);
@@ -302,14 +193,13 @@ index 553c501..7b2aa39 100644
  
     const bool obs_on = atomic_load_explicit(&observe_enabled, memory_order_relaxed);
 diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
-index 7ffebe2..aa4857f 100644
+index 2854893..aa4857f 100644
 --- a/wiiu/loading_host/worker_schedule.h
 +++ b/wiiu/loading_host/worker_schedule.h
-@@ -16,6 +16,8 @@ enum {
- /* Foreground profile owner. Emit captured rows after the hosted game drops. */
+@@ -17,6 +17,7 @@ enum {
  void horizon_worker_schedule_enable(bool enabled);
  void horizon_worker_schedule_report(void);
-+bool horizon_worker_schedule_observe_enabled(void);
+ bool horizon_worker_schedule_observe_enabled(void);
 +bool horizon_worker_schedule_nice_enabled(void);
  
  /* Apply opt-in gx2-core-pin.enable affinity to the calling thread for `role`. */
