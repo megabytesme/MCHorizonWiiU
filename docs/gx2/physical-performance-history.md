@@ -77,7 +77,21 @@ All primary gameplay comparisons below used stock **Full Performance**, fixed **
 
 ---
 
-## 4. Unsuccessful, Rejected, Inconclusive & Deferred Experiments
+## 4. Antigravity Phase 3 Physical Results (`antigravity/native-performance-phase3`, 2026-12-06+)
+
+- **Packages**:
+  - `phase3-oz`: WUHB `bd7e6db61a660c7520710f5241fbe07c40f39b0c28b37ab0329068bc9ff5806b`, RPX `5542960fce2bc4fe7d0f4383637183169fa96ff549f1af112a08c91c467f4adf`.
+  - `phase3-opt2`: WUHB `04afb327c20339b1cfba81b2a73b1ffb1252fb8718eae7f259cbeff44b7dd74f`, RPX `b5640b698bf6240f72c4d808b776e7deaf54d4ce54cd637092e2f2da145f63ef`.
+- **Base Markers (`P2-T7`)**: `BASE` + `gx2-rez-terrain.enable` + `gx2-frame-overlap.enable` + `gx2-mem1-tv-cbdb.enable`. Fixed `75%` (`1440×809` + `641×360`, `11,378,688 B`), RD 6, SD 5, DRS off, Minimized-only inactivity limiting, `omitted_passes=0x0`, `gx2-profile.enable=4` (`CAPACITY=8192`).
+- **Artifacts**: `C:\dev\personal\MCHorizonWiiU-artifacts\antigravity-phase3-20261206\physical\`.
+
+| Arm | Build & Extra Markers | Window (`pairs`) | Paired/s (`ms/pair`) | P50 / P95 / P99 (`ms`) | CPU Wall (`game` / `gx2_wait` `ms`) | GX2 27 MHz Span (TV / DRC / Total `ms`) | TPS | HZP Retained (`playing`) | Decision & Key Receipts |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| **P3-T1** | `phase3-oz` + `P2-T7` | `113.067 s` (`2,936`; settled `146`-sec `78.573 s`, `2,063`) | **25.967** (`38.510`; settled **26.256**) | `33.88 / 52.86 / 56.79` (settled `33.85 / 51.79 / 54.54`) | `38.094 / 15.055` (`redraw=11.703`, `submit=9.537`) | `10.892 / 5.617 / 15.957` | `20.094` | `6,457 / 8,192` (`3,221`, `0` rollover) | **Phase 3 Control**. `invalid_game_steps=0`, `ReZ=active`, `MEM1=tv_cbdb active` (`40138/40138` retired), `save_barrier_ok`, `bulk_free=234880920`. Late settled windows (`t_ms=135005..137006`) locked at `29.985/s` (`CPU 5.49+5.80=11.29 ms`, `gx2_wait=20.90 ms`) due to `15.96 ms` GPU + pre-TV `wait_flip` crossing the `16.67 ms` VSync cliff. |
+
+---
+
+## 5. Unsuccessful, Rejected, Inconclusive & Deferred Experiments
 
 Do **not** repeat these without new evidence addressing the exact failure mode recorded below:
 
