@@ -1,0 +1,57 @@
+diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
+index 7b2aa39..f37d309 100644
+--- a/wiiu/loading_host/worker_schedule.c
++++ b/wiiu/loading_host/worker_schedule.c
+@@ -119,7 +119,7 @@ static void ensure_markers_initialized(void)
+          OSReport("Horizon Cafe core pinning enabled: main=core1 server=core0 workers=cores0+2\n");
+       }
+       if (nice_on) {
+-         OSReport("Horizon Cafe worker priority guard enabled: background_min_priority=%d\n",
++         OSReport("Horizon Cafe worker priority guard enabled: background_min_priority=%d protected={main,integrated-tick,region-write} demoted={stream,mesh,proto-save,chunk-decode}\n",
+                   HORIZON_BACKGROUND_PRIORITY);
+       }
+       atomic_store_explicit(&marker_init_state, 2, memory_order_release);
+@@ -142,10 +142,26 @@ static void apply_pin_if_enabled(uint32_t role)
+    }
+ }
+ 
++bool horizon_worker_schedule_should_demote_role(uint32_t role)
++{
++   switch (role) {
++      case HORIZON_SCHEDULE_ROLE_STREAM:
++      case HORIZON_SCHEDULE_ROLE_MESH:
++      case HORIZON_SCHEDULE_ROLE_PROTO_SAVE:
++      case HORIZON_SCHEDULE_ROLE_CHUNK_DECODE:
++         return true;
++      case HORIZON_SCHEDULE_ROLE_MAIN:
++      case HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK:
++      case HORIZON_SCHEDULE_ROLE_REGION_WRITE:
++      default:
++         return false;
++   }
++}
++
+ static void apply_priority_if_enabled(uint32_t role)
+ {
+    if (!atomic_load_explicit(&nice_enabled, memory_order_acquire)) return;
+-   if (role >= ROLES || role == HORIZON_SCHEDULE_ROLE_MAIN) return;
++   if (!horizon_worker_schedule_should_demote_role(role)) return;
+    OSThread *self = OSGetCurrentThread();
+    if (!self) return;
+    const int32_t current = OSGetThreadPriority(self);
+diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
+index aa4857f..857699e 100644
+--- a/wiiu/loading_host/worker_schedule.h
++++ b/wiiu/loading_host/worker_schedule.h
+@@ -19,6 +19,11 @@ void horizon_worker_schedule_report(void);
+ bool horizon_worker_schedule_observe_enabled(void);
+ bool horizon_worker_schedule_nice_enabled(void);
+ 
++/* Returns true only for background worker roles that may be demoted to
++ * HORIZON_BACKGROUND_PRIORITY when gx2-worker-nice.enable is active.
++ * Deadline-critical roles (MAIN, INTEGRATED_TICK, REGION_WRITE) and invalid roles return false. */
++bool horizon_worker_schedule_should_demote_role(uint32_t role);
++
+ /* Apply opt-in gx2-core-pin.enable affinity to the calling thread for `role`. */
+ void horizon_worker_schedule_pin_role(uint32_t role);
+ 
