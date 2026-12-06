@@ -658,8 +658,8 @@ static void test_physical_cafe_os_nested_exph_all_modes(void)
       {HORIZON_MEM1_TV_COLOR, "Horizon GX2 MEM1: mode=tv_color result=active ", 4700160u + 1u * mblk, 1u},
       {HORIZON_MEM1_TV_CBDB, "Horizon GX2 MEM1: mode=tv_cbdb result=active ", 9400320u + 2u * mblk, 2u},
       {HORIZON_MEM1_DRC_CBDB, "Horizon GX2 MEM1: mode=drc_cbdb result=active ", 1978368u + 2u * mblk, 2u},
-      {HORIZON_MEM1_TV_CBDB | HORIZON_MEM1_DRC_CBDB,
-       "Horizon GX2 MEM1: mode=tv_drc_cbdb result=active ", 11378688u + 4u * mblk, 4u},
+      {HORIZON_MEM1_ALL_CBDB,
+       "Horizon GX2 MEM1: mode=all_cbdb result=active ", 11378688u + 4u * mblk, 4u},
    };
 
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -677,6 +677,7 @@ static void test_physical_cafe_os_nested_exph_all_modes(void)
       assert(strstr(G.log_buf, cases[i].expect_line) != NULL);
       assert(MEMGetTotalFreeSizeForExpHeap(&G.gfx_exp_heap->header) ==
              baseline_free - cases[i].expected_used_bytes);
+      assert(MEMGetTotalFreeSizeForExpHeap(&G.gfx_exp_heap->header) >= MEM1_MIN_RESERVE);
 
       /* Calling try_mem1 again in same epoch with same mask is a no-op. */
       uint32_t allocs_before = G.exp_alloc_calls;
@@ -788,22 +789,60 @@ static void test_strict_ownership_rejections(void)
    horizon_gx2_world_scale_destroy(scale);
 }
 
-/* 4. Tight MEM1 free budget: TV CB+DB succeeds in MEM1, DRC CB+DB falls back cleanly to MEM2 */
-static void test_partial_fallback_under_tight_mem1(void)
+/* 4. Tight MEM1 free budget: atomic all-or-nothing rollback for all_cbdb */
+static void test_all_cbdb_atomic_rollback_on_partial_fit(void)
 {
+   const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+   const uint32_t tv_vp[4] = {0, 0, 1920, 1080};
+   const uint32_t drc_vp[4] = {0, 0, 854, 480};
+
+   /* 4a: 11.50 MiB free -> TV CB+DB fits (8.965 MiB + 1.50 MiB reserve = 10.465 MiB),
+    * DRC depth fails reserve. Must roll back TV slots cleanly (zero leak, no partial_fallback). */
    reset_sim();
-   /* Leave 11.50 MiB free: enough for tv_cbdb (8.965 MiB + 1.50 MiB reserve = 10.465 MiB),
-    * not enough for tv_drc_cbdb (10.852 MiB + 1.50 MiB reserve = 12.352 MiB). */
-   G.exp_free_bytes = 11500 * 1024;
+   G.exp_free_bytes = 11500u * 1024u;
    uint32_t surface_bytes = 0;
    HorizonGx2WorldScale *scale = horizon_gx2_world_scale_create(DIMS_75, &surface_bytes);
-   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_TV_CBDB | HORIZON_MEM1_DRC_CBDB);
+   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
 
-   assert(scale->mem1_active_mask == HORIZON_MEM1_TV_CBDB);
+   assert(scale->mem1_active_mask == 0);
+   assert(scale->mem1_allocated_mask == 0);
+   assert(scale->mem1_epoch == 0);
+   assert(active_mem1_owner == NULL);
+   assert(MEMGetTotalFreeSizeForExpHeap(&G.gfx_exp_heap->header) == 11500u * 1024u);
    assert(strstr(G.log_buf,
-                 "Horizon GX2 MEM1: mode=tv_drc_cbdb result=partial_fallback foreground=1 "
-                 "tv_color=mem1 tv_depth=mem1 drc_color=mem2 drc_depth=mem2") != NULL);
+                 "Horizon GX2 MEM1: mode=all_cbdb result=capacity_or_reserve foreground=1 "
+                 "tv_color=mem2 tv_depth=mem2 drc_color=mem2 drc_depth=mem2") != NULL);
    assert(strstr(G.log_buf, "fallback_reason=capacity_or_reserve") != NULL);
+   assert(strstr(G.log_buf, "partial_fallback") == NULL);
+   assert(strstr(G.log_buf, "result=active") == NULL);
+
+   /* Failed all_cbdb must bind stock MEM2 attachments for both outputs. */
+   horizon_gx2_world_scale_begin(scale, 0, clear, HORIZON_MEM1_ALL_CBDB);
+   assert(G.world_pass_cb[0] == &scale->outputs[0].color);
+   assert(G.world_pass_db[0] == &scale->outputs[0].depth);
+   horizon_gx2_world_scale_end(scale, 0, tv_vp, true);
+   horizon_gx2_world_scale_begin(scale, 1, clear, HORIZON_MEM1_ALL_CBDB);
+   assert(G.world_pass_cb[1] == &scale->outputs[1].color);
+   assert(G.world_pass_db[1] == &scale->outputs[1].depth);
+   horizon_gx2_world_scale_end(scale, 1, drc_vp, true);
+   horizon_gx2_world_scale_destroy(scale);
+
+   /* 4b: 12,300 KiB free -> TV CB+DB (9,400,320 B) + DRC depth (989,184 B) + reserve (1,572,864 B)
+    * fits, but DRC color (+989,184 B) fails reserve. Must roll back ALL 3 allocated slots. */
+   reset_sim();
+   G.exp_free_bytes = 12300u * 1024u;
+   scale = horizon_gx2_world_scale_create(DIMS_75, &surface_bytes);
+   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
+
+   assert(scale->mem1_active_mask == 0);
+   assert(scale->mem1_allocated_mask == 0);
+   assert(scale->mem1_epoch == 0);
+   assert(active_mem1_owner == NULL);
+   assert(MEMGetTotalFreeSizeForExpHeap(&G.gfx_exp_heap->header) == 12300u * 1024u);
+   assert(strstr(G.log_buf,
+                 "Horizon GX2 MEM1: mode=all_cbdb result=capacity_or_reserve foreground=1 "
+                 "tv_color=mem2 tv_depth=mem2 drc_color=mem2 drc_depth=mem2") != NULL);
+   assert(strstr(G.log_buf, "partial_fallback") == NULL);
    horizon_gx2_world_scale_destroy(scale);
 }
 
@@ -840,6 +879,32 @@ static void test_begin_end_attachment_and_composite_bindings(void)
    assert(G.last_invalidated_color_tex_ptr[1] == scale->outputs[1].color.surface.image);
 
    horizon_gx2_world_scale_destroy(scale);
+
+   /* 5b: Both-output all_cbdb binds MEM1 color, depth, and composite texture on both TV and DRC */
+   reset_sim();
+   scale = horizon_gx2_world_scale_create(DIMS_75, &surface_bytes);
+   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
+   assert(scale->mem1_active_mask == HORIZON_MEM1_ALL_CBDB);
+
+   horizon_gx2_world_scale_begin(scale, 0, clear, HORIZON_MEM1_ALL_CBDB);
+   assert(G.world_pass_cb[0] == &scale->mem1_color[0]);
+   assert(G.world_pass_db[0] == &scale->mem1_depth[0]);
+   horizon_gx2_world_scale_end(scale, 0, tv_vp, true);
+   assert(G.bound_cb[0] == &G.whb_tv_cb);
+   assert(G.bound_db[0] == &G.whb_tv_db);
+   assert(G.composited_tex[0] == &scale->mem1_texture[0]);
+   assert(G.last_invalidated_color_tex_ptr[0] == scale->mem1_color[0].surface.image);
+
+   horizon_gx2_world_scale_begin(scale, 1, clear, HORIZON_MEM1_ALL_CBDB);
+   assert(G.world_pass_cb[1] == &scale->mem1_color[1]);
+   assert(G.world_pass_db[1] == &scale->mem1_depth[1]);
+   horizon_gx2_world_scale_end(scale, 1, drc_vp, true);
+   assert(G.bound_cb[1] == &G.whb_drc_cb);
+   assert(G.bound_db[1] == &G.whb_drc_db);
+   assert(G.composited_tex[1] == &scale->mem1_texture[1]);
+   assert(G.last_invalidated_color_tex_ptr[1] == scale->mem1_color[1].surface.image);
+
+   horizon_gx2_world_scale_destroy(scale);
 }
 
 /* 6. ProcUI release ordering (both priority directions) + HOME resume re-acquisition */
@@ -872,8 +937,8 @@ static void test_procui_release_orders_before_whb_both_priority_directions(void)
       dispatch_procui(PROCUI_CALLBACK_ACQUIRE, descending);
       assert(G.whb_gfx_has_foreground);
 
-      horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_TV_CBDB);
-      assert(scale->mem1_active_mask == HORIZON_MEM1_TV_CBDB);
+      horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
+      assert(scale->mem1_active_mask == HORIZON_MEM1_ALL_CBDB);
       assert(scale->mem1_epoch == 2);
 
       horizon_gx2_world_scale_destroy(scale);
@@ -886,8 +951,8 @@ static void test_unretired_gpu_pins_instead_of_freeing_inflight(void)
    reset_sim();
    uint32_t surface_bytes = 0;
    HorizonGx2WorldScale *scale = horizon_gx2_world_scale_create(DIMS_75, &surface_bytes);
-   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_TV_DEPTH);
-   assert(scale->mem1_active_mask == HORIZON_MEM1_TV_DEPTH);
+   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
+   assert(scale->mem1_active_mask == HORIZON_MEM1_ALL_CBDB);
 
    G.advance_retired_on_draw_done = false;
    G.submitted_ts = 500;
@@ -897,6 +962,7 @@ static void test_unretired_gpu_pins_instead_of_freeing_inflight(void)
    horizon_gx2_world_scale_destroy(scale);
    assert(G.exp_free_calls == frees_before);
    assert(strstr(G.log_buf, "result=unretired_pinned") != NULL);
+   assert(strstr(G.log_buf, "slots=0xf") != NULL);
 }
 
 /* 8. Post-ProcUIShutdown destroy path (WHBProcStopRunning -> ProcUIShutdown before WHBGfxShutdown) */
@@ -906,8 +972,8 @@ static void test_post_procui_shutdown_destroy_path(void)
    const uint32_t baseline_free = MEMGetTotalFreeSizeForExpHeap(&G.gfx_exp_heap->header);
    uint32_t surface_bytes = 0;
    HorizonGx2WorldScale *scale = horizon_gx2_world_scale_create(DIMS_75, &surface_bytes);
-   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_TV_CBDB);
-   assert(scale->mem1_active_mask == HORIZON_MEM1_TV_CBDB);
+   horizon_gx2_world_scale_try_mem1(scale, HORIZON_MEM1_ALL_CBDB);
+   assert(scale->mem1_active_mask == HORIZON_MEM1_ALL_CBDB);
 
    /* WHBProcIsRunning() calls ProcUIShutdown() when sRunning==0 while still in foreground! */
    G.procui_running = false;
@@ -927,7 +993,7 @@ int main(void)
    test_physical_cafe_os_nested_exph_all_modes();
    test_parent_frmh_contain_fallback();
    test_strict_ownership_rejections();
-   test_partial_fallback_under_tight_mem1();
+   test_all_cbdb_atomic_rollback_on_partial_fit();
    test_begin_end_attachment_and_composite_bindings();
    test_procui_release_orders_before_whb_both_priority_directions();
    test_unretired_gpu_pins_instead_of_freeing_inflight();

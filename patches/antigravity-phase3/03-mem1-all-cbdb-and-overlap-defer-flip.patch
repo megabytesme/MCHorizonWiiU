@@ -1,0 +1,200 @@
+diff --git a/wiiu/loading_host/gx2_profile.c b/wiiu/loading_host/gx2_profile.c
+index 97a5968..0ff99be 100644
+--- a/wiiu/loading_host/gx2_profile.c
++++ b/wiiu/loading_host/gx2_profile.c
+@@ -144,7 +144,7 @@ static uint64_t started;
+ static bool marker_enabled, mem1_tv_depth;
+ static uint32_t mem1_placement_mode;
+ static bool world_setup_flush, tv_post_submit_flush;
+-static bool rez_terrain_enabled, frame_overlap_enabled;
++static bool rez_terrain_enabled, frame_overlap_enabled, overlap_defer_flip_enabled;
+ static int marker_mode = EOF, marker_variant = EOF;
+ static bool recording, legacy_pacing, legacy_terrain_bindings, legacy_terrain_attributes;
+ static bool legacy_terrain_uniforms, shared_hud_upload, profile_terrain_animation;
+@@ -725,6 +725,9 @@ static void init_phase2_experiments(void)
+       OSReport("Horizon GX2 Phase 2: rez_terrain=enabled\n");
+    if (frame_overlap_enabled)
+       OSReport("Horizon GX2 Phase 2: frame_overlap=enabled\n");
++   overlap_defer_flip_enabled = marker_file_exists(ROOT "gx2-overlap-defer-flip.enable");
++   if (overlap_defer_flip_enabled)
++      OSReport("Horizon GX2 Phase 3: overlap_defer_flip=enabled\n");
+ }
+ 
+ static void init_mem1_placement(void)
+@@ -738,6 +741,8 @@ static void init_mem1_placement(void)
+       requested |= HORIZON_MEM1_TV_CBDB;
+    if (marker_file_exists(ROOT "gx2-mem1-drc-cbdb.enable"))
+       requested |= HORIZON_MEM1_DRC_CBDB;
++   if (marker_file_exists(ROOT "gx2-mem1-all-cbdb.enable"))
++      requested |= HORIZON_MEM1_ALL_CBDB;
+    if (!requested) return;
+ 
+    const char *const incompatible[] = {
+@@ -804,6 +809,11 @@ bool horizon_gx2_profile_frame_overlap(void)
+    return frame_overlap_enabled;
+ }
+ 
++bool horizon_gx2_profile_overlap_defer_flip(void)
++{
++   return overlap_defer_flip_enabled;
++}
++
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ static bool near_fog_requested;
+ 
+@@ -837,6 +847,7 @@ static void init_centered_light(void)
+       ROOT "gx2-mem1-tv-color.enable",
+       ROOT "gx2-mem1-tv-cbdb.enable",
+       ROOT "gx2-mem1-drc-cbdb.enable",
++      ROOT "gx2-mem1-all-cbdb.enable",
+       ROOT "gx2-tv-terrain-wait.enable",
+       ROOT "gx2-grouped-present.enable",
+       ROOT "gx2-hud-view-lanes.enable",
+@@ -882,6 +893,7 @@ static void init_compact_half(void)
+       ROOT "gx2-mem1-tv-color.enable",
+       ROOT "gx2-mem1-tv-cbdb.enable",
+       ROOT "gx2-mem1-drc-cbdb.enable",
++      ROOT "gx2-mem1-all-cbdb.enable",
+       ROOT "gx2-tv-terrain-wait.enable",
+       ROOT "gx2-grouped-present.enable",
+       ROOT "gx2-hud-view-lanes.enable",
+diff --git a/wiiu/loading_host/gx2_profile.h b/wiiu/loading_host/gx2_profile.h
+index ef4a72c..c5de953 100644
+--- a/wiiu/loading_host/gx2_profile.h
++++ b/wiiu/loading_host/gx2_profile.h
+@@ -43,6 +43,7 @@ enum {
+    HORIZON_MEM1_DRC_COLOR = 1u << 3,
+    HORIZON_MEM1_TV_CBDB   = HORIZON_MEM1_TV_COLOR | HORIZON_MEM1_TV_DEPTH,
+    HORIZON_MEM1_DRC_CBDB  = HORIZON_MEM1_DRC_COLOR | HORIZON_MEM1_DRC_DEPTH,
++   HORIZON_MEM1_ALL_CBDB  = HORIZON_MEM1_TV_CBDB | HORIZON_MEM1_DRC_CBDB,
+ };
+ 
+ void horizon_gx2_profile_init(void);
+@@ -52,6 +53,7 @@ bool horizon_gx2_profile_world_setup_flush(void);
+ bool horizon_gx2_profile_tv_post_submit_flush(void);
+ bool horizon_gx2_profile_rez_terrain(void);
+ bool horizon_gx2_profile_frame_overlap(void);
++bool horizon_gx2_profile_overlap_defer_flip(void);
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ bool horizon_gx2_profile_near_fog_requested(void);
+ #endif
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index b6d0025..44c9467 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -377,13 +377,14 @@ void horizon_loading_host_register_foreground_callbacks(void)
+    ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_callback, NULL, 50);
+ }
+ 
+-static void report_overlap_receipt(bool grouped)
++static void report_overlap_receipt(bool grouped, bool defer_flip)
+ {
+    if (!overlap_state.reported_active || (overlap_state.overlapped_frames % 120u) == 0u) {
+       overlap_state.reported_active = true;
+-      OSReport("Horizon GX2 frame overlap: active=1 grouped=%u overlapped_frames=%u "
++      OSReport("Horizon GX2 frame overlap: active=1 grouped=%u defer_flip=%u overlapped_frames=%u "
+                "timestamp_waits=%u fallback_drains=%u forced_drains=%u\n",
+                (unsigned)grouped,
++               (unsigned)defer_flip,
+                overlap_state.overlapped_frames,
+                overlap_state.timestamp_waits,
+                overlap_state.fallback_drains,
+@@ -689,7 +690,7 @@ static int present_grouped(HorizonLoadingDrawTarget draw, void *context, const f
+             horizon_gx2_profile_render_tail_accepted(before_finish, overlap_submitted);
+             report_grouped(GROUPED_EARLY_FLUSH, "submitted render commands before the prior scan wait");
+          }
+-         report_overlap_receipt(true);
++         report_overlap_receipt(true, false);
+          return 0;
+       }
+       report_grouped(GROUPED_FINISH_UNVERIFIED, "overlap swap timestamp unverified, draining synchronously");
+@@ -923,7 +924,7 @@ static int present_with_clear(HorizonLoadingDrawTarget draw, void *context, cons
+          horizon_gx2_profile_outputs(last_outputs, dimensions);
+          ++completed_presents;
+          horizon_gx2_profile_count(GX2_PROFILE_PRESENTED, 1);
+-         report_overlap_receipt(false);
++         report_overlap_receipt(false, defer_flip);
+          return 0;
+       }
+       /* Timestamp did not advance or foreground lost: fall back to full drain. */
+diff --git a/wiiu/loading_host/world_scale.c b/wiiu/loading_host/world_scale.c
+index 9a4442c..e40a91b 100644
+--- a/wiiu/loading_host/world_scale.c
++++ b/wiiu/loading_host/world_scale.c
+@@ -886,7 +886,7 @@ static const char *mem1_mode_name(uint32_t mask)
+       case HORIZON_MEM1_DRC_CBDB: return "drc_cbdb";
+       case HORIZON_MEM1_TV_DEPTH | HORIZON_MEM1_DRC_CBDB: return "tv_depth+drc_cbdb";
+       case HORIZON_MEM1_TV_COLOR | HORIZON_MEM1_DRC_CBDB: return "tv_color+drc_cbdb";
+-      case HORIZON_MEM1_TV_CBDB | HORIZON_MEM1_DRC_CBDB: return "tv_drc_cbdb";
++      case HORIZON_MEM1_ALL_CBDB: return "all_cbdb";
+       default: return "custom";
+    }
+ }
+@@ -925,7 +925,7 @@ static void log_mem1_surface_receipts(const HorizonGx2WorldScale *scale, uint32_
+  * same scaled output without replacing any in-flight stock allocation. */
+ void horizon_gx2_world_scale_try_mem1(HorizonGx2WorldScale *scale, uint32_t mem1_mask)
+ {
+-   mem1_mask &= (HORIZON_MEM1_TV_CBDB | HORIZON_MEM1_DRC_CBDB);
++   mem1_mask &= HORIZON_MEM1_ALL_CBDB;
+    if (!scale || !mem1_mask) return;
+    if (!on_render_thread() || foreground_epoch == UINT32_MAX ||
+        !ProcUIIsRunning() || !ProcUIInForeground())
+@@ -968,13 +968,43 @@ void horizon_gx2_world_scale_try_mem1(HorizonGx2WorldScale *scale, uint32_t mem1
+       }
+    }
+ 
++   const bool atomic_all = (mem1_mask == HORIZON_MEM1_ALL_CBDB);
++   const uint32_t prev_allocated_mask = scale->mem1_allocated_mask;
++   const MEMHeapHandle prev_owner = scale->mem1_owner;
++   const MEMHeapHandle prev_contain = scale->mem1_contain;
++   const HorizonGx2WorldScale *prev_active_owner = active_mem1_owner;
+    uint32_t active = 0;
+    uint32_t max_align = 0;
+    const char *reason = "active";
+    const uint32_t tv_req = mem1_mask & HORIZON_MEM1_TV_CBDB;
+    const uint32_t drc_req = mem1_mask & HORIZON_MEM1_DRC_CBDB;
+    if (tv_req) active |= try_mem1_target(scale, &proof, 0, tv_req, &budget_bytes, &max_align, &reason);
+-   if (drc_req) active |= try_mem1_target(scale, &proof, 1, drc_req, &budget_bytes, &max_align, &reason);
++   if (drc_req && (!atomic_all || active == tv_req))
++      active |= try_mem1_target(scale, &proof, 1, drc_req, &budget_bytes, &max_align, &reason);
++
++   if (atomic_all && active != HORIZON_MEM1_ALL_CBDB) {
++      /* Atomic all-or-nothing activation: roll back every newly allocated slot. */
++      const uint32_t newly_allocated = scale->mem1_allocated_mask & ~prev_allocated_mask;
++      for (int s = MEM1_SLOT_COUNT - 1; s >= 0; --s) {
++         const uint32_t bit = 1u << (uint32_t)s;
++         if ((newly_allocated & bit) && scale->mem1_slots[s]) {
++            MEMFreeToExpHeap(proof.owner, scale->mem1_slots[s]);
++            scale->mem1_slots[s] = NULL;
++            memset(&scale->mem1_layouts[s], 0, sizeof(scale->mem1_layouts[s]));
++            scale->mem1_allocated_mask &= ~bit;
++         }
++      }
++      memset(scale->mem1_color, 0, sizeof(scale->mem1_color));
++      memset(scale->mem1_depth, 0, sizeof(scale->mem1_depth));
++      memset(scale->mem1_texture, 0, sizeof(scale->mem1_texture));
++      if (!scale->mem1_allocated_mask) {
++         scale->mem1_owner = prev_owner;
++         scale->mem1_contain = prev_contain;
++         if (active_mem1_owner == scale && prev_active_owner != scale) active_mem1_owner = NULL;
++      }
++      active = 0;
++      max_align = 0;
++   }
+ 
+    scale->mem1_active_mask = active;
+    scale->mem1_epoch = active ? foreground_epoch : 0;
+diff --git a/wiiu/loading_host/world_scale.rs b/wiiu/loading_host/world_scale.rs
+index bb522cc..9baf93f 100644
+--- a/wiiu/loading_host/world_scale.rs
++++ b/wiiu/loading_host/world_scale.rs
+@@ -11,7 +11,8 @@ const MEM1_TV_DEPTH: u32 = 1 << 0;
+ const MEM1_TV_COLOR: u32 = 1 << 1;
+ const MEM1_DRC_DEPTH: u32 = 1 << 2;
+ const MEM1_DRC_COLOR: u32 = 1 << 3;
+-const MEM1_VALID_MASK: u32 = MEM1_TV_DEPTH | MEM1_TV_COLOR | MEM1_DRC_DEPTH | MEM1_DRC_COLOR;
++const MEM1_ALL_CBDB: u32 = MEM1_TV_DEPTH | MEM1_TV_COLOR | MEM1_DRC_DEPTH | MEM1_DRC_COLOR;
++const MEM1_VALID_MASK: u32 = MEM1_ALL_CBDB;
+ 
+ unsafe extern "C" {
+     fn horizon_gx2_world_scale_create(

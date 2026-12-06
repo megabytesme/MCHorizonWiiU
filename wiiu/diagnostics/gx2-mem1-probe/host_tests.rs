@@ -211,3 +211,25 @@ fn failed_allocation_honors_two_second_retry_backoff() {
     assert_eq!(TRY_MEM1_CALLS.load(SeqCst), 1);
     assert_eq!(LAST_TRY_MEM1_MASK.load(SeqCst), 0x3);
 }
+
+#[test]
+fn all_cbdb_mode_forwards_full_four_slot_mask_on_75_only() {
+    let _guard = SERIAL.lock().unwrap();
+    reset_mocks();
+    PROFILE_MASK.store(0xF, SeqCst);
+
+    let viewports = [[0, 0, 1920, 1079], [0, 0, 854, 480]];
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    let mut scale = world_scale::WorldScale::default();
+
+    scale.prepare(75, viewports, None);
+    assert_eq!(TRY_MEM1_CALLS.load(SeqCst), 1);
+    assert_eq!(LAST_TRY_MEM1_MASK.load(SeqCst), 0xF);
+    let tv = scale.bind(0, viewports[0], &clear).unwrap();
+    tv.composite();
+    let drc = scale.bind(1, viewports[1], &clear).unwrap();
+    drc.composite();
+    assert_eq!(LAST_BEGIN_MASK_TV.load(SeqCst), 0xF);
+    assert_eq!(LAST_BEGIN_MASK_DRC.load(SeqCst), 0xF);
+    assert_eq!(COMPOSITES.load(SeqCst), 2);
+}
