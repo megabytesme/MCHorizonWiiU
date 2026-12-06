@@ -1,0 +1,34 @@
+# Phase 3 Candidate 1: Zero-Net-Growth Leaf Math & GX2 Terrain `opt-level = 2` Profile.
+#
+# Calibrated against physical Cafe OS loader receipts (`max_codesize = 0x04000000`):
+#   - `phase2-oz`:   expanded_executable_bytes = 47,009,852 B (54,791,424 B RPX subtotal) -> BOOTED
+#   - `phase2-opt2`: expanded_executable_bytes = 47,424,764 B (+414,912 B .text; +439,104 B subtotal)
+#                    -> FAILED in `LiSetupOneRPL(usb_mic)` [80/84] by 1,920 B (`err=-470084`, `160-2200`)
+#
+# Per-crate LTO archive `.text` audit (`build-oz` vs `build-opt2`) showed that `horizon-core`
+# (+170,740 B instantiating + ~140 KiB fat-LTO spillover into `horizon-world`/`mod-vocab`),
+# `horizon-wiiu-loading-host` (+87,924 B instantiating, including +19.5 KiB `drop_glue` + +8.8 KiB
+# `opaque_tiles::Probe`), and `flate2` (+16.1 KiB net with `zlib-rs` + `zip` spillover) caused
+# ~100% of the `.text` bloat.
+#
+# By contrast, the three leaf numeric / GX2 terrain crates shrink slightly at `opt-level = 2`
+# while eliminating PowerPC `+longcall` (`lis + addi + mtctr + bctrl`) indirections in hot math:
+#   - `glam`:                     11,916 B -> 11,660 B  (-256 B)
+#   - `horizon-wiiu-gx2-terrain`:  7,688 B ->  6,992 B  (-696 B inst / -204 B def)
+#   - `horizon-terrain-data`:        756 B ->    928 B  (+172 B)
+#   Combined direct `.text` delta: -780 B inst (-288 B def) -> budgeted at or below `phase2-oz`
+#   (~415 KiB below `phase2-opt2`), bootable standalone without requiring source dead-code pruning.
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.glam]
+opt-level = 2
+
+[profile.release.package.horizon-terrain-data]
+opt-level = 2
+
+[profile.release.package.horizon-wiiu-gx2-terrain]
+opt-level = 2

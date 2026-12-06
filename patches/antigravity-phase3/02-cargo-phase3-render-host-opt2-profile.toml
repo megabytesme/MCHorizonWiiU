@@ -1,0 +1,39 @@
+# Phase 3 Candidate 2: GX2 Render-Host + Leaf Math `opt-level = 2` Profile.
+#
+# Extends Candidate 1 (`glam`, `horizon-terrain-data`, `horizon-wiiu-gx2-terrain`: -780 B net)
+# with `horizon-wiiu-loading-host` (+87,924 B inst / +55,528 B def) while keeping `horizon-core`
+# (+170.7 KiB direct + ~140 KiB fat-LTO worldgen/NBT spillover) and `flate2` at `opt-level = "z"`.
+#
+# PowerPC 750CL (`+longcall`) hot-path savings captured by including `horizon-wiiu-loading-host`:
+#   - `Gx2LoadingPresenter::present_frame::draw_target`: 431 -> 259 calls (-172 `bctrl`s per view,
+#     -344 indirect calls/frame across TV + GamePad; +592 B)
+#   - `Gx2LoadingPresenter::present_frame`:              313 -> 221 calls (-92 calls/frame)
+#   - `Gx2LoadingPresenter::upload_section`:             172 ->  70 calls (-59.3% calls; -6,164 B)
+#   - `SolidDraw::project_prepared`:                       9 ->   2 calls, 273 -> 88 insns (-740 B)
+#   - `fill_terrain_atlas_tiled`:                         22 ->   2 calls, 406 -> 117 insns (-1,156 B)
+#
+# Code-heap budget note (NO uncalibrated headroom assumed):
+#   - Standalone delta vs `phase2-oz` is ~+87.1 KiB (~325 KiB below `phase2-opt2`), which still
+#     sits inside the unmeasured `[81..84]` (`uvc`/`uvd`/`vpadbase`/`vpad`) band above `phase2-oz`.
+#   - Pair this profile with the 1-line `#[cfg(not(target_os = "cafe"))]` guard on
+#     `ExecutionRole::DedicatedServer` in `crates/horizon-client/src/game/runtime/loading_window.rs:376`
+#     (`game::dedicated` + `horizon-server-files` + `horizon-anticheat` = -395,488 B / -386.2 KiB
+#     in `-Oz`) so net `.text` lands ~299 KiB BELOW `phase2-oz` (~714 KiB below `phase2-opt2`) and
+#     passes `tools/phase2_code_heap_audit.py` with ~+300 KiB of proven physical margin.
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.glam]
+opt-level = 2
+
+[profile.release.package.horizon-terrain-data]
+opt-level = 2
+
+[profile.release.package.horizon-wiiu-gx2-terrain]
+opt-level = 2
+
+[profile.release.package.horizon-wiiu-loading-host]
+opt-level = 2
