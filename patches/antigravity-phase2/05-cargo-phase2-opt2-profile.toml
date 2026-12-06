@@ -1,0 +1,27 @@
+# Narrow opt-level=2 Cargo profile for Phase 2 Wii U builds.
+# Keeps horizon-client-render at -Oz (+3.04 MiB .text bloat in phase1-opt2)
+# and targets only hot math/core/terrain/GX2/inflate crates so true physical
+# donor code-heap headroom stays >= 4.0 MiB (budgeted ~5.3+ MiB vs 6.13 MiB -Oz).
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.glam]
+opt-level = 2
+
+[profile.release.package.horizon-core]
+opt-level = 2
+
+[profile.release.package.horizon-terrain-data]
+opt-level = 2
+
+[profile.release.package.horizon-wiiu-gx2-terrain]
+opt-level = 2
+
+[profile.release.package.horizon-wiiu-loading-host]
+opt-level = 2
+
+[profile.release.package.flate2]
+opt-level = 2
