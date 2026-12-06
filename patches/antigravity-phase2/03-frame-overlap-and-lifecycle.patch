@@ -1,0 +1,991 @@
+diff --git a/wiiu/loading_app/main.c b/wiiu/loading_app/main.c
+index 68c9ca0..cf3846c 100644
+--- a/wiiu/loading_app/main.c
++++ b/wiiu/loading_app/main.c
+@@ -1,4 +1,5 @@
+ #include "../audio/audio.h"
++#include "../loading_host/loading_host.h"
+ #include "../loading_host/world_scale.h"
+ 
+ #include <coreinit/debug.h>
+@@ -31,6 +32,7 @@ static uint32_t app_released(void *context)
+ {
+    (void)context;
+    sFocused = 0;
++   horizon_loading_host_drain_overlap();
+    horizon_gx2_world_scale_foreground_released();
+    return 0;
+ }
+@@ -68,6 +70,7 @@ int main(void)
+    OSReport("Horizon Wii U startup: ProcUI callback registration begin\n");
+    ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, app_acquired, NULL, 100);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, app_released, NULL, 100);
++   horizon_loading_host_register_foreground_callbacks();
+    OSReport("Horizon Wii U startup: ProcUI callback registration complete\n");
+ 
+    OSReport("Horizon Wii U startup: Rust app entry begin\n");
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 4db87d1..149a368 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -54,6 +54,7 @@ use horizon_client::{
+ };
+ use horizon_client_platform::cafe_profile::{self, Counter, Span, Stage};
+ use horizon_optifine::cit::Factor;
++use horizon_wiiu_gx2_terrain::rez::RezDrawCounts;
+ use horizon_wiiu_gx2_terrain::{
+     AtlasCellLayout, AtlasCellTerrainVertex, CompactTerrainVertex, HalfTerrainVertex,
+     IndexedTerrainVertex, PreparedTerrainClip, SolidPartSplit, TerrainAtlasLayout,
+@@ -277,6 +278,21 @@ extern "C" {
+         prepare_drc: Option<PrepareDrc>,
+     ) -> i32;
+     fn horizon_loading_host_wait_drc_prepass(tv_submitted: u64) -> bool;
++    fn horizon_loading_host_retire_overlap(retired_pair: *mut u64, wait_ns: *mut u64) -> bool;
++    fn horizon_loading_host_drain_overlap();
++    fn horizon_loading_host_overlap_pending() -> bool;
++    fn horizon_loading_host_present_overlap(
++        draw: unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> i32,
++        context: *mut c_void,
++        rgba: *const f32,
++        opaque_viewports: *const u32,
++        grouped: bool,
++        defer_flip: bool,
++        prepare_drc: Option<PrepareDrc>,
++        retired_pair: *mut u64,
++    ) -> i32;
++    fn horizon_gx2_profile_rez_terrain() -> bool;
++    fn horizon_gx2_profile_frame_overlap() -> bool;
+     fn horizon_loading_host_guarded_hud_available() -> bool;
+     fn horizon_loading_host_guarded_hud_reuse(retired_pair: u64) -> bool;
+     fn horizon_loading_host_present_guarded_hud(
+@@ -341,6 +357,9 @@ extern "C" {
+         info: *mut HorizonGx2TiledAtlasInfo,
+     ) -> i32;
+     fn horizon_gx2_terrain_opaque_db_shader_control(terrain: *const c_void) -> u32;
++    fn horizon_gx2_terrain_enable_rez(terrain: *mut c_void, gfd: *const c_void) -> bool;
++    fn horizon_gx2_terrain_rez_active(terrain: *const c_void) -> bool;
++    fn horizon_gx2_terrain_rez_db_shader_control(terrain: *const c_void) -> u32;
+     fn horizon_gx2_terrain_set_cull_back(terrain: *mut c_void, enabled: bool);
+     fn horizon_gx2_terrain_set_sprite_grid(terrain: *mut c_void, columns: u32, cell_size: u32) -> i32;
+     fn horizon_gx2_terrain_set_legacy_attributes(terrain: *mut c_void, enabled: bool);
+@@ -990,6 +1009,8 @@ struct Terrain<'shader> {
+     native: NonNull<c_void>,
+     encoding: TerrainEncoding,
+     opaque_shader: bool,
++    rez_active: bool,
++    rez_db_shader_control: u32,
+     #[cfg(feature = "gx2-clear-fog")]
+     clear_fog_shader: bool,
+     #[cfg(feature = "gx2-clear-fog")]
+@@ -1049,6 +1070,9 @@ pub struct Gx2LoadingPresenter<'shader> {
+     grouped_opaque_requested: bool,
+     opaque_backcull_requested: bool,
+     tiled_atlas_requested: bool,
++    rez_terrain_requested: bool,
++    rez_pairs: u32,
++    rez_reported_first: bool,
+     solid_section_meta: HashMap<SectionKey, SolidSectionMeta>,
+     visible_solid_scratch: Vec<VisibleSolidDraw>,
+     grouped_solid_pairs: u32,
+@@ -1138,6 +1162,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             "/vol/external01/wiiu/apps/HorizonWiiU/gx2-tiled-atlas.enable",
+         )
+         .is_file();
++        let rez_terrain_requested = unsafe { horizon_gx2_profile_rez_terrain() };
+         Ok(Self {
+             hud_shader,
+             panorama_shader,
+@@ -1164,6 +1189,9 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             grouped_opaque_requested,
+             opaque_backcull_requested,
+             tiled_atlas_requested,
++            rez_terrain_requested,
++            rez_pairs: 0,
++            rez_reported_first: false,
+             solid_section_meta: HashMap::new(),
+             visible_solid_scratch: Vec::new(),
+             grouped_solid_pairs: 0,
+@@ -1324,13 +1352,16 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+     }
+ 
+     fn prepare(&mut self, artwork: CafeLoadingArtwork<'_>) -> Result<(), &'static str> {
+-        // Only the matching foreground reply can publish a planned upload.
++        // Only drain an in-flight overlapped frame if an artwork/surface resource
++        // actually changes below; steady-state gameplay frames retire in Phase 2.
+         #[cfg(feature = "stock-hud-seed")]
+-        {
++        if self.planned_stock_gpu.is_some() {
++            unsafe { horizon_loading_host_drain_overlap() };
+             self.planned_stock_gpu = None;
+         }
+         let outputs = output_dimensions();
+         if outputs.as_ref() != Ok(&self.outputs) {
++            unsafe { horizon_loading_host_drain_overlap() };
+             self.invalidate_tv_terrain_wait_ticket();
+             #[cfg(feature = "gx2-hud-view-lanes")]
+             if HudViewTrial::requested() {
+@@ -1358,6 +1389,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             || self.atlas_revision != Some(atlas.revision)
+             || self.hud.is_none();
+         if new_hud {
++            unsafe { horizon_loading_host_drain_overlap() };
+             self.invalidate_tv_terrain_wait_ticket();
+             #[cfg(feature = "gx2-screen-overlays")]
+             if ScreenOverlayTrial::requested() {
+@@ -1392,6 +1424,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             )
+         });
+         if identity != self.panorama_identity {
++            unsafe { horizon_loading_host_drain_overlap() };
+             self.panorama = None;
+             self.panorama = match artwork.panorama {
+                 Some(faces) => Some(unsafe { Panorama::new(self.panorama_shader, faces) }?),
+@@ -1582,6 +1615,7 @@ impl CafeLoadingPresenter for Gx2LoadingPresenter<'_> {
+         tick: u64,
+         animated_textures: bool,
+     ) -> horizon_client::Result<bool> {
++        unsafe { horizon_loading_host_drain_overlap() };
+         self.retired_pair = 0;
+         let trace = !self.trace_first_present;
+         let trace_iteration = self.trace_loading_iteration;
+@@ -2157,6 +2191,7 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             generation: artwork.hud_generation,
+         })?;
+         if self.cit_generation != Some(artwork.hud_generation) {
++            unsafe { horizon_loading_host_drain_overlap() };
+             if let Some(textures) = artwork.cit_glints.filter(|textures| !textures.is_empty()) {
+                 let _upload = Span::new(Stage::TextureUpload);
+                 let slots = textures
+@@ -2188,6 +2223,7 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             self.cit_generation = Some(artwork.hud_generation);
+         }
+         if self.terrain_generation != Some(artwork.terrain_generation) || self.terrain.is_none() {
++            unsafe { horizon_loading_host_drain_overlap() };
+             let _upload = Span::new(Stage::TextureUpload);
+             self.lightmap = None;
+             let mut layout = TerrainAtlasLayout::for_layers(
+@@ -2264,18 +2300,19 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+                 Ok(NonNull::new(native).ok_or("GX2 terrain returned a null resource")?)
+             };
+             let stock = self.terrain_shader.as_ptr();
+-            let (native, encoding) = if self.centered_light_requested {
+-                match create(unsafe { horizon_loading_host_centered_terrain_gfd() }) {
+-                    Ok(native) => (native, TerrainEncoding::CenteredLight),
++            let (native, encoding, terrain_gfd) = if self.centered_light_requested {
++                let centered_gfd = unsafe { horizon_loading_host_centered_terrain_gfd() };
++                match create(centered_gfd) {
++                    Ok(native) => (native, TerrainEncoding::CenteredLight, centered_gfd),
+                     Err(_) => {
+                         unsafe {
+                             OSReport(c"Horizon GX2 centered light initialization failed, using stock light\n".as_ptr());
+                         }
+-                        (create(stock)?, TerrainEncoding::Stock)
++                        (create(stock)?, TerrainEncoding::Stock, stock)
+                     }
+                 }
+             } else {
+-                (create(stock)?, TerrainEncoding::Stock)
++                (create(stock)?, TerrainEncoding::Stock, stock)
+             };
+             if let Some((tiled_layout, info)) = resolved_tiled {
+                 layout = tiled_layout;
+@@ -2337,9 +2374,32 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+                     );
+                 }
+             }
++            let rez_active = if self.rez_terrain_requested {
++                unsafe { horizon_gx2_terrain_enable_rez(native.as_ptr(), terrain_gfd.cast()) };
++                unsafe { horizon_gx2_terrain_rez_active(native.as_ptr()) }
++            } else {
++                false
++            };
++            let rez_db_shader_control = if rez_active {
++                unsafe { horizon_gx2_terrain_rez_db_shader_control(native.as_ptr()) }
++            } else {
++                0
++            };
++            if self.rez_terrain_requested {
++                unsafe {
++                    OSReport(
++                        c"Horizon GX2 ReZ: active=%u db_shader_control=0x%08x eligible_draws=0 cutout_draws=0\n"
++                            .as_ptr(),
++                        u32::from(rez_active),
++                        rez_db_shader_control,
++                    );
++                }
++            }
+             let mut terrain = Terrain {
+                 native,
+                 opaque_shader,
++                rez_active,
++                rez_db_shader_control,
+                 encoding,
+                 #[cfg(feature = "gx2-clear-fog")]
+                 clear_fog_shader: false,
+@@ -2446,11 +2506,14 @@ impl CafeGameBackend for Gx2LoadingPresenter<'_> {
+             self.terrain_animation.reset();
+             self.grouped_solid_pairs = 0;
+             self.grouped_solid_reported_first = false;
++            self.rez_pairs = 0;
++            self.rez_reported_first = false;
+             self.clear_native_sections();
+         }
+         if let Some(residents) = self.resident_animations.as_mut() {
+             residents.artwork_tick(artwork.terrain_animation_tick);
+         } else if let Some(tick) = artwork.terrain_animation_tick {
++            unsafe { horizon_loading_host_drain_overlap() };
+             let terrain = self.terrain.as_ref().ok_or("GX2 terrain is not prepared")?;
+             let layout = self.terrain_atlas.as_ref().ok_or("GX2 terrain atlas is not prepared")?;
+             self.terrain_animation.update(
+@@ -2583,11 +2646,16 @@ impl Gx2LoadingPresenter<'_> {
+             return;
+         }
+         let _wait = Span::new(Stage::TerrainWait);
+-        unsafe { horizon_gx2_terrain_wait_idle() };
++        if unsafe { horizon_loading_host_overlap_pending() } {
++            unsafe { horizon_loading_host_drain_overlap() };
++        } else {
++            unsafe { horizon_gx2_terrain_wait_idle() };
++        }
+         self.finish_retired_after_wait();
+     }
+ 
+     fn clear_native_sections(&mut self) {
++        unsafe { horizon_loading_host_drain_overlap() };
+         self.invalidate_solid_lists();
+         if let Some(probe) = &mut self.opaque_tiles {
+             probe.clear();
+@@ -2953,6 +3021,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+     fn resize(&mut self, _width: u32, _height: u32) {
+         let outputs = output_dimensions();
+         if outputs.as_ref() != Ok(&self.outputs) {
++            unsafe { horizon_loading_host_drain_overlap() };
+             self.reset_solid_list_surface();
+         }
+         // The hosted loop polls the viewport before input and every draw.
+@@ -2983,6 +3052,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         }
+     }
+     fn release_surface(&mut self) {
++        unsafe { horizon_loading_host_drain_overlap() };
+         #[cfg(feature = "stock-hud-seed")]
+         {
+             self.planned_stock_gpu = None;
+@@ -3012,6 +3082,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         self.cit_generation = None;
+     }
+     fn recreate_surface(&mut self) -> horizon_client::Result<()> {
++        unsafe { horizon_loading_host_drain_overlap() };
+         self.reset_solid_list_surface();
+         if let Some(census) = &mut self.solid_list_census {
+             census.invalidate();
+@@ -3038,12 +3109,70 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+     fn present_frame(&mut self, frame: &Frame<'_>) -> horizon_client::Result<bool> {
+         // The capture callback clears this request while drawing its output.
+         let screenshot_pending = self.screenshot_requested.is_some();
+-        let prior_pair = std::mem::take(&mut self.retired_pair);
++        let mut prior_pair = std::mem::take(&mut self.retired_pair);
+         let old_resolution = self.world_scale.resolution();
+         #[cfg(feature = "gx2-hud-view-lanes")]
+         let view_hud_requested = HudViewTrial::requested();
+         #[cfg(not(feature = "gx2-hud-view-lanes"))]
+         let view_hud_requested = false;
++
++        // Phase 1: Pure CPU preparation runs BEFORE retiring any prior overlapped
++        // frame so CPU geometry/lightmap prep overlaps with Latte executing frame N-1.
++        self.last_frame_partial = false;
++        self.frame_work.terrain_sections = [0; 2];
++        self.frame_work.terrain_camera = (!frame.title).then(|| frame.camera.to_array());
++        self.frame_work.omitted_pass_mask = 0;
++        let crumbling_overflow = !frame.title && self.crumbling.prepare(frame.entities);
++        let hand_partial = !frame.title && self.models.prepare_hand(frame);
++        let models = if frame.title {
++            hand::Coverage::default()
++        } else {
++            self.models.prepare_world(frame)
++        };
++        let world_partial = models.world_partial || !frame.glowing.is_empty();
++        let prepared_lightmap = self
++            .terrain
++            .as_ref()
++            .filter(|_| {
++                !frame.title && (!self.sections.is_empty() || !self.precipitation.is_empty() || !frame.weather.is_empty())
++            })
++            .map(|_| {
++                horizon_client::gfx::stock_lightmap_pixels(
++                    &frame.sky,
++                    frame.darkness.1,
++                    (self.gamma - frame.darkness.0).max(0.0),
++                    frame.night_vision,
++                    frame.block_flicker,
++                    frame.boss_darken,
++                )
++            });
++
++        // Phase 2: Retire any pending overlapped frame BEFORE mutating any GPU-read
++        // buffer (terrain atlas, lightmap, HUD, precipitation/lightning/border,
++        // world_scale targets, or retired terrain sections).
++        let mut overlap_retired_pair = 0u64;
++        let mut overlap_wait_ns = 0u64;
++        let mut overlap_gpu_sample: Option<CafeGpuSample> = None;
++        let overlap_hard_barrier = frame.title
++            || self.terrain.is_none()
++            || screenshot_pending
++            || view_hud_requested
++            || !unsafe { horizon_loading_host_guarded_hud_available() };
++        if overlap_hard_barrier {
++            unsafe { horizon_loading_host_drain_overlap() };
++        } else {
++            let _ = unsafe {
++                horizon_loading_host_retire_overlap(&mut overlap_retired_pair, &mut overlap_wait_ns)
++            };
++            if overlap_retired_pair != 0 {
++                prior_pair = overlap_retired_pair;
++                let mut sample = CafeGpuSample::default();
++                if unsafe { horizon_gx2_profile_take_gpu_sample(&mut sample) } {
++                    overlap_gpu_sample = Some(sample);
++                }
++            }
++        }
++
+         #[cfg(feature = "gx2-hud-view-lanes")]
+         let view_hud = {
+             if !view_hud_requested {
+@@ -3084,19 +3213,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             };
+         let use_guarded_upload = guarded_hud && self.screenshot_requested.is_none()
+             && unsafe { horizon_loading_host_guarded_hud_reuse(prior_pair) };
+-        self.last_frame_partial = false;
+-        self.frame_work.terrain_sections = [0; 2];
+-        self.frame_work.terrain_camera = (!frame.title).then(|| frame.camera.to_array());
+-        self.frame_work.omitted_pass_mask = 0;
++
++        // Phase 3: GPU-read buffer mutations (safe: prior frame positively retired).
+         self.update_resident_animations()?;
+-        let crumbling_overflow = !frame.title && self.crumbling.prepare(frame.entities);
+-        let hand_partial = !frame.title && self.models.prepare_hand(frame);
+-        let models = if frame.title {
+-            hand::Coverage::default()
+-        } else {
+-            self.models.prepare_world(frame)
+-        };
+-        let world_partial = models.world_partial || !frame.glowing.is_empty();
+         let lightning_partial = !frame.title
+             && if self.terrain.is_some() {
+                 self.lightning.prepare(frame.lightning.bolts, frame.camera.to_array())
+@@ -3171,6 +3290,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             visgraph_samples: [cave_visibility::OutputCull; 2],
+             grouped_samples: [GroupedSolidOutputSample; 2],
+             grouped_active: bool,
++            rez_counts: RezDrawCounts,
+             solid_list_census: Option<solid_list_census::Pair>,
+             solid_lists: Option<solid_lists::Frame>,
+             half_usage: Option<HalfUsage>,
+@@ -3941,6 +4061,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                             .opaque_shader_indices
+                             .saturating_add(out_sample.opaque_quads * 6);
+                     }
++                    if draw.presenter.terrain.as_ref().is_some_and(|t| t.rez_active) {
++                        draw.rez_counts.record(true, false, false, true, out_sample.cutout_draws);
++                    }
+                     draw.grouped_samples[index] = out_sample;
+                 } else {
+                     let sections = &draw.presenter.sections;
+@@ -4081,7 +4204,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         }
+                     }
+                     if unsafe {
+-                        if let Some(ranges) = ranges {
++                        if let Some(ref ranges) = ranges {
+                             horizon_gx2_terrain_draw_bound_solid_ranges(
+                                 terrain.as_ptr(),
+                                 section.native.as_ptr(),
+@@ -4124,6 +4247,10 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     if near_bound {
+                         draw.near_fog_indices[index] += submitted_indices;
+                     }
++                    if draw.presenter.terrain.as_ref().is_some_and(|t| t.rez_active) {
++                        let draw_calls = ranges.as_ref().map_or(1u32, |r| r.len as u32);
++                        draw.rez_counts.record(true, false, opaque_only, !section.opaque_only, draw_calls);
++                    }
+                     if let Some(usage) = &mut draw.half_usage {
+                         if section.half_layout == Some(usage.layout) {
+                             usage.draws[index] = usage.draws[index].saturating_add(1);
+@@ -4431,21 +4558,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             }
+             0
+         }
+-        if let Some(terrain) = self
+-            .terrain
+-            .as_ref()
+-            .filter(|_| {
+-                !frame.title && (!self.sections.is_empty() || !self.precipitation.is_empty())
+-            })
+-        {
+-            let pixels = horizon_client::gfx::stock_lightmap_pixels(
+-                &frame.sky,
+-                frame.darkness.1,
+-                (self.gamma - frame.darkness.0).max(0.0),
+-                frame.night_vision,
+-                frame.block_flicker,
+-                frame.boss_darken,
+-            );
++        if let (Some(terrain), Some(pixels)) = (self.terrain.as_ref(), prepared_lightmap) {
+             if self.lightmap.as_ref() != Some(&pixels) {
+                 let _upload = Span::new(Stage::TextureUpload);
+                 // WHB FinishRender waited for all consumers of the preceding frame.
+@@ -4489,21 +4602,6 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             }
+         }
+         self.models.begin_frame(unsafe { horizon_gx2_profile_shared_model_uploads() });
+-        let uploaded_hud = if !use_guarded_upload
+-            && !unsafe { horizon_gx2_profile_shared_hud_upload() }
+-        {
+-            None
+-        } else {
+-            // The preceding WHB finish retired both outputs. No world draw
+-            // from this frame has used the shared atlas or HUD buffer yet.
+-            self.finish_retired_after_wait();
+-            let hud = self.hud.as_mut().ok_or("GX2 HUD presenter is not prepared")?;
+-            let _upload = Span::new(Stage::TextureUpload);
+-            Some(
+-                unsafe { hud.upload_batch_after_wait(frame.hud, self.layout, frame.ticks) }
+-                    .map_err(hud_error_message)?,
+-            )
+-        };
+         // A scaled composite fully writes its rectangle before the HUD. Only
+         // the actual native allocation, rather than the requested scale, can
+         // promise that overwrite. The host validates it against each output.
+@@ -4521,6 +4619,53 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         let grouped_present = !frame.title
+             && self.terrain.is_some()
+             && unsafe { horizon_gx2_profile_grouped_present(self.screenshot_requested.is_some()) };
++        #[cfg(feature = "gx2-screen-overlays")]
++        let overlap_blocked_by_screen = scaled_world
++            && !frame.title
++            && !frame.screen.is_empty()
++            && self.terrain.is_some()
++            && self.screenshot_requested.is_none()
++            && !view_hud_requested
++            && !grouped_present
++            && ScreenOverlayTrial::requested()
++            && !scaled_color_clear_enabled();
++        #[cfg(not(feature = "gx2-screen-overlays"))]
++        let overlap_blocked_by_screen = false;
++        let frame_overlap_active = !frame.title
++            && self.terrain.is_some()
++            && !screenshot_pending
++            && !view_hud_requested
++            && !guarded_hud
++            && !overlap_blocked_by_screen
++            && !scaled_color_clear_enabled()
++            && unsafe {
++                horizon_gx2_profile_frame_overlap()
++                    && horizon_loading_host_guarded_hud_available()
++            };
++        let uploaded_hud = if !use_guarded_upload
++            && !frame_overlap_active
++            && !unsafe { horizon_gx2_profile_shared_hud_upload() }
++        {
++            None
++        } else {
++            // In overlap mode, if this is the bootstrap frame (no prior overlapped
++            // submission was retired above), prove retirement before writing HUD.
++            if frame_overlap_active
++                && overlap_retired_pair == 0
++                && !unsafe { horizon_loading_host_guarded_hud_reuse(prior_pair) }
++            {
++                unsafe { horizon_gx2_terrain_wait_idle() };
++            }
++            // The preceding frame has positively retired both outputs. No world
++            // draw from this frame has used the shared atlas or HUD buffer yet.
++            self.finish_retired_after_wait();
++            let hud = self.hud.as_mut().ok_or("GX2 HUD presenter is not prepared")?;
++            let _upload = Span::new(Stage::TextureUpload);
++            Some(
++                unsafe { hud.upload_batch_after_wait(frame.hud, self.layout, frame.ticks) }
++                    .map_err(hud_error_message)?,
++            )
++        };
+         let per_output_terrain_waits = uploaded_hud.is_none();
+         #[cfg(feature = "gx2-screen-overlays")]
+         let screen_trial = scaled_world
+@@ -4651,6 +4796,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             && !prepared_solid_frustum && !self.solid_draw_plan_enabled && !self.half_position_requested
+             && !self.retry_world_scale && self.opaque_tiles.is_none() && cave_sample.is_none()
+             && !self.grouped_opaque_requested && !self.opaque_backcull_requested
++            && !self.rez_terrain_requested && !frame_overlap_active
+             && !self.visgraph_culler.enabled()
+             && self.world_scale.resolution().is_some_and(|resolution| {
+                 resolution.requested_scale == 75 && resolution.effective_scale == 75
+@@ -4705,6 +4851,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             visgraph_samples: Default::default(),
+             grouped_samples: Default::default(),
+             grouped_active: false,
++            rez_counts: RezDrawCounts::default(),
+             solid_list_census,
+             solid_lists,
+             half_usage,
+@@ -4739,7 +4886,18 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     draw_target, context, &clear, retired_pair, screen_can_preupload,
+                 );
+             }
+-            if solid_lists_active {
++            if frame_overlap_active {
++                horizon_loading_host_present_overlap(
++                    draw_target,
++                    context,
++                    clear.as_ptr(),
++                    opaque_viewports,
++                    grouped_present,
++                    defer_flip,
++                    prepare_drc,
++                    retired_pair,
++                )
++            } else if solid_lists_active {
+                 horizon_loading_host_present_solid_lists(draw_target, context, clear.as_ptr(), list_uses_ptr)
+             } else if guarded_hud || tv_wait_mode != 0 {
+                 horizon_loading_host_present_guarded_hud(
+@@ -4785,6 +4943,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         let visgraph_samples = draw.visgraph_samples;
+         let grouped_samples = draw.grouped_samples;
+         let grouped_active = draw.grouped_active;
++        let rez_counts = draw.rez_counts;
+         let solid_list_sample = draw.solid_list_census.take();
+         let solid_lists = draw.solid_lists.take();
+         let half_usage = draw.half_usage.take();
+@@ -4813,6 +4972,24 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             self.invalidate_solid_lists();
+         }
+         if host == 0 && outputs == 3 && draw_result.is_ok() {
++            if let Some(terrain) = self.terrain.as_ref().filter(|t| t.rez_active) {
++                if rez_counts.eligible_draws > 0 {
++                    self.rez_pairs = self.rez_pairs.wrapping_add(1);
++                    if !self.rez_reported_first || self.rez_pairs.is_multiple_of(120) {
++                        self.rez_reported_first = true;
++                        unsafe {
++                            OSReport(
++                                c"Horizon GX2 ReZ: active=%u db_shader_control=0x%08x eligible_draws=%u cutout_draws=%u\n"
++                                    .as_ptr(),
++                                1u32,
++                                terrain.rez_db_shader_control,
++                                rez_counts.eligible_draws,
++                                rez_counts.cutout_draws,
++                            );
++                        }
++                    }
++                }
++            }
+             if let Some(half) = half_usage {
+                 unsafe {
+                     OSReport(
+@@ -4911,13 +5088,16 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         self.frame_work.presented = [outputs & 1 != 0, outputs & 2 != 0];
+         let mut gpu_sample = CafeGpuSample::default();
+         self.frame_work.gpu_sample =
+-            unsafe { horizon_gx2_profile_take_gpu_sample(&mut gpu_sample) }.then_some(gpu_sample);
++            unsafe { horizon_gx2_profile_take_gpu_sample(&mut gpu_sample) }
++                .then_some(gpu_sample)
++                .or(overlap_gpu_sample);
+         self.frame_work.submission = elapsed;
+         self.frame_work.hud_wait = Duration::from_nanos(profile.hud_wait_ns);
+         self.frame_work.gpu_wait = Duration::from_nanos(
+             profile
+                 .terrain_wait_ns
+                 .saturating_add(profile.hud_wait_ns)
++                .saturating_add(overlap_wait_ns)
+                 .saturating_add(unsafe { horizon_loading_host_last_wait_ns() }),
+         );
+         if GX2_PROFILE_ENABLED {
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index 478d9cb..b6d0025 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -115,6 +115,7 @@ int horizon_loading_host_dimensions(uint32_t dimensions[4])
+ int horizon_loading_host_read_rgba(uint32_t target, uint8_t *out, size_t length)
+ {
+    if (!out || target > 1) return -1;
++   horizon_loading_host_drain_overlap();
+    GX2ColorBuffer *color = target == 0 ? WHBGfxGetTVColourBuffer() : WHBGfxGetDRCColourBuffer();
+    if (!color || !color->surface.image) return -2;
+    GX2Surface *src = &color->surface;
+@@ -273,6 +274,123 @@ static OSTime drain_guarded_commands(void)
+    return drain_guarded_commands_through(0);
+ }
+ 
++typedef struct {
++   bool pending;
++   bool gpu_sample;
++   uint32_t outputs;
++   OSTime submitted;
++   uint32_t overlapped_frames;
++   uint32_t timestamp_waits;
++   uint32_t fallback_drains;
++   uint32_t forced_drains;
++   bool reported_active;
++} HorizonOverlapState;
++
++static HorizonOverlapState overlap_state;
++
++static bool overlap_retire_internal(uint64_t *retired_pair, uint64_t *wait_ns, bool force_draw_done)
++{
++   if (retired_pair) *retired_pair = 0;
++   if (wait_ns) *wait_ns = 0;
++   if (!overlap_state.pending) return true;
++
++   const OSTime target = overlap_state.submitted;
++   const bool gpu_sample = overlap_state.gpu_sample;
++   const uint32_t outputs = overlap_state.outputs;
++   const OSTime start = OSGetTime();
++   const uint64_t profile_stamp = horizon_gx2_profile_stamp();
++
++   bool verified = false;
++   if (!force_draw_done && target > 0 && ProcUIInForeground()) {
++      const OSTime current_submitted = GX2GetLastSubmittedTimeStamp();
++      const OSTime wait_target = current_submitted > target ? current_submitted : target;
++      const BOOL waited = GX2WaitTimeStamp(wait_target);
++      const OSTime retired = GX2GetRetiredTimeStamp();
++      const OSTime after_submitted = GX2GetLastSubmittedTimeStamp();
++      verified = waited && after_submitted >= wait_target && retired >= after_submitted;
++      if (verified) {
++         ++overlap_state.timestamp_waits;
++      }
++   }
++   if (!verified) {
++      if (force_draw_done) ++overlap_state.forced_drains;
++      else ++overlap_state.fallback_drains;
++      const OSTime pre_sub = GX2GetLastSubmittedTimeStamp();
++      if (force_draw_done && target > 0 && pre_sub >= target &&
++          GX2GetRetiredTimeStamp() >= pre_sub) {
++         verified = true;
++      } else {
++         drain_guarded_commands_through(target);
++         const OSTime after_submitted = GX2GetLastSubmittedTimeStamp();
++         verified = after_submitted >= target && GX2GetRetiredTimeStamp() >= after_submitted;
++      }
++   }
++   const OSTime elapsed = OSGetTime() - start;
++   horizon_gx2_profile_end(GX2_PROFILE_FINISH, profile_stamp);
++   if (wait_ns) *wait_ns = OSTicksToNanoseconds(elapsed);
++
++   overlap_state.pending = false;
++   overlap_state.submitted = 0;
++   overlap_state.gpu_sample = false;
++   overlap_state.outputs = 0;
++
++   if (gpu_sample) {
++      horizon_gx2_profile_gpu_finish(outputs);
++   }
++   if (verified && retired_pair) {
++      const OSTime final_sub = GX2GetLastSubmittedTimeStamp();
++      *retired_pair = (uint64_t)(final_sub > 0 ? final_sub : target);
++   }
++   return verified;
++}
++
++bool horizon_loading_host_retire_overlap(uint64_t *retired_pair, uint64_t *wait_ns)
++{
++   return overlap_retire_internal(retired_pair, wait_ns, false);
++}
++
++void horizon_loading_host_drain_overlap(void)
++{
++   (void)overlap_retire_internal(NULL, NULL, true);
++}
++
++bool horizon_loading_host_overlap_pending(void)
++{
++   return overlap_state.pending;
++}
++
++static uint32_t overlap_release_callback(void *context)
++{
++   (void)context;
++   horizon_loading_host_drain_overlap();
++   return 0;
++}
++
++void horizon_loading_host_register_foreground_callbacks(void)
++{
++   static bool registered;
++   if (registered) return;
++   registered = true;
++   /* Flanking WHBGfx's priority-100 release callback ensures pending overlapped
++    * commands retire before WHB frees scan/MEM1 targets in either order. */
++   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_callback, NULL, 150);
++   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_callback, NULL, 50);
++}
++
++static void report_overlap_receipt(bool grouped)
++{
++   if (!overlap_state.reported_active || (overlap_state.overlapped_frames % 120u) == 0u) {
++      overlap_state.reported_active = true;
++      OSReport("Horizon GX2 frame overlap: active=1 grouped=%u overlapped_frames=%u "
++               "timestamp_waits=%u fallback_drains=%u forced_drains=%u\n",
++               (unsigned)grouped,
++               overlap_state.overlapped_frames,
++               overlap_state.timestamp_waits,
++               overlap_state.fallback_drains,
++               overlap_state.forced_drains);
++   }
++}
++
+ enum GroupedDisposition {
+    GROUPED_KEYBOARD,
+    GROUPED_LATE_KEYBOARD,
+@@ -416,11 +534,12 @@ static void maybe_tv_post_submit_flush(void)
+ static int present_grouped(HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
+                             const uint32_t opaque_viewports[8], uint64_t *retired_pair,
+                             bool *verified_finish, HorizonLoadingPrepareDrc prepare_drc,
+-                            const HorizonLoadingDrcOverlap *drc_overlap)
++                            const HorizonLoadingDrcOverlap *drc_overlap, bool allow_overlap)
+ {
+    last_outputs = 0;
+    last_wait_ns = 0;
+    if (!draw || !rgba) return -1;
++   if (overlap_state.pending) horizon_loading_host_drain_overlap();
+    if (!ProcUIInForeground()) {
+       report_grouped(GROUPED_BACKGROUND, "foreground unavailable, no publication");
+       return HORIZON_LOADING_RETRY_FLIP;
+@@ -542,6 +661,41 @@ static int present_grouped(HorizonLoadingDrawTarget draw, void *context, const f
+    stamp = horizon_gx2_profile_stamp();
+    const OSTime before_finish = GX2GetLastSubmittedTimeStamp();
+    const OSTime finish_start = OSGetTime();
++   if (allow_overlap && !sample && !verified_finish &&
++       ProcUIInForeground() && !horizon_swkbd_is_open()) {
++      GX2SwapScanBuffers();
++      GX2Flush();
++      horizon_gx2_profile_deadline_sample(GX2_DEADLINE_POSTED);
++      const OSTime overlap_submitted = GX2GetLastSubmittedTimeStamp();
++      GX2SetTVEnable(TRUE);
++      GX2SetDRCEnable(TRUE);
++      const OSTime finish_ticks = OSGetTime() - finish_start;
++      horizon_gx2_profile_end(GX2_PROFILE_FINISH, stamp);
++      if (overlap_submitted > 0 && overlap_submitted > before_finish &&
++          overlap_submitted >= tv_submitted &&
++          ProcUIInForeground() && !horizon_swkbd_is_open()) {
++         overlap_state.pending = true;
++         overlap_state.submitted = overlap_submitted;
++         overlap_state.gpu_sample = gpu_sample;
++         overlap_state.outputs = 3;
++         ++overlap_state.overlapped_frames;
++         if (retired_pair) *retired_pair = 0;
++         last_wait_ns = OSTicksToNanoseconds(flip_wait + finish_ticks);
++         last_outputs = 3;
++         horizon_gx2_profile_outputs(last_outputs, dimensions);
++         ++completed_presents;
++         horizon_gx2_profile_count(GX2_PROFILE_PRESENTED, 1);
++         if (flushed_early) {
++            horizon_gx2_profile_render_tail_accepted(before_finish, overlap_submitted);
++            report_grouped(GROUPED_EARLY_FLUSH, "submitted render commands before the prior scan wait");
++         }
++         report_overlap_receipt(true);
++         return 0;
++      }
++      report_grouped(GROUPED_FINISH_UNVERIFIED, "overlap swap timestamp unverified, draining synchronously");
++      return reject_grouped(flip_wait + finish_ticks, tv_submitted, gpu_sample, dimensions,
++                            HORIZON_LOADING_RETRY_FLIP, verified_finish);
++   }
+    if (sample) grouped_finish_observed(sample);
+    else WHBGfxFinishRender();
+    const OSTime waited = flip_wait + OSGetTime() - finish_start;
+@@ -582,7 +736,7 @@ int horizon_loading_host_present_grouped(HorizonLoadingDrawTarget draw, void *co
+                                           const float rgba[4], const uint32_t opaque_viewports[8],
+                                           HorizonLoadingPrepareDrc prepare_drc)
+ {
+-   return present_grouped(draw, context, rgba, opaque_viewports, NULL, NULL, prepare_drc, NULL);
++   return present_grouped(draw, context, rgba, opaque_viewports, NULL, NULL, prepare_drc, NULL, false);
+ }
+ 
+ static int discard_guarded_pair(OSTime flip_wait, bool gpu_sample, const uint32_t dimensions[4])
+@@ -663,18 +817,21 @@ static OSTime retire_solid_lists(HorizonGx2SolidListUses *uses, OSTime before_fi
+ static int present_with_clear(HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
+                               const uint32_t opaque_viewports[8], bool defer_flip,
+                               uint64_t *retired_pair, bool *verified_finish,
+-                              bool scaled_color_only, HorizonGx2SolidListUses *solid_lists)
++                              bool scaled_color_only, HorizonGx2SolidListUses *solid_lists,
++                              bool allow_overlap)
+ {
+    last_outputs = 0;
+    last_wait_ns = 0;
+    if (!draw || !rgba) return -1;
+-   if (scaled_color_only && !ProcUIInForeground()) return HORIZON_LOADING_RETRY_FLIP;
++   if (overlap_state.pending) horizon_loading_host_drain_overlap();
++   if ((scaled_color_only || allow_overlap) && !ProcUIInForeground()) return HORIZON_LOADING_RETRY_FLIP;
+    uint32_t dimensions[4];
+    if (horizon_loading_host_dimensions(dimensions) != 0) return -4;
+    // The SDK keyboard owns a separate overlay pipeline. Keep its established
+    // presentation ordering and depth/stencil setup while it is open.
+-   const bool keyboard_open = (opaque_viewports || defer_flip || scaled_color_only)
++   const bool keyboard_open = (opaque_viewports || defer_flip || scaled_color_only || allow_overlap)
+       && horizon_swkbd_is_open();
++   allow_overlap = allow_overlap && !keyboard_open && ProcUIInForeground();
+    const bool color_only = scaled_color_only && !keyboard_open;
+    defer_flip = defer_flip && !keyboard_open && ProcUIInForeground();
+    const bool may_omit_clear = opaque_viewports && !keyboard_open;
+@@ -741,9 +898,44 @@ static int present_with_clear(HorizonLoadingDrawTarget draw, void *context, cons
+    horizon_gx2_profile_deadline_ready(false);
+    const bool has_list_use = solid_lists && (solid_lists->queued_after[0] || solid_lists->queued_after[1]);
+    const bool inspect_retirement = solid_lists && solid_lists->check_when_unused;
+-   const OSTime before_finish = (retired_pair || has_list_use || inspect_retirement)
++   const OSTime before_finish = (retired_pair || has_list_use || inspect_retirement || allow_overlap)
+       ? GX2GetLastSubmittedTimeStamp() : 0;
+    const OSTime finish_start = OSGetTime();
++   if (allow_overlap && result == 0 && last_outputs == 3 && !solid_lists && !verified_finish &&
++       ProcUIInForeground() && !horizon_swkbd_is_open()) {
++      GX2SwapScanBuffers();
++      GX2Flush();
++      horizon_gx2_profile_deadline_sample(GX2_DEADLINE_POSTED);
++      const OSTime overlap_submitted = GX2GetLastSubmittedTimeStamp();
++      GX2SetTVEnable(TRUE);
++      GX2SetDRCEnable(TRUE);
++      const OSTime finish_ticks = OSGetTime() - finish_start;
++      horizon_gx2_profile_end(GX2_PROFILE_FINISH, stamp);
++      if (overlap_submitted > 0 && overlap_submitted > before_finish &&
++          ProcUIInForeground() && !horizon_swkbd_is_open()) {
++         overlap_state.pending = true;
++         overlap_state.submitted = overlap_submitted;
++         overlap_state.gpu_sample = gpu_sample;
++         overlap_state.outputs = last_outputs;
++         ++overlap_state.overlapped_frames;
++         if (retired_pair) *retired_pair = 0;
++         last_wait_ns = OSTicksToNanoseconds(flip_wait + finish_ticks);
++         horizon_gx2_profile_outputs(last_outputs, dimensions);
++         ++completed_presents;
++         horizon_gx2_profile_count(GX2_PROFILE_PRESENTED, 1);
++         report_overlap_receipt(false);
++         return 0;
++      }
++      /* Timestamp did not advance or foreground lost: fall back to full drain. */
++      const OSTime drain_ticks = drain_guarded_commands_through(before_finish);
++      last_wait_ns = OSTicksToNanoseconds(flip_wait + finish_ticks + drain_ticks);
++      if (retired_pair) *retired_pair = 0;
++      horizon_gx2_profile_outputs(last_outputs, dimensions);
++      if (gpu_sample) horizon_gx2_profile_gpu_finish(last_outputs);
++      ++completed_presents;
++      horizon_gx2_profile_count(GX2_PROFILE_PRESENTED, 1);
++      return 0;
++   }
+    WHBGfxFinishRender();
+    last_wait_ns = OSTicksToNanoseconds(flip_wait + OSGetTime() - finish_start);
+    horizon_gx2_profile_end(GX2_PROFILE_FINISH, stamp);
+@@ -798,7 +990,7 @@ static int present_with_clear(HorizonLoadingDrawTarget draw, void *context, cons
+ int horizon_loading_host_present_with_clear(HorizonLoadingDrawTarget draw, void *context,
+                                             const float rgba[4], const uint32_t opaque_viewports[8])
+ {
+-   return present_with_clear(draw, context, rgba, opaque_viewports, false, NULL, NULL, false, NULL);
++   return present_with_clear(draw, context, rgba, opaque_viewports, false, NULL, NULL, false, NULL, false);
+ }
+ 
+ int horizon_loading_host_present_solid_lists(HorizonLoadingDrawTarget draw, void *context,
+@@ -806,19 +998,39 @@ int horizon_loading_host_present_solid_lists(HorizonLoadingDrawTarget draw, void
+ {
+    if (!uses) return -1;
+    *uses = (HorizonGx2SolidListUses){.check_when_unused = uses->check_when_unused};
+-   return present_with_clear(draw, context, rgba, NULL, false, NULL, NULL, false, uses);
++   return present_with_clear(draw, context, rgba, NULL, false, NULL, NULL, false, uses, false);
+ }
+ 
+ int horizon_loading_host_present_deferred_flip(HorizonLoadingDrawTarget draw, void *context,
+                                                const float rgba[4], const uint32_t opaque_viewports[8])
+ {
+-   return present_with_clear(draw, context, rgba, opaque_viewports, true, NULL, NULL, false, NULL);
++   return present_with_clear(draw, context, rgba, opaque_viewports, true, NULL, NULL, false, NULL, false);
+ }
+ 
+ int horizon_loading_host_present_scaled_color(HorizonLoadingDrawTarget draw, void *context,
+                                                const float rgba[4], bool defer_flip)
+ {
+-   return present_with_clear(draw, context, rgba, NULL, defer_flip, NULL, NULL, true, NULL);
++   return present_with_clear(draw, context, rgba, NULL, defer_flip, NULL, NULL, true, NULL, false);
++}
++
++int horizon_loading_host_present_overlap(
++   HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
++   const uint32_t opaque_viewports[8], bool grouped, bool defer_flip,
++   HorizonLoadingPrepareDrc prepare_drc, uint64_t *retired_pair)
++{
++   if (retired_pair) *retired_pair = 0;
++   if (overlap_state.pending) horizon_loading_host_drain_overlap();
++   if (!ProcUIInForeground()) return HORIZON_LOADING_RETRY_FLIP;
++   if (horizon_swkbd_is_open()) {
++      return present_with_clear(draw, context, rgba, opaque_viewports, false,
++                                retired_pair, NULL, false, NULL, false);
++   }
++   if (grouped) {
++      return present_grouped(draw, context, rgba, opaque_viewports, retired_pair,
++                             NULL, prepare_drc, NULL, true);
++   }
++   return present_with_clear(draw, context, rgba, opaque_viewports, defer_flip,
++                             retired_pair, NULL, false, NULL, true);
+ }
+ 
+ #ifdef HORIZON_GX2_SCREEN_OVERLAYS
+@@ -835,7 +1047,7 @@ int horizon_loading_host_present_screen_overlays(
+    }
+    bool verified_finish = false;
+    const int result =
+-      present_with_clear(draw, context, rgba, NULL, false, retired_pair, &verified_finish, false, NULL);
++      present_with_clear(draw, context, rgba, NULL, false, retired_pair, &verified_finish, false, NULL, false);
+    // A scan wait timeout already drained through discard_guarded_pair. An
+    // early error still must retire any pre-frame atlas/geometry invalidation.
+    if (prepublished && !verified_finish && result != HORIZON_LOADING_RETRY_FLIP)
+@@ -851,8 +1063,8 @@ int horizon_loading_host_present_guarded_hud(
+    if (!retired_pair) return -1;
+    *retired_pair = 0;
+    if (!horizon_loading_host_guarded_hud_available())
+-      return present_with_clear(draw, context, rgba, NULL, false, NULL, NULL, false, NULL);
+-   return present_with_clear(draw, context, rgba, NULL, defer_flip, retired_pair, NULL, false, NULL);
++      return present_with_clear(draw, context, rgba, NULL, false, NULL, NULL, false, NULL, false);
++   return present_with_clear(draw, context, rgba, NULL, defer_flip, retired_pair, NULL, false, NULL, false);
+ }
+ 
+ #ifdef HORIZON_GX2_HUD_VIEW_LANES
+@@ -883,15 +1095,15 @@ int horizon_loading_host_present_view_hud(
+    if (!active_lanes) {
+       // No lane owner needs a retirement handoff on the direct path.
+       return foreground
+-         ? present_with_clear(draw, context, rgba, NULL, false, retired_pair, NULL, false, NULL)
++         ? present_with_clear(draw, context, rgba, NULL, false, retired_pair, NULL, false, NULL, false)
+          : HORIZON_LOADING_RETRY_FLIP;
+    }
+ 
+    // Every return from either active present path must go through seal.
+    bool verified_finish = false;
+    const int result = !foreground ? HORIZON_LOADING_RETRY_FLIP : grouped
+-      ? present_grouped(draw, context, rgba, NULL, retired_pair, &verified_finish, prepare_drc, drc_overlap)
+-      : present_with_clear(draw, context, rgba, NULL, false, retired_pair, &verified_finish, false, NULL);
++      ? present_grouped(draw, context, rgba, NULL, retired_pair, &verified_finish, prepare_drc, drc_overlap, false)
++      : present_with_clear(draw, context, rgba, NULL, false, retired_pair, &verified_finish, false, NULL, false);
+    if (!horizon_gx2_hud_view_lanes_seal(active_lanes, *retired_pair)) {
+       if (!verified_finish) drain_guarded_commands();
+       horizon_gx2_hud_view_lanes_finish_verified(active_lanes);
+diff --git a/wiiu/loading_host/loading_host.h b/wiiu/loading_host/loading_host.h
+index 418f473..7a01928 100644
+--- a/wiiu/loading_host/loading_host.h
++++ b/wiiu/loading_host/loading_host.h
+@@ -42,6 +42,24 @@ int horizon_loading_host_present_grouped(HorizonLoadingDrawTarget draw, void *co
+                                           HorizonLoadingPrepareDrc prepare_drc);
+ bool horizon_loading_host_wait_drc_prepass(uint64_t tv_submitted);
+ 
++/* Bounded 1-frame CPU/GPU overlap (gx2-frame-overlap.enable, default-off):
++ * - horizon_loading_host_retire_overlap retires the prior frame's submitted
++ *   timestamp via GX2WaitTimeStamp + retirement verification before any
++ *   current-frame GPU-read buffer mutation (falling back to GX2DrawDone if
++ *   unverified).
++ * - horizon_loading_host_drain_overlap forces a full synchronous GX2DrawDone
++ *   drain (used on ProcUI background, swkbd, save, screenshot, resize, teardown).
++ * - horizon_loading_host_present_overlap submits both targets and flushes
++ *   GX2SwapScanBuffers without blocking on GX2DrawDone at present end. */
++bool horizon_loading_host_retire_overlap(uint64_t *retired_pair, uint64_t *wait_ns);
++void horizon_loading_host_drain_overlap(void);
++bool horizon_loading_host_overlap_pending(void);
++void horizon_loading_host_register_foreground_callbacks(void);
++int horizon_loading_host_present_overlap(
++   HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
++   const uint32_t opaque_viewports[8], bool grouped, bool defer_flip,
++   HorizonLoadingPrepareDrc prepare_drc, uint64_t *retired_pair);
++
+ /* Trial-only status. No successful pair was accepted. Any issued GPU
+  * commands have retired. A late failure may have issued a scan swap. */
+ enum { HORIZON_LOADING_RETRY_FLIP = -5 };
