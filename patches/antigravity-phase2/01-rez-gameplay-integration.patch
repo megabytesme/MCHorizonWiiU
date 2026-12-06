@@ -1,0 +1,626 @@
+diff --git a/wiiu/gx2_terrain/src/lib.rs b/wiiu/gx2_terrain/src/lib.rs
+index b4bd729..3338300 100644
+--- a/wiiu/gx2_terrain/src/lib.rs
++++ b/wiiu/gx2_terrain/src/lib.rs
+@@ -1801,3 +1801,140 @@ mod indexed_vertex_tests {
+         }
+     }
+ }
++
++/// Latte (R6xx/R7xx) `DB_SHADER_CONTROL` Re-Z verification and pass policy,
++/// mirroring `terrain_rez.h` for `no_std` host tests and gameplay receipts.
++pub mod rez {
++    pub const DB_SHADER_Z_EXPORT_ENABLE: u32 = 1 << 0;
++    pub const DB_SHADER_Z_ORDER_MASK: u32 = 3 << 4;
++    pub const DB_SHADER_Z_ORDER_EARLY_THEN_RE_Z: u32 = 3 << 4;
++    pub const DB_SHADER_KILL_ENABLE: u32 = 1 << 6;
++
++    pub const DB_SHADER_STOCK_CUTOUT: u32 = 0x50;
++    pub const DB_SHADER_REZ_CUTOUT: u32 = 0x70;
++    pub const DB_SHADER_OPAQUE_EARLY_Z: u32 = 0x10;
++
++    pub const COMPARE_LEQUAL: u32 = 3;
++    pub const COMPARE_NOT_EQUAL: u32 = 5;
++
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub struct RezPassState {
++        pub depth_test_enable: bool,
++        pub depth_write_enable: bool,
++        pub depth_compare_func: u32,
++        pub alpha_test_enable: bool,
++        pub translucent: bool,
++        pub opaque_only: bool,
++        pub db_shader_control: u32,
++    }
++
++    pub const fn patch_db_shader_control(stock_ctrl: u32) -> Option<u32> {
++        if (stock_ctrl & DB_SHADER_Z_EXPORT_ENABLE) != 0 {
++            return None;
++        }
++        if (stock_ctrl & DB_SHADER_KILL_ENABLE) == 0 {
++            return None;
++        }
++        if stock_ctrl != DB_SHADER_STOCK_CUTOUT {
++            return None;
++        }
++        Some((stock_ctrl & !DB_SHADER_Z_ORDER_MASK) | DB_SHADER_Z_ORDER_EARLY_THEN_RE_Z)
++    }
++
++    impl RezPassState {
++        pub const fn is_eligible(&self) -> bool {
++            self.depth_test_enable
++                && self.depth_write_enable
++                && self.depth_compare_func == COMPARE_LEQUAL
++                && !self.alpha_test_enable
++                && !self.translucent
++                && !self.opaque_only
++                && self.db_shader_control == DB_SHADER_REZ_CUTOUT
++        }
++    }
++
++    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++    pub struct RezDrawCounts {
++        pub eligible_draws: u32,
++        pub cutout_draws: u32,
++    }
++
++    impl RezDrawCounts {
++        pub fn record(&mut self, rez_active: bool, translucent: bool, opaque_only: bool, has_cutout: bool, draws: u32) {
++            if !rez_active || translucent || opaque_only || draws == 0 {
++                return;
++            }
++            self.eligible_draws = self.eligible_draws.saturating_add(draws);
++            if has_cutout {
++                self.cutout_draws = self.cutout_draws.saturating_add(draws);
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod rez_tests {
++    use super::rez::{
++        patch_db_shader_control, RezDrawCounts, RezPassState, COMPARE_LEQUAL, COMPARE_NOT_EQUAL,
++        DB_SHADER_KILL_ENABLE, DB_SHADER_OPAQUE_EARLY_Z, DB_SHADER_REZ_CUTOUT,
++        DB_SHADER_STOCK_CUTOUT, DB_SHADER_Z_EXPORT_ENABLE,
++    };
++
++    #[test]
++    fn rez_descriptor_patches_only_verified_stock_kill_control() {
++        assert_eq!(patch_db_shader_control(DB_SHADER_STOCK_CUTOUT), Some(DB_SHADER_REZ_CUTOUT));
++        let patched = patch_db_shader_control(0x50).unwrap();
++        assert_eq!(patched, 0x70);
++        assert_ne!(patched & DB_SHADER_KILL_ENABLE, 0);
++        assert_eq!(patched & DB_SHADER_Z_EXPORT_ENABLE, 0);
++        assert_eq!((patched >> 4) & 3, 3);
++
++        // Negative controls: no-KILL opaque (0x10), Z_EXPORT, already-ReZ, unknown bits.
++        assert_eq!(patch_db_shader_control(DB_SHADER_OPAQUE_EARLY_Z), None);
++        assert_eq!(patch_db_shader_control(0x00), None);
++        assert_eq!(patch_db_shader_control(0x30), None);
++        assert_eq!(patch_db_shader_control(0x51), None);
++        assert_eq!(patch_db_shader_control(0x70), None);
++        assert_eq!(patch_db_shader_control(0xd0), None);
++    }
++
++    #[test]
++    fn rez_pass_rejects_not_equal_alpha_test_translucent_and_opaque_only() {
++        let base = RezPassState {
++            depth_test_enable: true,
++            depth_write_enable: true,
++            depth_compare_func: COMPARE_LEQUAL,
++            alpha_test_enable: false,
++            translucent: false,
++            opaque_only: false,
++            db_shader_control: DB_SHADER_REZ_CUTOUT,
++        };
++        assert!(base.is_eligible());
++
++        assert!(!RezPassState { depth_compare_func: COMPARE_NOT_EQUAL, ..base }.is_eligible());
++        assert!(!RezPassState { depth_compare_func: 7, ..base }.is_eligible());
++        assert!(!RezPassState { alpha_test_enable: true, ..base }.is_eligible());
++        assert!(!RezPassState { translucent: true, ..base }.is_eligible());
++        assert!(!RezPassState { opaque_only: true, ..base }.is_eligible());
++        assert!(!RezPassState { depth_write_enable: false, ..base }.is_eligible());
++        assert!(!RezPassState { depth_test_enable: false, ..base }.is_eligible());
++        assert!(!RezPassState { db_shader_control: DB_SHADER_STOCK_CUTOUT, ..base }.is_eligible());
++        assert!(!RezPassState { db_shader_control: DB_SHADER_OPAQUE_EARLY_Z, ..base }.is_eligible());
++    }
++
++    #[test]
++    fn rez_receipt_counts_only_eligible_solid_and_cutout_draws() {
++        let mut counts = RezDrawCounts::default();
++        // Grouped Pass 1 (opaque_only) -> excluded (pure Early-Z 0x10).
++        counts.record(true, false, true, false, 120);
++        // Grouped Pass 2 (cutout) -> counted in both eligible_draws and cutout_draws.
++        counts.record(true, false, false, true, 42);
++        // Translucent pass -> excluded.
++        counts.record(true, true, false, true, 18);
++        // Non-grouped solid without cutout -> eligible_draws only.
++        counts.record(true, false, false, false, 10);
++        // Re-Z inactive -> ignored.
++        counts.record(false, false, false, true, 99);
++        assert_eq!(counts, RezDrawCounts { eligible_draws: 52, cutout_draws: 42 });
++    }
++}
+diff --git a/wiiu/gx2_terrain/terrain.c b/wiiu/gx2_terrain/terrain.c
+index 487dc51..20d1f45 100644
+--- a/wiiu/gx2_terrain/terrain.c
++++ b/wiiu/gx2_terrain/terrain.c
+@@ -22,6 +22,11 @@
+ #include <whb/gfx.h>
+ 
+ #include "terrain_buffers.h"
++#include "terrain_rez.h"
++
++_Static_assert((uint32_t)GX2_COMPARE_FUNC_LEQUAL == (uint32_t)HORIZON_GX2_COMPARE_LEQUAL &&
++               (uint32_t)GX2_COMPARE_FUNC_NOT_EQUAL == (uint32_t)HORIZON_GX2_COMPARE_NOT_EQUAL,
++               "GX2 compare function constants diverged from terrain_rez.h");
+ 
+ _Static_assert(sizeof(HorizonTerrainVertex) == 28, "terrain vertex ABI changed");
+ _Static_assert(offsetof(HorizonTerrainVertex, uv) == 16, "terrain UV offset changed");
+@@ -56,9 +61,11 @@ struct HorizonGx2Terrain {
+    bool half_active, half_allowed, atlas_cells, bound;
+    GX2Texture texture;
+    GX2Sampler sampler;
+-   TerrainPixelShader pixel, opaque_pixel;
++   TerrainPixelShader pixel, opaque_pixel, rez_pixel;
++   bool rez_bound;
+ #ifdef HORIZON_GX2_CLEAR_FOG
+    GX2PixelShader *near_fog_pixel;
++   GX2PixelShader *near_fog_rez_pixel;
+    bool near_fog_solid;
+    TerrainPixelShader clear_fog_pixel;
+    GX2VertexShader *clear_fog_vertex;
+@@ -128,6 +135,67 @@ bool horizon_gx2_terrain_load_opaque_shader(HorizonGx2Terrain *terrain, const vo
+    return false;
+ }
+ 
++static GX2PixelShader *load_verified_rez_pixel(const GX2PixelShader *stock, const void *gfd)
++{
++   if (!stock || !gfd || !stock->program || !stock->size ||
++       stock->mode != GX2_SHADER_MODE_UNIFORM_REGISTER)
++      return NULL;
++   uint32_t patched_db = 0;
++   if (!horizon_terrain_rez_patch_db_shader_control(stock->regs.db_shader_control, &patched_db))
++      return NULL;
++
++   GX2PixelShader *rez = WHBGfxLoadGFDPixelShader(0, gfd);
++   if (!rez || !rez->program || rez->size != stock->size || rez->mode != stock->mode ||
++       memcmp(rez->program, stock->program, stock->size) != 0 ||
++       memcmp(&rez->regs, &stock->regs, sizeof(stock->regs)) != 0) {
++      if (rez) WHBGfxFreePixelShader(rez);
++      return NULL;
++   }
++   rez->regs.db_shader_control = patched_db;
++   if (!horizon_terrain_rez_regs_verified(
++          &stock->regs, &rez->regs, sizeof(stock->regs),
++          offsetof(GX2PixelShader, regs.db_shader_control),
++          stock->regs.db_shader_control, rez->regs.db_shader_control)) {
++      WHBGfxFreePixelShader(rez);
++      return NULL;
++   }
++   DCFlushRange(rez, sizeof(*rez));
++   return rez;
++}
++
++bool horizon_gx2_terrain_enable_rez(HorizonGx2Terrain *terrain, const void *gfd)
++{
++   if (!terrain || !gfd || !terrain->shader_loaded || !terrain->pixel.shader) return false;
++   if (terrain->rez_pixel.shader) return true;
++
++   GX2PixelShader *rez = load_verified_rez_pixel(terrain->pixel.shader, gfd);
++   if (!rez) return false;
++   TerrainPixelShader reflection = {0};
++   if (!terrain_pixel_shader(&reflection, rez) ||
++       reflection.sampler_slot != terrain->pixel.sampler_slot ||
++       reflection.fog_color_offset != terrain->pixel.fog_color_offset ||
++       reflection.fog_ranges_offset != terrain->pixel.fog_ranges_offset ||
++       reflection.material_offset != terrain->pixel.material_offset) {
++      WHBGfxFreePixelShader(rez);
++      return false;
++   }
++   terrain->rez_pixel = reflection;
++   return true;
++}
++
++bool horizon_gx2_terrain_rez_active(const HorizonGx2Terrain *terrain)
++{
++   return terrain && terrain->rez_pixel.shader &&
++          terrain->rez_pixel.shader->regs.db_shader_control == HORIZON_DB_SHADER_REZ_CUTOUT;
++}
++
++uint32_t horizon_gx2_terrain_rez_db_shader_control(const HorizonGx2Terrain *terrain)
++{
++   return terrain && terrain->rez_pixel.shader
++      ? terrain->rez_pixel.shader->regs.db_shader_control
++      : 0;
++}
++
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ static bool clear_fog_vertex_layout(const GX2VertexShader *stock, const GX2VertexShader *candidate)
+ {
+@@ -199,12 +267,20 @@ bool horizon_gx2_terrain_load_near_fog(HorizonGx2Terrain *t, const void *gfd)
+       return false;
+    }
+    t->near_fog_pixel = pixel;
++   if (t->rez_pixel.shader) {
++      t->near_fog_rez_pixel = load_verified_rez_pixel(pixel, gfd);
++   }
+    return true;
+ }
+ 
+ bool horizon_gx2_terrain_set_near_fog(HorizonGx2Terrain *t, bool enabled)
+ {
+    if (!t || !t->near_fog_solid || t->half_active) return false;
++   if (t->rez_bound) {
++      if (!t->near_fog_rez_pixel) return false;
++      GX2SetPixelShader(enabled ? t->near_fog_rez_pixel : t->rez_pixel.shader);
++      return true;
++   }
+    GX2SetPixelShader(enabled ? t->near_fog_pixel : t->pixel.shader);
+    return true;
+ }
+@@ -578,7 +654,9 @@ void horizon_gx2_terrain_destroy(HorizonGx2Terrain *terrain)
+    if (terrain->atlas_storage) MEMFreeToDefaultHeap(terrain->atlas_storage);
+    if (terrain->lightmap.surface.image) GX2RDestroySurfaceEx(&terrain->lightmap.surface, texture_flags);
+    if (terrain->opaque_pixel.shader) WHBGfxFreePixelShader(terrain->opaque_pixel.shader);
++   if (terrain->rez_pixel.shader) WHBGfxFreePixelShader(terrain->rez_pixel.shader);
+ #ifdef HORIZON_GX2_CLEAR_FOG
++   if (terrain->near_fog_rez_pixel) WHBGfxFreePixelShader(terrain->near_fog_rez_pixel);
+    if (terrain->near_fog_pixel) WHBGfxFreePixelShader(terrain->near_fog_pixel);
+    if (terrain->clear_fog_pixel.shader) WHBGfxFreePixelShader(terrain->clear_fog_pixel.shader);
+    if (terrain->clear_fog_vertex) WHBGfxFreeVertexShader(terrain->clear_fog_vertex);
+@@ -874,16 +952,30 @@ int horizon_gx2_terrain_bind_variant(HorizonGx2Terrain *t, uint32_t target_width
+    const float material[4] = { translucent ? 1.0f : 0.0f,
+       t->atlas_grid[0] ? t->atlas_grid[1] - 2.0f : 0.0f,
+       1.0f / (float)t->texture.surface.width, 1.0f / (float)t->texture.surface.height };
++   const HorizonTerrainRezPassState rez_state = {
++      .depth_test_enable = true,
++      .depth_write_enable = true,
++      .depth_compare_func = (uint32_t)GX2_COMPARE_FUNC_LEQUAL,
++      .alpha_test_enable = false,
++      .translucent = translucent,
++      .opaque_only = opaque_only,
++      .db_shader_control = horizon_gx2_terrain_rez_db_shader_control(t),
++   };
++   const bool use_rez = t->rez_pixel.shader != NULL &&
++                        horizon_terrain_rez_pass_eligible(&rez_state);
+    const TerrainPixelShader *pixel = !translucent && opaque_only && t->opaque_pixel.shader
+-      ? &t->opaque_pixel : &t->pixel;
++      ? &t->opaque_pixel
++      : (use_rez ? &t->rez_pixel : &t->pixel);
++   t->rez_bound = pixel == &t->rez_pixel;
+ #ifdef HORIZON_GX2_CLEAR_FOG
+-   t->near_fog_solid = t->near_fog_pixel && !translucent && pixel == &t->pixel;
++   t->near_fog_solid = t->near_fog_pixel && !translucent &&
++      (pixel == &t->pixel || (pixel == &t->rez_pixel && t->near_fog_rez_pixel));
+    t->opaque_bound = pixel == &t->opaque_pixel;
+    t->clear_fog_bound = false;
+ #endif
+    t->half_active = false;
+-   t->half_allowed = !translucent && pixel == &t->pixel && !t->legacy_attributes &&
+-      !t->legacy_uniforms && t->half_shader;
++   t->half_allowed = !translucent && (pixel == &t->pixel || pixel == &t->rez_pixel) &&
++      !t->legacy_attributes && !t->legacy_uniforms && t->half_shader;
+    GX2SetShaderMode(t->shader.vertexShader->mode);
+    GX2SetVertexShader(t->shader.vertexShader); GX2SetPixelShader(pixel->shader);
+    GX2SetVertexUniformReg(t->atlas_grid_offset, 4, t->atlas_grid);
+@@ -1047,7 +1139,7 @@ bool horizon_gx2_solid_list_eligible(HorizonGx2Terrain *t)
+           t->shader.vertexShader->mode == GX2_SHADER_MODE_UNIFORM_REGISTER &&
+           t->section_uniform_words == 20 && !t->legacy_attributes && !t->legacy_uniforms &&
+           !t->half_active && !t->half_allowed && !t->atlas_cells && !t->solid_back_culling &&
+-          !t->opaque_pixel.shader &&
++          !t->opaque_pixel.shader && !t->rez_pixel.shader &&
+ #ifdef HORIZON_GX2_CLEAR_FOG
+           !t->near_fog_pixel && !t->clear_fog_bound && !t->opaque_bound &&
+ #endif
+diff --git a/wiiu/gx2_terrain/terrain.h b/wiiu/gx2_terrain/terrain.h
+index 8bbb1e8..5d676ac 100644
+--- a/wiiu/gx2_terrain/terrain.h
++++ b/wiiu/gx2_terrain/terrain.h
+@@ -149,6 +149,12 @@ void horizon_gx2_terrain_set_legacy_uniforms(HorizonGx2Terrain *terrain, bool en
+ /* Compare stock WGPU back-face state for solid and cutout terrain. */
+ void horizon_gx2_terrain_set_solid_back_culling(HorizonGx2Terrain *terrain, bool enabled);
+ uint32_t horizon_gx2_terrain_opaque_db_shader_control(const HorizonGx2Terrain *terrain);
++/* Create and verify a Re-Z (DB_SHADER_CONTROL 0x50 -> 0x70) pixel shader
++ * descriptor from the terrain's own GFD. Default-off; only selected on
++ * eligible non-translucent, non-opaque LEQUAL passes with alpha-test off. */
++bool horizon_gx2_terrain_enable_rez(HorizonGx2Terrain *terrain, const void *gfd);
++bool horizon_gx2_terrain_rez_active(const HorizonGx2Terrain *terrain);
++uint32_t horizon_gx2_terrain_rez_db_shader_control(const HorizonGx2Terrain *terrain);
+ void horizon_gx2_terrain_set_cull_back(HorizonGx2Terrain *terrain, bool enabled);
+ /* Each ordered, non-overlapping pair gives the first quad and count. */
+ int horizon_gx2_terrain_draw_bound_solid_ranges(
+diff --git a/wiiu/gx2_terrain/terrain_rez.h b/wiiu/gx2_terrain/terrain_rez.h
+new file mode 100644
+index 0000000..fbe7496
+--- /dev/null
++++ b/wiiu/gx2_terrain/terrain_rez.h
+@@ -0,0 +1,107 @@
++#pragma once
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++/* Latte (R6xx/R7xx) DB_SHADER_CONTROL bit definitions matching GFD byte 0x697
++ * and Mesa r600_state.c:
++ *   bit 0      : Z_EXPORT_ENABLE (0x01)
++ *   bits 5..4  : Z_ORDER (0=LATE_Z, 1=EARLY_Z_THEN_LATE_Z, 2=RE_Z, 3=EARLY_Z_THEN_RE_Z)
++ *   bit 6      : KILL_ENABLE (0x40)
++ */
++enum {
++   HORIZON_DB_SHADER_Z_EXPORT_ENABLE         = 1u << 0,
++   HORIZON_DB_SHADER_Z_ORDER_SHIFT           = 4u,
++   HORIZON_DB_SHADER_Z_ORDER_MASK            = 3u << 4,
++   HORIZON_DB_SHADER_Z_ORDER_LATE_Z          = 0u << 4,
++   HORIZON_DB_SHADER_Z_ORDER_EARLY_THEN_LATE = 1u << 4,
++   HORIZON_DB_SHADER_Z_ORDER_RE_Z            = 2u << 4,
++   HORIZON_DB_SHADER_Z_ORDER_EARLY_THEN_RE_Z = 3u << 4,
++   HORIZON_DB_SHADER_KILL_ENABLE             = 1u << 6,
++
++   /* Stock terrain pixel shader (terrain.gsh): KILL_ENABLE | EARLY_Z_THEN_LATE_Z */
++   HORIZON_DB_SHADER_STOCK_CUTOUT            = 0x50u,
++   /* Verified Re-Z descriptor: KILL_ENABLE | EARLY_Z_THEN_RE_Z (Z_ORDER = 3) */
++   HORIZON_DB_SHADER_REZ_CUTOUT              = 0x70u,
++   /* Opaque terrain shader (terrain_opaque.gsh): pure Early-Z, KILL_ENABLE = 0 */
++   HORIZON_DB_SHADER_OPAQUE_EARLY_Z          = 0x10u,
++};
++
++/* Mirror of WUT GX2CompareFunction values (verified via _Static_assert in terrain.c). */
++enum {
++   HORIZON_GX2_COMPARE_NEVER     = 0u,
++   HORIZON_GX2_COMPARE_LESS      = 1u,
++   HORIZON_GX2_COMPARE_EQUAL     = 2u,
++   HORIZON_GX2_COMPARE_LEQUAL    = 3u,
++   HORIZON_GX2_COMPARE_GREATER   = 4u,
++   HORIZON_GX2_COMPARE_NOT_EQUAL = 5u,
++   HORIZON_GX2_COMPARE_GEQUAL    = 6u,
++   HORIZON_GX2_COMPARE_ALWAYS    = 7u,
++};
++
++typedef struct HorizonTerrainRezPassState {
++   bool depth_test_enable;
++   bool depth_write_enable;
++   uint32_t depth_compare_func;
++   bool alpha_test_enable;
++   bool translucent;
++   bool opaque_only;
++   uint32_t db_shader_control;
++} HorizonTerrainRezPassState;
++
++/* Validate a stock pixel shader's DB_SHADER_CONTROL and compute its Re-Z value.
++ * Rejects no-KILL shaders (e.g. opaque 0x10), depth-export shaders, already-ReZ
++ * descriptors, or any unexpected control bits. */
++static inline bool horizon_terrain_rez_patch_db_shader_control(uint32_t stock_ctrl,
++                                                               uint32_t *out_ctrl)
++{
++   if (!out_ctrl) return false;
++   if (stock_ctrl & HORIZON_DB_SHADER_Z_EXPORT_ENABLE) return false;
++   if (!(stock_ctrl & HORIZON_DB_SHADER_KILL_ENABLE)) return false;
++   if (stock_ctrl != HORIZON_DB_SHADER_STOCK_CUTOUT) return false;
++   *out_ctrl = (stock_ctrl & ~HORIZON_DB_SHADER_Z_ORDER_MASK) |
++               HORIZON_DB_SHADER_Z_ORDER_EARLY_THEN_RE_Z;
++   return *out_ctrl == HORIZON_DB_SHADER_REZ_CUTOUT;
++}
++
++/* Verify that a candidate Re-Z register block matches stock byte-for-byte
++ * outside DB_SHADER_CONTROL and transitions strictly 0x50 -> 0x70. */
++static inline bool horizon_terrain_rez_regs_verified(const void *stock_regs,
++                                                     const void *rez_regs,
++                                                     size_t regs_size,
++                                                     size_t db_offset,
++                                                     uint32_t stock_db,
++                                                     uint32_t rez_db)
++{
++   if (!stock_regs || !rez_regs || regs_size < sizeof(uint32_t) ||
++       db_offset > regs_size - sizeof(uint32_t))
++      return false;
++   uint32_t expected_rez = 0;
++   if (!horizon_terrain_rez_patch_db_shader_control(stock_db, &expected_rez) ||
++       rez_db != expected_rez)
++      return false;
++   const uint8_t *a = (const uint8_t *)stock_regs;
++   const uint8_t *b = (const uint8_t *)rez_regs;
++   const size_t tail = db_offset + sizeof(uint32_t);
++   if (db_offset > 0 && memcmp(a, b, db_offset) != 0) return false;
++   if (tail < regs_size && memcmp(a + tail, b + tail, regs_size - tail) != 0) return false;
++   return true;
++}
++
++/* Enforce Latte / R6xx-R7xx Re-Z pass-level safety requirements:
++ *  - Depth test ON, depth write ON, compare == LEQUAL (NEVER NOT_EQUAL).
++ *  - Fixed-function alpha test OFF (Mesa records R6xx/R7xx lockup with Re-Z + alpha test).
++ *  - Never on translucent passes (blended / no-depth-write semantics).
++ *  - Never on opaque-only passes (opaque already uses KILL=0 pure Early-Z 0x10).
++ *  - Descriptor must carry verified DB_SHADER_CONTROL == 0x70. */
++static inline bool horizon_terrain_rez_pass_eligible(const HorizonTerrainRezPassState *state)
++{
++   if (!state) return false;
++   if (!state->depth_test_enable || !state->depth_write_enable) return false;
++   if (state->depth_compare_func != HORIZON_GX2_COMPARE_LEQUAL) return false;
++   if (state->alpha_test_enable) return false;
++   if (state->translucent || state->opaque_only) return false;
++   if (state->db_shader_control != HORIZON_DB_SHADER_REZ_CUTOUT) return false;
++   return true;
++}
+\ No newline at end of file
+diff --git a/wiiu/gx2_terrain/tests/rez.c b/wiiu/gx2_terrain/tests/rez.c
+new file mode 100644
+index 0000000..b0d11b8
+--- /dev/null
++++ b/wiiu/gx2_terrain/tests/rez.c
+@@ -0,0 +1,171 @@
++/* Host regression: cc -std=c11 -Wall -Wextra -Werror rez.c -o rez && ./rez */
++#include <assert.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include "../terrain_rez.h"
++
++typedef struct MockPsRegs {
++   uint32_t sq_pgm_resources_ps;
++   uint32_t sq_pgm_exports_ps;
++   uint32_t spi_ps_in_control_0;
++   uint32_t spi_ps_in_control_1;
++   uint32_t num_spi_ps_input_cntl;
++   uint32_t spi_ps_input_cntls[32];
++   uint32_t cb_shader_mask;
++   uint32_t cb_shader_control;
++   uint32_t db_shader_control;
++   uint32_t spi_input_z;
++} MockPsRegs;
++
++_Static_assert(offsetof(MockPsRegs, db_shader_control) == 0x9c,
++               "mock register block must mirror WUT GX2PixelShader.regs");
++
++static void check_descriptor_bit_verification(void)
++{
++   uint32_t out = 0;
++   assert(horizon_terrain_rez_patch_db_shader_control(0x50u, &out));
++   assert(out == 0x70u);
++   assert((out & HORIZON_DB_SHADER_KILL_ENABLE) != 0);
++   assert((out & HORIZON_DB_SHADER_Z_EXPORT_ENABLE) == 0);
++   assert(((out & HORIZON_DB_SHADER_Z_ORDER_MASK) >> HORIZON_DB_SHADER_Z_ORDER_SHIFT) == 3u);
++
++   /* Exact register block match outside db_shader_control. */
++   MockPsRegs stock = {0};
++   stock.sq_pgm_resources_ps = 0x10000004u;
++   stock.sq_pgm_exports_ps = 0x00000002u;
++   stock.spi_ps_in_control_0 = 0x10000003u;
++   stock.num_spi_ps_input_cntl = 3u;
++   stock.spi_ps_input_cntls[0] = 0x00000080u;
++   stock.spi_ps_input_cntls[1] = 0x0000008cu;
++   stock.spi_ps_input_cntls[2] = 0x00000090u;
++   stock.cb_shader_mask = 0x0000000fu;
++   stock.cb_shader_control = 0x00000001u;
++   stock.db_shader_control = HORIZON_DB_SHADER_STOCK_CUTOUT;
++   stock.spi_input_z = 0x00000000u;
++
++   MockPsRegs rez = stock;
++   rez.db_shader_control = out;
++   assert(horizon_terrain_rez_regs_verified(
++      &stock, &rez, sizeof(stock), offsetof(MockPsRegs, db_shader_control),
++      stock.db_shader_control, rez.db_shader_control));
++
++   /* Negative control: mutation before db_shader_control must be rejected. */
++   MockPsRegs bad_head = rez;
++   bad_head.cb_shader_control ^= 1u;
++   assert(!horizon_terrain_rez_regs_verified(
++      &stock, &bad_head, sizeof(stock), offsetof(MockPsRegs, db_shader_control),
++      stock.db_shader_control, bad_head.db_shader_control));
++
++   /* Negative control: mutation after db_shader_control must be rejected. */
++   MockPsRegs bad_tail = rez;
++   bad_tail.spi_input_z = 1u;
++   assert(!horizon_terrain_rez_regs_verified(
++      &stock, &bad_tail, sizeof(stock), offsetof(MockPsRegs, db_shader_control),
++      stock.db_shader_control, bad_tail.db_shader_control));
++
++   /* Negative control: unpatched db_shader_control (0x50) must be rejected. */
++   assert(!horizon_terrain_rez_regs_verified(
++      &stock, &stock, sizeof(stock), offsetof(MockPsRegs, db_shader_control),
++      stock.db_shader_control, stock.db_shader_control));
++}
++
++static void check_wrong_kill_and_invalid_control_rejection(void)
++{
++   uint32_t out = 0xdeadbeefu;
++   /* Negative control: opaque_pixel (0x10, KILL_ENABLE=0) must be rejected. */
++   assert(!horizon_terrain_rez_patch_db_shader_control(HORIZON_DB_SHADER_OPAQUE_EARLY_Z, &out));
++   assert(out == 0xdeadbeefu);
++
++   /* Negative control: no-KILL LATE_Z / RE_Z / EARLY_Z_THEN_RE_Z rejected. */
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x00u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x20u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x30u, &out));
++
++   /* Negative control: Z_EXPORT_ENABLE (shader depth write) rejected. */
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x51u, &out));
++
++   /* Negative control: non-stock Z_ORDER or already-ReZ or extra bits rejected. */
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x40u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x60u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x70u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0xd0u, &out));
++   assert(!horizon_terrain_rez_patch_db_shader_control(0x50u, NULL));
++}
++
++static void check_pass_eligibility_and_exclusions(void)
++{
++   const HorizonTerrainRezPassState valid = {
++      .depth_test_enable = true,
++      .depth_write_enable = true,
++      .depth_compare_func = HORIZON_GX2_COMPARE_LEQUAL,
++      .alpha_test_enable = false,
++      .translucent = false,
++      .opaque_only = false,
++      .db_shader_control = HORIZON_DB_SHADER_REZ_CUTOUT,
++   };
++   assert(horizon_terrain_rez_pass_eligible(&valid));
++   assert(!horizon_terrain_rez_pass_eligible(NULL));
++
++   /* Negative control: NOT_EQUAL depth writes MUST be excluded. */
++   HorizonTerrainRezPassState not_equal = valid;
++   not_equal.depth_compare_func = HORIZON_GX2_COMPARE_NOT_EQUAL;
++   assert(!horizon_terrain_rez_pass_eligible(&not_equal));
++
++   /* Negative control: every compare func other than LEQUAL is excluded. */
++   const uint32_t excluded_funcs[] = {
++      HORIZON_GX2_COMPARE_NEVER, HORIZON_GX2_COMPARE_LESS,
++      HORIZON_GX2_COMPARE_EQUAL, HORIZON_GX2_COMPARE_GREATER,
++      HORIZON_GX2_COMPARE_NOT_EQUAL, HORIZON_GX2_COMPARE_GEQUAL,
++      HORIZON_GX2_COMPARE_ALWAYS, 99u,
++   };
++   for (size_t i = 0; i < sizeof(excluded_funcs) / sizeof(excluded_funcs[0]); ++i) {
++      HorizonTerrainRezPassState s = valid;
++      s.depth_compare_func = excluded_funcs[i];
++      assert(!horizon_terrain_rez_pass_eligible(&s));
++   }
++
++   /* Negative control: fixed-function alpha testing MUST be excluded (R6xx/R7xx lockup). */
++   HorizonTerrainRezPassState alpha_test = valid;
++   alpha_test.alpha_test_enable = true;
++   assert(!horizon_terrain_rez_pass_eligible(&alpha_test));
++
++   /* Negative control: translucent pass MUST be excluded. */
++   HorizonTerrainRezPassState translucent = valid;
++   translucent.translucent = true;
++   assert(!horizon_terrain_rez_pass_eligible(&translucent));
++
++   /* Negative control: no-depth-write and no-depth-test passes MUST be excluded. */
++   HorizonTerrainRezPassState no_zwrite = valid;
++   no_zwrite.depth_write_enable = false;
++   assert(!horizon_terrain_rez_pass_eligible(&no_zwrite));
++
++   HorizonTerrainRezPassState no_ztest = valid;
++   no_ztest.depth_test_enable = false;
++   assert(!horizon_terrain_rez_pass_eligible(&no_ztest));
++
++   /* Negative control: opaque-only pass stays on KILL=0 pure Early-Z (0x10). */
++   HorizonTerrainRezPassState opaque_only = valid;
++   opaque_only.opaque_only = true;
++   assert(!horizon_terrain_rez_pass_eligible(&opaque_only));
++
++   /* Negative control: wrong DB_SHADER_CONTROL (stock 0x50 or opaque 0x10) rejected. */
++   HorizonTerrainRezPassState stock_ctrl = valid;
++   stock_ctrl.db_shader_control = HORIZON_DB_SHADER_STOCK_CUTOUT;
++   assert(!horizon_terrain_rez_pass_eligible(&stock_ctrl));
++
++   HorizonTerrainRezPassState opaque_ctrl = valid;
++   opaque_ctrl.db_shader_control = HORIZON_DB_SHADER_OPAQUE_EARLY_Z;
++   assert(!horizon_terrain_rez_pass_eligible(&opaque_ctrl));
++}
++
++int main(void)
++{
++   check_descriptor_bit_verification();
++   check_wrong_kill_and_invalid_control_rejection();
++   check_pass_eligibility_and_exclusions();
++   puts("GX2 Re-Z terrain descriptor & eligibility tests passed");
++   return 0;
++}
+\ No newline at end of file
