@@ -1,0 +1,376 @@
+diff --git a/wiiu/loading_host/gx2_profile.c b/wiiu/loading_host/gx2_profile.c
+index 0ff99be..45c7037 100644
+--- a/wiiu/loading_host/gx2_profile.c
++++ b/wiiu/loading_host/gx2_profile.c
+@@ -144,7 +144,7 @@ static uint64_t started;
+ static bool marker_enabled, mem1_tv_depth;
+ static uint32_t mem1_placement_mode;
+ static bool world_setup_flush, tv_post_submit_flush;
+-static bool rez_terrain_enabled, frame_overlap_enabled, overlap_defer_flip_enabled;
++static bool rez_terrain_enabled, frame_overlap_enabled, overlap_defer_flip_enabled, overlap_screen_effects_enabled;
+ static int marker_mode = EOF, marker_variant = EOF;
+ static bool recording, legacy_pacing, legacy_terrain_bindings, legacy_terrain_attributes;
+ static bool legacy_terrain_uniforms, shared_hud_upload, profile_terrain_animation;
+@@ -728,6 +728,9 @@ static void init_phase2_experiments(void)
+    overlap_defer_flip_enabled = marker_file_exists(ROOT "gx2-overlap-defer-flip.enable");
+    if (overlap_defer_flip_enabled)
+       OSReport("Horizon GX2 Phase 3: overlap_defer_flip=enabled\n");
++   overlap_screen_effects_enabled = marker_file_exists(ROOT "gx2-overlap-screen-effects.enable");
++   if (overlap_screen_effects_enabled)
++      OSReport("Horizon GX2 Phase 3: overlap_screen_effects=enabled\n");
+ }
+ 
+ static void init_mem1_placement(void)
+@@ -814,6 +817,11 @@ bool horizon_gx2_profile_overlap_defer_flip(void)
+    return overlap_defer_flip_enabled;
+ }
+ 
++bool horizon_gx2_profile_overlap_screen_effects(void)
++{
++   return overlap_screen_effects_enabled;
++}
++
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ static bool near_fog_requested;
+ 
+diff --git a/wiiu/loading_host/gx2_profile.h b/wiiu/loading_host/gx2_profile.h
+index c5de953..562146b 100644
+--- a/wiiu/loading_host/gx2_profile.h
++++ b/wiiu/loading_host/gx2_profile.h
+@@ -54,6 +54,7 @@ bool horizon_gx2_profile_tv_post_submit_flush(void);
+ bool horizon_gx2_profile_rez_terrain(void);
+ bool horizon_gx2_profile_frame_overlap(void);
+ bool horizon_gx2_profile_overlap_defer_flip(void);
++bool horizon_gx2_profile_overlap_screen_effects(void);
+ #ifdef HORIZON_GX2_CLEAR_FOG
+ bool horizon_gx2_profile_near_fog_requested(void);
+ #endif
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 4d69a04..7b22323 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -294,6 +294,7 @@ extern "C" {
+     fn horizon_gx2_profile_rez_terrain() -> bool;
+     fn horizon_gx2_profile_frame_overlap() -> bool;
+     fn horizon_gx2_profile_overlap_defer_flip() -> bool;
++    fn horizon_gx2_profile_overlap_screen_effects() -> bool;
+     fn horizon_loading_host_guarded_hud_available() -> bool;
+     fn horizon_loading_host_guarded_hud_reuse(retired_pair: u64) -> bool;
+     fn horizon_loading_host_present_guarded_hud(
+@@ -722,6 +723,7 @@ struct DeferredTerrain {
+ }
+ 
+ mod grouped_solid_cache;
++mod overlap_screen_effects;
+ mod solid_draw_plan;
+ mod terrain_translucency;
+ mod terrain_translucent_reuse;
+@@ -4705,7 +4707,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             && self.terrain.is_some()
+             && unsafe { horizon_gx2_profile_grouped_present(self.screenshot_requested.is_some()) };
+         #[cfg(feature = "gx2-screen-overlays")]
+-        let overlap_blocked_by_screen = scaled_world
++        let screen_trial = scaled_world
+             && !frame.title
+             && !frame.screen.is_empty()
+             && self.terrain.is_some()
+@@ -4713,59 +4715,41 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             && !view_hud_requested
+             && !grouped_present
+             && ScreenOverlayTrial::requested()
+-            && !scaled_color_clear_enabled();
+-        #[cfg(not(feature = "gx2-screen-overlays"))]
+-        let overlap_blocked_by_screen = false;
+-        let frame_overlap_active = !frame.title
+-            && self.terrain.is_some()
+-            && !screenshot_pending
+-            && !view_hud_requested
+-            && !guarded_hud
+-            && !overlap_blocked_by_screen
+             && !scaled_color_clear_enabled()
+-            && unsafe {
+-                horizon_gx2_profile_frame_overlap()
+-                    && horizon_loading_host_guarded_hud_available()
+-            };
+-        let uploaded_hud = if !use_guarded_upload
+-            && !frame_overlap_active
+-            && !unsafe { horizon_gx2_profile_shared_hud_upload() }
+-        {
+-            None
+-        } else {
+-            // In overlap mode, if this is the bootstrap frame (no prior overlapped
+-            // submission was retired above), prove retirement before writing HUD.
+-            if frame_overlap_active
+-                && overlap_retired_pair == 0
+-                && !unsafe { horizon_loading_host_guarded_hud_reuse(prior_pair) }
+-            {
+-                unsafe { horizon_gx2_terrain_wait_idle() };
+-            }
++            && unsafe { horizon_loading_host_guarded_hud_available() };
++        #[cfg(not(feature = "gx2-screen-overlays"))]
++        let screen_trial = false;
++        let overlap_plan = overlap_screen_effects::OverlapScreenPlan::decide(
++            overlap_screen_effects::OverlapScreenInputs {
++                title: frame.title,
++                has_terrain: self.terrain.is_some(),
++                screenshot_pending,
++                view_hud_requested,
++                guarded_hud,
++                scaled_color_clear: scaled_color_clear_enabled(),
++                profile_frame_overlap: unsafe { horizon_gx2_profile_frame_overlap() },
++                guarded_hud_available: unsafe { horizon_loading_host_guarded_hud_available() },
++                use_guarded_upload,
++                shared_hud_upload: unsafe { horizon_gx2_profile_shared_hud_upload() },
++                screen_trial,
++                overlap_screen_effects: unsafe { horizon_gx2_profile_overlap_screen_effects() },
++                overlap_retired_pair,
++                guarded_hud_reuse_prior_pair: unsafe {
++                    horizon_loading_host_guarded_hud_reuse(prior_pair)
++                },
++            },
++        );
++        let frame_overlap_active = overlap_plan.frame_overlap_active;
++        if overlap_plan.needs_bootstrap_terrain_wait {
++            unsafe { horizon_gx2_terrain_wait_idle() };
++        }
++        if overlap_plan.prepared_retired_for_upload {
+             // The preceding frame has positively retired both outputs. No world
+             // draw from this frame has used the shared atlas or HUD buffer yet.
+             self.finish_retired_after_wait();
+-            let hud = self.hud.as_mut().ok_or("GX2 HUD presenter is not prepared")?;
+-            let _upload = Span::new(Stage::TextureUpload);
+-            Some(
+-                unsafe { hud.upload_batch_after_wait(frame.hud, self.layout, frame.ticks) }
+-                    .map_err(hud_error_message)?,
+-            )
+-        };
+-        let per_output_terrain_waits = uploaded_hud.is_none();
+-        #[cfg(feature = "gx2-screen-overlays")]
+-        let screen_trial = scaled_world
+-            && !frame.title
+-            && !frame.screen.is_empty()
+-            && self.terrain.is_some()
+-            && self.screenshot_requested.is_none()
+-            && !view_hud_requested
+-            && !grouped_present
+-            && ScreenOverlayTrial::requested()
+-            && !scaled_color_clear_enabled()
+-            && unsafe { horizon_loading_host_guarded_hud_available() };
++        }
+         #[cfg(feature = "gx2-screen-overlays")]
+-        let screen_can_preupload =
+-            screen_trial && unsafe { horizon_loading_host_guarded_hud_reuse(prior_pair) };
++        let screen_can_preupload = overlap_plan.screen_can_preupload;
+         #[cfg(feature = "gx2-screen-overlays")]
+         let (uploaded_hud, screen_ready) = {
+             let mut screen_upload = None;
+@@ -4790,8 +4774,30 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 }
+             }
+             let ready = screen_upload.is_some();
+-            (screen_upload.or(uploaded_hud), ready)
++            let fallback_hud = if screen_upload.is_none() && overlap_plan.prepared_retired_for_upload {
++                let hud = self.hud.as_mut().ok_or("GX2 HUD presenter is not prepared")?;
++                let _upload = Span::new(Stage::TextureUpload);
++                Some(
++                    unsafe { hud.upload_batch_after_wait(frame.hud, self.layout, frame.ticks) }
++                        .map_err(hud_error_message)?,
++                )
++            } else {
++                None
++            };
++            (screen_upload.or(fallback_hud), ready)
++        };
++        #[cfg(not(feature = "gx2-screen-overlays"))]
++        let uploaded_hud = if overlap_plan.prepared_retired_for_upload {
++            let hud = self.hud.as_mut().ok_or("GX2 HUD presenter is not prepared")?;
++            let _upload = Span::new(Stage::TextureUpload);
++            Some(
++                unsafe { hud.upload_batch_after_wait(frame.hud, self.layout, frame.ticks) }
++                    .map_err(hud_error_message)?,
++            )
++        } else {
++            None
+         };
++        let per_output_terrain_waits = uploaded_hud.is_none();
+         let scaled_color_only = !frame.title
+             && self.terrain.is_some()
+             && scaled_world
+@@ -4968,7 +4974,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+         let context = (&mut draw as *mut Draw<'_, '_, '_>).cast();
+         let stock_present = |retired_pair: &mut u64| unsafe {
+             #[cfg(feature = "gx2-screen-overlays")]
+-            if screen_trial {
++            if overlap_plan.use_legacy_screen_present {
+                 return ScreenOverlayTrial::present(
+                     draw_target, context, &clear, retired_pair, screen_can_preupload,
+                 );
+diff --git a/wiiu/loading_host/overlap_screen_effects.rs b/wiiu/loading_host/overlap_screen_effects.rs
+new file mode 100644
+index 0000000..5993e42
+--- /dev/null
++++ b/wiiu/loading_host/overlap_screen_effects.rs
+@@ -0,0 +1,163 @@
++//! Frame-overlap compatibility plan for scaled screen-effect overlays
++//! (`gx2-overlap-screen-effects.enable`, default-off).
++//!
++//! When `frame_overlap_active` is enabled, `horizon_loading_host_retire_overlap`
++//! retires the previous overlapped pair at the top of `present()` before any
++//! GPU-read buffer (`screen_overlays.geometry`, `hud` batch/atlas) is mutated,
++//! and `horizon_loading_host_present_overlap` submits both TV and GamePad
++//! targets without blocking on `WHBGfxFinishRender()`.
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct OverlapScreenInputs {
++    pub(crate) title: bool,
++    pub(crate) has_terrain: bool,
++    pub(crate) screenshot_pending: bool,
++    pub(crate) view_hud_requested: bool,
++    pub(crate) guarded_hud: bool,
++    pub(crate) scaled_color_clear: bool,
++    pub(crate) profile_frame_overlap: bool,
++    pub(crate) guarded_hud_available: bool,
++    pub(crate) use_guarded_upload: bool,
++    pub(crate) shared_hud_upload: bool,
++    pub(crate) screen_trial: bool,
++    pub(crate) overlap_screen_effects: bool,
++    pub(crate) overlap_retired_pair: u64,
++    pub(crate) guarded_hud_reuse_prior_pair: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct OverlapScreenPlan {
++    pub(crate) overlap_blocked_by_screen: bool,
++    pub(crate) frame_overlap_active: bool,
++    pub(crate) prepared_retired_for_upload: bool,
++    pub(crate) needs_bootstrap_terrain_wait: bool,
++    pub(crate) screen_can_preupload: bool,
++    pub(crate) use_overlap_present: bool,
++    pub(crate) use_legacy_screen_present: bool,
++}
++
++impl OverlapScreenPlan {
++    pub(crate) fn decide(i: OverlapScreenInputs) -> Self {
++        let overlap_blocked_by_screen = i.screen_trial && !i.overlap_screen_effects;
++        let frame_overlap_active = !i.title
++            && i.has_terrain
++            && !i.screenshot_pending
++            && !i.view_hud_requested
++            && !i.guarded_hud
++            && !overlap_blocked_by_screen
++            && !i.scaled_color_clear
++            && i.profile_frame_overlap
++            && i.guarded_hud_available;
++        let prepared_retired_for_upload =
++            i.use_guarded_upload || frame_overlap_active || i.shared_hud_upload;
++        let needs_bootstrap_terrain_wait = prepared_retired_for_upload
++            && frame_overlap_active
++            && i.overlap_retired_pair == 0
++            && !i.guarded_hud_reuse_prior_pair;
++        let screen_can_preupload =
++            i.screen_trial && (frame_overlap_active || i.guarded_hud_reuse_prior_pair);
++        let use_overlap_present = frame_overlap_active;
++        let use_legacy_screen_present = i.screen_trial && !frame_overlap_active;
++        Self {
++            overlap_blocked_by_screen,
++            frame_overlap_active,
++            prepared_retired_for_upload,
++            needs_bootstrap_terrain_wait,
++            screen_can_preupload,
++            use_overlap_present,
++            use_legacy_screen_present,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn base_inputs() -> OverlapScreenInputs {
++        OverlapScreenInputs {
++            title: false,
++            has_terrain: true,
++            screenshot_pending: false,
++            view_hud_requested: false,
++            guarded_hud: false,
++            scaled_color_clear: false,
++            profile_frame_overlap: true,
++            guarded_hud_available: true,
++            use_guarded_upload: false,
++            shared_hud_upload: false,
++            screen_trial: true,
++            overlap_screen_effects: true,
++            overlap_retired_pair: 42,
++            guarded_hud_reuse_prior_pair: false,
++        }
++    }
++
++    #[test]
++    fn default_off_blocks_overlap_when_screen_trial_active() {
++        let mut i = base_inputs();
++        i.overlap_screen_effects = false;
++        let plan = OverlapScreenPlan::decide(i);
++        assert!(plan.overlap_blocked_by_screen);
++        assert!(!plan.frame_overlap_active);
++        assert!(!plan.use_overlap_present);
++        assert!(plan.use_legacy_screen_present);
++        assert!(!plan.screen_can_preupload);
++    }
++
++    #[test]
++    fn enabled_keeps_overlap_active_during_screen_effects() {
++        let plan = OverlapScreenPlan::decide(base_inputs());
++        assert!(!plan.overlap_blocked_by_screen);
++        assert!(plan.frame_overlap_active);
++        assert!(plan.prepared_retired_for_upload);
++        assert!(!plan.needs_bootstrap_terrain_wait);
++        assert!(plan.screen_can_preupload);
++        assert!(plan.use_overlap_present);
++        assert!(!plan.use_legacy_screen_present);
++    }
++
++    #[test]
++    fn bootstrap_frame_requires_terrain_wait_before_screen_upload() {
++        let mut i = base_inputs();
++        i.overlap_retired_pair = 0;
++        i.guarded_hud_reuse_prior_pair = false;
++        let plan = OverlapScreenPlan::decide(i);
++        assert!(plan.frame_overlap_active);
++        assert!(plan.needs_bootstrap_terrain_wait);
++        assert!(plan.screen_can_preupload);
++    }
++
++    #[test]
++    fn screenshot_or_title_disables_overlap_and_falls_back_cleanly() {
++        for mutate in [
++            (|i: &mut OverlapScreenInputs| i.screenshot_pending = true) as fn(&mut OverlapScreenInputs),
++            |i| i.title = true,
++            |i| i.view_hud_requested = true,
++            |i| i.scaled_color_clear = true,
++            |i| i.guarded_hud = true,
++        ] {
++            let mut i = base_inputs();
++            mutate(&mut i);
++            let plan = OverlapScreenPlan::decide(i);
++            assert!(!plan.frame_overlap_active);
++            assert!(!plan.use_overlap_present);
++            assert!(plan.use_legacy_screen_present);
++        }
++    }
++
++    #[test]
++    fn unavailable_guarded_hud_or_disabled_overlap_uses_legacy_reuse_check() {
++        let mut i = base_inputs();
++        i.profile_frame_overlap = false;
++        i.guarded_hud_reuse_prior_pair = true;
++        let plan = OverlapScreenPlan::decide(i);
++        assert!(!plan.frame_overlap_active);
++        assert!(plan.screen_can_preupload);
++        assert!(plan.use_legacy_screen_present);
++
++        i.guarded_hud_reuse_prior_pair = false;
++        let plan2 = OverlapScreenPlan::decide(i);
++        assert!(!plan2.screen_can_preupload);
++    }
++}
