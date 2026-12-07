@@ -1,0 +1,35 @@
+diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
+index 161f2be..723b07f 100644
+--- a/wiiu/loading_host/worker_schedule.c
++++ b/wiiu/loading_host/worker_schedule.c
+@@ -37,7 +37,7 @@ static int app_marker_exists(const char *name) {
+       path = HORIZON_WORKER_OBSERVE_MARKER;
+    } else if (strcmp(name, "gx2-core-pin.disable") == 0) {
+       path = HORIZON_CORE_PIN_MARKER;
+-   } else if (strcmp(name, "gx2-worker-nice.enable") == 0) {
++   } else if (strcmp(name, "gx2-worker-nice.disable") == 0) {
+       path = HORIZON_WORKER_NICE_MARKER;
+    }
+    if (!path) return 0;
+@@ -116,7 +116,7 @@ static void ensure_markers_initialized(void)
+                                                memory_order_acq_rel, memory_order_acquire)) {
+       const bool obs_on = app_marker_exists("gx2-worker-observe.enable") != 0;
+       const bool pin_on = app_marker_exists("gx2-core-pin.disable") == 0;
+-      const bool nice_on = app_marker_exists("gx2-worker-nice.enable") != 0;
++      const bool nice_on = app_marker_exists("gx2-worker-nice.disable") == 0;
+       atomic_store_explicit(&observe_enabled, obs_on, memory_order_relaxed);
+       atomic_store_explicit(&pin_enabled, pin_on, memory_order_relaxed);
+       atomic_store_explicit(&nice_enabled, nice_on, memory_order_relaxed);
+diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
+index 5249767..be189de 100644
+--- a/wiiu/loading_host/worker_schedule.h
++++ b/wiiu/loading_host/worker_schedule.h
+@@ -20,7 +20,7 @@ bool horizon_worker_schedule_observe_enabled(void);
+ bool horizon_worker_schedule_nice_enabled(void);
+ 
+ /* Returns true only for background worker roles that may be demoted to
+- * HORIZON_BACKGROUND_PRIORITY when gx2-worker-nice.enable is active.
++ * HORIZON_BACKGROUND_PRIORITY when gx2-worker-nice.disable is absent.
+  * Deadline-critical roles (MAIN, INTEGRATED_TICK, REGION_WRITE) and invalid roles return false. */
+ bool horizon_worker_schedule_should_demote_role(uint32_t role);
+ 
