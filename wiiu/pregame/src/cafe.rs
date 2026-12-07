@@ -189,6 +189,11 @@ extern "C" fn horizon_pregame_run() -> i32 {
                 #[cfg(horizon_wiiu_hosted)]
                 if core::mem::take(&mut keyboard) {
                     unsafe { horizon_swkbd_close() };
+                    launcher.install_local_menu(crate::hosted::local_menu(
+                        local_wire::TEXT_CANCELLED,
+                        0,
+                        "",
+                    ));
                 }
                 #[cfg(horizon_wiiu_native_mcp)]
                 unsafe {
@@ -200,6 +205,15 @@ extern "C" fn horizon_pregame_run() -> i32 {
                 continue;
             }
             _ => {
+                #[cfg(horizon_wiiu_hosted)]
+                if core::mem::take(&mut keyboard) {
+                    unsafe { horizon_swkbd_close() };
+                    launcher.install_local_menu(crate::hosted::local_menu(
+                        local_wire::TEXT_CANCELLED,
+                        0,
+                        "",
+                    ));
+                }
                 #[cfg(horizon_wiiu_native_mcp)]
                 unsafe {
                     horizon_night_mcp_tick(false)

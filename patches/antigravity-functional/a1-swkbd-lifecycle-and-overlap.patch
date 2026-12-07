@@ -1,0 +1,136 @@
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index 9e8ad7b..267e0ff 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -830,6 +830,15 @@ impl<'a> LoadingHost<'a> {
+             self.pad_blocked_until_neutral = true;
+             self.touch.focus_gained(&self.vpad);
+         } else {
++            if unsafe { horizon_swkbd_is_open() != 0 } {
++                unsafe { horizon_swkbd_close() };
++                self.native_keyboard_active = false;
++                self.dispatch_event(
++                    session,
++                    game.as_deref_mut(),
++                    ClientWindowEvent::Ime(ImeEvent::Disabled),
++                );
++            }
+             self.touch_blocked_until_release = true;
+             for event in self.touch.focus_lost(&self.vpad) {
+                 self.dispatch_event(session, game.as_deref_mut(), event);
+@@ -880,6 +889,9 @@ impl EventLoopCtl for LoadingFrameEventLoop<'_> {
+ }
+ 
+ fn request_text_input(initial_text: &str, max_utf16_units: usize) -> bool {
++    if unsafe { horizon_swkbd_is_open() != 0 } {
++        return false;
++    }
+     let mut initial_units: Vec<u16> = initial_text.encode_utf16().take(1023).collect();
+     if initial_units
+         .last()
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index 44c9467..41a182a 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -537,6 +537,7 @@ static int present_grouped(HorizonLoadingDrawTarget draw, void *context, const f
+                             bool *verified_finish, HorizonLoadingPrepareDrc prepare_drc,
+                             const HorizonLoadingDrcOverlap *drc_overlap, bool allow_overlap)
+ {
++   horizon_swkbd_set_gpu_drain(horizon_loading_host_drain_overlap);
+    last_outputs = 0;
+    last_wait_ns = 0;
+    if (!draw || !rgba) return -1;
+@@ -1019,6 +1020,7 @@ int horizon_loading_host_present_overlap(
+    const uint32_t opaque_viewports[8], bool grouped, bool defer_flip,
+    HorizonLoadingPrepareDrc prepare_drc, uint64_t *retired_pair)
+ {
++   horizon_swkbd_set_gpu_drain(horizon_loading_host_drain_overlap);
+    if (retired_pair) *retired_pair = 0;
+    if (overlap_state.pending) horizon_loading_host_drain_overlap();
+    if (!ProcUIInForeground()) return HORIZON_LOADING_RETRY_FLIP;
+@@ -1039,6 +1041,8 @@ int horizon_loading_host_present_screen_overlays(
+    HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
+    uint64_t *retired_pair, bool prepublished)
+ {
++   horizon_swkbd_set_gpu_drain(horizon_loading_host_drain_overlap);
++   if (overlap_state.pending) horizon_loading_host_drain_overlap();
+    *retired_pair = 0;
+    last_outputs = 0;
+    last_wait_ns = 0;
+diff --git a/wiiu/loading_host/swkbd_bridge.cpp b/wiiu/loading_host/swkbd_bridge.cpp
+index 21db315..5608d61 100644
+--- a/wiiu/loading_host/swkbd_bridge.cpp
++++ b/wiiu/loading_host/swkbd_bridge.cpp
+@@ -1,6 +1,7 @@
+ #include "swkbd_bridge.h"
+ 
+ #include <coreinit/debug.h>
++#include <coreinit/filesystem.h>
+ #include <nn/swkbd/swkbd_cpp.h>
+ #include <vpad/input.h>
+ 
+@@ -19,6 +20,7 @@ constexpr size_t kMaxUtf8Bytes = kMaxTextUnits * 4;
+ bool s_created = false;
+ bool s_open = false;
+ bool s_private = false;
++HorizonSwkbdGpuDrainFn s_gpu_drain = nullptr;
+ bool s_fs_client_registered = false;
+ bool s_have_last_vpad = false;
+ uint32_t s_last_hold = 0;
+@@ -89,6 +91,9 @@ void remember_result(ResultState state) {
+          cp = 0xFFFD;
+       }
+ 
++      if (s_result_length + 4 > kMaxUtf8Bytes) {
++         break;
++      }
+       if (cp <= 0x7F) {
+          s_result[s_result_length++] = static_cast<char>(cp);
+       } else if (cp <= 0x7FF) {
+@@ -138,17 +143,19 @@ void copy_initial_text(const uint16_t *text, int32_t max_utf16_units) {
+ 
+ static int32_t request(const uint16_t *initial_text, int32_t max_utf16_units,
+                        bool private_input) {
+-   if (!initial_text || max_utf16_units < -1 ||
++   if (!initial_text || max_utf16_units == 0 || max_utf16_units < -1 ||
+        static_cast<size_t>(max_utf16_units < 0 ? 0 : max_utf16_units) >
+            kMaxTextUnits) {
+       return -1;
+    }
+    if (s_open) return -2;
++   if (s_gpu_drain) {
++      s_gpu_drain();
++   }
+    copy_initial_text(initial_text, max_utf16_units);
+ 
+    if (!s_created) {
+-      // Cafe Rust std has already initialized the shared filesystem service
+-      // before the loading app reaches this point; only register our client.
++      FSInit();
+       if (FSAddClient(&s_fs_client, FS_ERROR_FLAG_NONE) != FS_STATUS_OK) {
+          return -3;
+       }
+@@ -404,6 +411,10 @@ extern "C" int32_t horizon_swkbd_take_result(char *utf8, size_t capacity,
+    return 1;
+ }
+ 
++extern "C" void horizon_swkbd_set_gpu_drain(HorizonSwkbdGpuDrainFn fn) {
++   s_gpu_drain = fn;
++}
++
+ extern "C" void horizon_swkbd_close(void) {
+    close_form();
+    if (s_created) {
+diff --git a/wiiu/loading_host/swkbd_bridge.h b/wiiu/loading_host/swkbd_bridge.h
+index c44f94f..376583f 100644
+--- a/wiiu/loading_host/swkbd_bridge.h
++++ b/wiiu/loading_host/swkbd_bridge.h
+@@ -24,6 +24,8 @@ int32_t horizon_swkbd_draw(uint32_t target);
+ int32_t horizon_swkbd_take_result(char *utf8, size_t capacity,
+                                   size_t *length);
+ void horizon_swkbd_close(void);
++typedef void (*HorizonSwkbdGpuDrainFn)(void);
++void horizon_swkbd_set_gpu_drain(HorizonSwkbdGpuDrainFn fn);
+ 
+ #ifdef __cplusplus
+ }
