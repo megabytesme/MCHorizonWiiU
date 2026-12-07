@@ -1,0 +1,108 @@
+diff --git a/crates/horizon-client-platform/src/cafe_audio.rs b/crates/horizon-client-platform/src/cafe_audio.rs
+index b4571be..663d043 100644
+--- a/crates/horizon-client-platform/src/cafe_audio.rs
++++ b/crates/horizon-client-platform/src/cafe_audio.rs
+@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ unsafe extern "C" {
+     fn horizon_wiiu_audio_open(frames: *mut u32, rate: *mut u32) -> *mut std::ffi::c_void;
+     fn horizon_wiiu_audio_submit(handle: *mut std::ffi::c_void, stereo: *const f32, frames: u32);
++    fn horizon_wiiu_audio_queued(handle: *mut std::ffi::c_void) -> u32;
+     fn horizon_wiiu_audio_close(handle: *mut std::ffi::c_void);
+ }
+ 
+@@ -59,6 +60,11 @@ impl CafeAudio {
+         self.rate
+     }
+ 
++    pub fn queued_frames(&self) -> u32 {
++        // SAFETY: the handle remains open for this borrow.
++        unsafe { horizon_wiiu_audio_queued(self.handle.as_ptr()) }
++    }
++
+     /// Submit one interleaved stereo f32 block. The native bridge copies it
+     /// synchronously into its fixed queue, so the caller retains the slice.
+     pub fn submit(&self, stereo: &[f32]) {
+diff --git a/crates/horizon-client-render/src/audio.rs b/crates/horizon-client-render/src/audio.rs
+index ed986ec..e00c074 100644
+--- a/crates/horizon-client-render/src/audio.rs
++++ b/crates/horizon-client-render/src/audio.rs
+@@ -658,21 +658,19 @@ fn run_cafe_mixer(
+ ) {
+     let mut scratch = vec![0.0f32; frames * 2];
+     let period = std::time::Duration::from_secs_f64(frames as f64 / f64::from(rate));
+-    let mut deadline = std::time::Instant::now();
++    const TARGET_QUEUED: u32 = 4;
+     while !stop.load(std::sync::atomic::Ordering::Acquire) {
+-        if let Ok(mut mixer) = mixer.lock() {
+-            mix(&mut mixer, &mut scratch, 2, rate);
+-        } else {
+-            scratch.fill(0.0);
+-        }
+-        audio.submit(&scratch);
+-        deadline += period;
+-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+-        if remaining.is_zero() {
+-            deadline = std::time::Instant::now();
+-        } else {
+-            std::thread::sleep(remaining);
++        let mut produced = 0u32;
++        while audio.queued_frames() < TARGET_QUEUED && produced < TARGET_QUEUED {
++            if let Ok(mut mixer) = mixer.lock() {
++                mix(&mut mixer, &mut scratch, 2, rate);
++            } else {
++                scratch.fill(0.0);
++            }
++            audio.submit(&scratch);
++            produced += 1;
+         }
++        std::thread::sleep(period);
+     }
+ }
+ /// A level sound retained for the network broadcaster, in playback order.
+diff --git a/wiiu/audio/audio.c b/wiiu/audio/audio.c
+index df47273..48bcadc 100644
+--- a/wiiu/audio/audio.c
++++ b/wiiu/audio/audio.c
+@@ -19,6 +19,12 @@ void horizon_wiiu_audio_submit(void *handle, const float *stereo, uint32_t frame
+    (void)frames;
+ }
+ 
++uint32_t horizon_wiiu_audio_queued(void *handle)
++{
++   (void)handle;
++   return 0;
++}
++
+ void horizon_wiiu_audio_close(void *handle)
+ {
+    (void)handle;
+@@ -298,6 +304,17 @@ void horizon_wiiu_audio_submit(void *handle, const float *stereo, uint32_t frame
+    __atomic_store_n(&audio->queue_write, write + 1u, __ATOMIC_RELEASE);
+ }
+ 
++uint32_t horizon_wiiu_audio_queued(void *handle)
++{
++   HorizonWiiUAudio *audio = (HorizonWiiUAudio *)handle;
++   if (audio == NULL) {
++      return 0;
++   }
++   const uint32_t write = __atomic_load_n(&audio->queue_write, __ATOMIC_RELAXED);
++   const uint32_t read = __atomic_load_n(&audio->queue_read, __ATOMIC_ACQUIRE);
++   return write - read;
++}
++
+ void horizon_wiiu_audio_close(void *handle)
+ {
+    HorizonWiiUAudio *audio = (HorizonWiiUAudio *)handle;
+diff --git a/wiiu/audio/audio.h b/wiiu/audio/audio.h
+index 670061f..7b7c184 100644
+--- a/wiiu/audio/audio.h
++++ b/wiiu/audio/audio.h
+@@ -4,6 +4,7 @@
+ 
+ void *horizon_wiiu_audio_open(uint32_t *frames, uint32_t *rate);
+ void horizon_wiiu_audio_submit(void *handle, const float *stereo, uint32_t frames);
++uint32_t horizon_wiiu_audio_queued(void *handle);
+ void horizon_wiiu_audio_close(void *handle);
+ 
+ /* Release an application-owned AX service after all session streams close. */
