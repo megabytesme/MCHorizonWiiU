@@ -25,7 +25,37 @@
       "isolated_spikes": 3,
       "omitted_passes": 0,
       "bulk_free_bytes": 234880920,
-      "save_barrier_ok": true
+      "save_barrier_ok": true,
+      "hzp_total": 8765,
+      "hzp_retained": 8192,
+      "playing_records_lost": 0
+    },
+    "p3_t7_repeat_settled": {
+      "duration_s": 62.177,
+      "paired_submissions": 3258,
+      "paired_per_second": 52.399,
+      "full_gameplay_paired_per_second": 48.299,
+      "median_ms": 16.89,
+      "p95_ms": 26.15,
+      "p99_ms": 27.65,
+      "le_16_7ms_pct": 32.2,
+      "gx2_27mhz_span_avg_ms": {"tv": 8.816, "drc": 2.824, "total": 11.640},
+      "cpu_wall_ms": {"game": 19.030, "redraw": 10.882, "submit": 2.413, "gx2_wait": 6.414},
+      "integrated_server_tps": 20.040,
+      "isolated_spikes": 3,
+      "omitted_passes": 0,
+      "bulk_free_bytes": 234880920,
+      "save_barrier_ok": true,
+      "hzp_total": 8465,
+      "hzp_retained": 8192,
+      "playing_records_lost": 0
+    },
+    "aba_regression_check": {
+      "arm_a_phase2_oz_settled_paired_hz": 44.053,
+      "arm_b_phase3_oz_settled_paired_hz": 48.453,
+      "arm_a2_phase2_oz_settled_paired_hz": 43.923,
+      "regression_reproduced": false,
+      "p3_t1_t6_discrepancy_cause": "overlap_blocked_by_screen (!frame.screen.is_empty() during night/dusk vignette) disabled frame_overlap_active, enabling per_output_terrain_waits (9.48-9.88 ms synchronous GX2DrawDone inside submit_drc)"
     }
   },
   "phase2_checkpoint": {

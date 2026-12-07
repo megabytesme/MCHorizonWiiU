@@ -1,11 +1,11 @@
 # Wii U Native Performance Roadmap (Phase 3+)
 
-Based on the verified Phase 2 combined checkpoint (`P2-T7`: **48.188 paired/s**, **20.752 ms/pair**, **16.89 ms median**, **34.18 ms P95**, **39.03 ms P99**, **19.994 TPS**, **0x0 omitted passes** on settled `146`-section Village at fixed `75%`).
+Based on the verified Phase 3 combined checkpoint (`P3-T7`: **54.044 paired/s** settled, **18.503 ms/pair**, **16.98 ms median**, **26.71 ms P95**, **28.85 ms P99**, **20.036 TPS**, **0x0 omitted passes**; confirmed by `P3-T7-R` at **52.399 paired/s** settled) and the Phase 2 baseline (`P2-T7`: **48.188 paired/s**).
 
 > [!IMPORTANT]
 > The original objective — **sustained physical 60 FPS (`<= 16.67 ms`) and beyond**, with independent TV + GamePad outputs, stock Full Performance graphics, `~20 TPS`, and complete world/streaming integrity — **remains active and unmet**.
 >
-> In the current settled `146`-section scene, closing the gap from `20.752 ms` average to `16.667 ms` (`60 FPS` equivalent) requires a mathematical average reduction of **`~4.09 ms`** — **plus** eliminating the `34.18 ms` P95 / `39.03 ms` P99 frame-time spikes and validating heavier scenes, active traversal, and unique physical scanout cadence.
+> In the current settled `146`-section scene, closing the gap from `18.503 ms` average (`54.044` paired/s) to `16.667 ms` (`60 FPS` equivalent) requires an average reduction of **`~1.84 ms`** — **plus** eliminating the `26.71 ms` P95 / `28.85 ms` P99 tails, fixing `overlap_blocked_by_screen` (`9.5 ms` `terrain_wait` when `frame.screen` is non-empty), and validating `worker-nice` traversal/loading, heavier scenes, and unique physical scanout cadence.
 
 ---
 
