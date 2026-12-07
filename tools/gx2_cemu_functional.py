@@ -120,7 +120,7 @@ def run_suite(lab_root, selected_checks, cpu_mode="multi"):
         # Enter Horizon local/title menu for game-level checks
         start_offset = lab.mark()
         tap_and_wait(lab, 147, 170, r"frame\.loading")
-        lab.wait(CAFE_MENU_PHASE, 120, start_offset)
+        lab.wait(r"(?:Horizon Cafe cadence: .*\bphase=menu\b|Horizon: rest-ready after )", 120, start_offset)
         lab.phase = "title-menu"
 
         if "display_effects_lifecycle" in selected_checks:
