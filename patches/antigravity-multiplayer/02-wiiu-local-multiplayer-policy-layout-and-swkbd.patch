@@ -1,0 +1,1202 @@
+diff --git a/crates/horizon-client-render/src/extras.rs b/crates/horizon-client-render/src/extras.rs
+index e45c915..20d1ecd 100644
+--- a/crates/horizon-client-render/src/extras.rs
++++ b/crates/horizon-client-render/src/extras.rs
+@@ -150,6 +150,10 @@ pub struct Extras {
+     pub splitscreen_three: u8,
+     /// Splitscreen: each player's name in the corner of their view (`splitscreenNames`).
+     pub splitscreen_names: bool,
++    /// Wii U independent local multiplayer (1 GamePad + up to 4 external KPAD controllers, off by default).
++    pub local_multiplayer: bool,
++    /// Wii U local multiplayer: show Player 1 (GamePad) on TV when fewer than 4 external TV players are active (off by default).
++    pub local_multiplayer_gamepad_on_tv: bool,
+     /// The wheel over a cycle button in the settings changes it (`CycleButton.mouseScrolled`,
+     /// on by default as vanilla); off, the wheel only scrolls the list.
+     pub wheel_cycles_settings: bool,
+@@ -213,6 +217,8 @@ impl Default for Extras {
+             splitscreen_two: 0,
+             splitscreen_three: 0,
+             splitscreen_names: true,
++            local_multiplayer: false,
++            local_multiplayer_gamepad_on_tv: false,
+             wheel_cycles_settings: false,
+             music_off: Vec::new(),
+             music_page: false,
+@@ -369,6 +375,10 @@ impl Extras {
+                 "splitscreenTwo" => e.splitscreen_two = value.parse().unwrap_or(0).min(2),
+                 "splitscreenThree" => e.splitscreen_three = value.parse().unwrap_or(0).min(2),
+                 "splitscreenNames" => e.splitscreen_names = flag(e.splitscreen_names),
++                "localMultiplayer" => e.local_multiplayer = flag(e.local_multiplayer),
++                "localMultiplayerGamepadOnTv" => {
++                    e.local_multiplayer_gamepad_on_tv = flag(e.local_multiplayer_gamepad_on_tv)
++                }
+                 // A new name: `wheelCyclesSettings` was written as true by every
+                 // install while it was the default, so it says nothing of a choice.
+                 "wheelCyclesListSettings" => {
+@@ -447,6 +457,11 @@ impl Extras {
+             bool_text(self.three_d_skin_layers),
+         );
+         text.push_str(&format!("{EMOTE_KEY}:{}\n", self.emote_key));
++        text.push_str(&format!(
++            "localMultiplayer:{}\nlocalMultiplayerGamepadOnTv:{}\n",
++            bool_text(self.local_multiplayer),
++            bool_text(self.local_multiplayer_gamepad_on_tv),
++        ));
+         self.pvp.serialize(&mut text);
+         text
+     }
+@@ -1034,6 +1049,8 @@ mod tests {
+         e.chat_animation = true;
+         e.chat_indicator = false;
+         assert!(!e.splitscreen);
++        assert!(!e.local_multiplayer);
++        assert!(!e.local_multiplayer_gamepad_on_tv);
+         Item::Splitscreen.cycle(&mut e, false);
+         assert_eq!(Item::Splitscreen.switch(&e), Some(true));
+         Item::WheelCyclesSettings.cycle(&mut e, false);
+diff --git a/crates/horizon-client-render/src/lib.rs b/crates/horizon-client-render/src/lib.rs
+index 8d8b049..2766654 100644
+--- a/crates/horizon-client-render/src/lib.rs
++++ b/crates/horizon-client-render/src/lib.rs
+@@ -185,6 +185,7 @@ pub mod vault;
+ pub mod weather;
+ pub mod widgets;
+ pub mod world;
++pub mod wiiu_multiplayer;
+ pub mod worldborder;
+ pub use horizon_assets::zip;
+ pub use horizon_client_core::Result;
+diff --git a/crates/horizon-client-render/src/wiiu_multiplayer.rs b/crates/horizon-client-render/src/wiiu_multiplayer.rs
+new file mode 100644
+index 0000000..c88d3a8
+--- /dev/null
++++ b/crates/horizon-client-render/src/wiiu_multiplayer.rs
+@@ -0,0 +1,1095 @@
++//! Wii U independent local multiplayer (1-5 players):
++//! - Player 1 (seat 0) is permanently bound to the Wii U GamePad (`VPAD_CHAN_0`, slot 0).
++//! - Players 2-5 (seats 1..=4) bind 1-to-1 to external KPAD channels 0..3 (slots 1..=4).
++//! - Guarded behind a default-off switch (`local_multiplayer` / `HORIZON_WIIU_LOCAL_MULTIPLAYER`),
++//!   preserving single-player behavior and performance 100% when disabled.
++//! - Provides pure, host-testable seat lifecycle, TV+GamePad viewport layout & HUD scaling,
++//!   global CafeOS `swkbd` lock coordination, and measured MEM1/MEM2 admission budgets.
++
++/// Maximum total simultaneous local players on Wii U (1 GamePad + 4 external KPAD).
++pub const MAX_WIIU_PLAYERS: usize = 5;
++/// Maximum simultaneous viewports rendered on the TV output (2x2 quadrants).
++pub const MAX_TV_VIEWPORTS: usize = 4;
++/// Maximum external KPAD channels (0..3).
++pub const MAX_KPAD_CHANNELS: usize = 4;
++/// Seat index of Player 1 (permanently bound to Wii U GamePad).
++pub const P1_SEAT: u8 = 0;
++/// Hardware controller slot of Wii U GamePad (`VPAD_CHAN_0`).
++pub const GAMEPAD_SLOT: u8 = 0;
++/// Default duration for a join offer toast before timing out (10 seconds).
++pub const JOIN_OFFER_TIMEOUT_MS: u32 = 10_000;
++
++/// Measured Wii U hardware memory constants (bytes).
++pub const CAFE_MEM1_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
++pub const CAFE_MEM2_BULK_CAPACITY_BYTES: u64 = 224 * 1024 * 1024;
++/// Minimum MEM2 bulk headroom reserved for saves, streaming bursts, and GX2 command lists.
++pub const SAFE_BULK_RESERVE_BYTES: u64 = 48 * 1024 * 1024;
++/// Estimated incremental heap footprint per active local guest `Game` instance (shared pack/res).
++pub const ESTIMATED_GUEST_GAME_BYTES: u64 = 24 * 1024 * 1024;
++/// Vertex buffer bytes per view lane (`16384 * sizeof(HorizonHudVertex)` = 640 KiB).
++pub const HUD_LANE_BYTES_PER_VIEW: u64 = 16_384 * 40;
++
++/// Resolution of the default-off local multiplayer activation switch.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct LocalMultiplayerSwitch;
++
++impl LocalMultiplayerSwitch {
++    /// Resolve whether Wii U local multiplayer is enabled.
++    /// Precedence:
++    /// 1. Explicit `HORIZON_WIIU_LOCAL_MULTIPLAYER` env var ("1"/"true"/"on" -> true, "0"/"false"/"off" -> false).
++    /// 2. Explicit `<app_root>/local-multiplayer.enable` marker file.
++    /// 3. `Extras::local_multiplayer` setting (default false).
++    pub fn resolve(setting: bool, env_value: Option<&str>, marker_exists: bool) -> bool {
++        if let Some(raw) = env_value {
++            let trimmed = raw.trim();
++            if trimmed == "0"
++                || trimmed.eq_ignore_ascii_case("false")
++                || trimmed.eq_ignore_ascii_case("off")
++            {
++                return false;
++            }
++            if trimmed == "1"
++                || trimmed.eq_ignore_ascii_case("true")
++                || trimmed.eq_ignore_ascii_case("on")
++            {
++                return true;
++            }
++        }
++        setting || marker_exists
++    }
++}
++
++/// Hardware controller binding for a local Wii U seat.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ControllerBinding {
++    /// Wii U GamePad (`VPAD_CHAN_0`, slot 0). Exclusively bound to Player 1.
++    GamePad,
++    /// External KPAD channel `0..3` (slot `channel + 1`). Exclusively bound to Players 2-5.
++    Kpad(u8),
++}
++
++impl ControllerBinding {
++    pub const fn slot(self) -> u8 {
++        match self {
++            Self::GamePad => GAMEPAD_SLOT,
++            Self::Kpad(ch) => ch + 1,
++        }
++    }
++}
++
++/// Logical display target on Wii U.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DisplayTarget {
++    Tv = 0,
++    GamePad = 1,
++}
++
++/// Per-viewport rendering specification produced by the layout solver.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct ViewportSpec {
++    /// Local player seat (`0` = P1 GamePad, `1..=4` = P2..P5 KPAD).
++    pub seat: u8,
++    /// Physical GX2 output target (`Tv` or `GamePad`).
++    pub target: DisplayTarget,
++    /// Pixel rectangle `[x, y, width, height]` inside `target` bounds.
++    pub rect: [u32; 4],
++    /// Camera projection aspect ratio (`width / height`).
++    pub aspect: f32,
++    /// Readable integer GUI scale factor for this viewport's HUD/menus/F3.
++    pub gui_scale: u32,
++    /// Assigned HUD view lane index (`0..5`).
++    pub hud_lane: u32,
++}
++
++/// Complete TV + GamePad layout plan for a frame.
++#[derive(Clone, Debug, PartialEq)]
++pub struct WiiuLayoutPlan {
++    /// True when only P1 is active (0 external TV players): bypass multi-view renderer completely.
++    pub single_player_fast_path: bool,
++    /// Whether the "Show GamePad Player on TV" option is currently available (< 4 external TV players).
++    pub gamepad_on_tv_available: bool,
++    /// Whether P1 actually occupies a TV viewport in this layout.
++    pub gamepad_on_tv_effective: bool,
++    /// Independent GamePad (DRC) viewport (always Player 1 full-screen).
++    pub drc_view: ViewportSpec,
++    /// Ordered TV viewports (1..=4, partitioning the TV surface with zero overlap and zero gaps).
++    pub tv_views: Vec<ViewportSpec>,
++}
++
++impl WiiuLayoutPlan {
++    /// Total distinct logical views rendered across TV and GamePad (`1..=5`).
++    pub fn total_logical_views(&self) -> usize {
++        if self.single_player_fast_path {
++            1
++        } else {
++            self.tv_views.len() + 1
++        }
++    }
++
++    /// Look up the primary layout viewport `[width, height]` used for a seat's UI/HUD.
++    pub fn ui_viewport_for_seat(&self, seat: u8) -> Option<[u32; 2]> {
++        if seat == P1_SEAT {
++            return Some([self.drc_view.rect[2], self.drc_view.rect[3]]);
++        }
++        self.tv_views
++            .iter()
++            .find(|v| v.seat == seat)
++            .map(|v| [v.rect[2], v.rect[3]])
++    }
++}
++
++/// Compute a readable integer GUI scale for a viewport of `(width, height)`.
++///
++/// Vanilla Minecraft requires at least 320x240 logical pixels so the hotbar,
++/// inventory grid, and pause/options screens never clip or overlap.
++pub fn gui_scale_for_viewport(width: u32, height: u32, preferred: u32) -> u32 {
++    let max_fit = (width / 320).min(height / 240).max(1);
++    if preferred == 0 {
++        // Auto: choose crisp readable scale (up to 4 on 1080p full, 2 on 960x540/854x480, 1-2 on 640x360).
++        max_fit.min(4)
++    } else {
++        preferred.clamp(1, max_fit)
++    }
++}
++
++/// Partition a `[tv_w, tv_h]` TV surface cleanly across `count` (1..=4) seats with zero overlap/gaps.
++///
++/// - `two_split`: `0` = auto (side-by-side when wide), `1` = vertical (side-by-side), `2` = horizontal (top/bottom).
++/// - `three_split`: `0` = wide top + 2 bottom, `1` = tall left + 2 right, `2` = 3 columns.
++fn partition_tv_rects(tv_w: u32, tv_h: u32, count: usize, two_split: u8, three_split: u8) -> Vec<[u32; 4]> {
++    let w = tv_w.max(2);
++    let h = tv_h.max(2);
++    let half_w = w / 2;
++    let rem_w = w - half_w;
++    let half_h = h / 2;
++    let rem_h = h - half_h;
++
++    match count {
++        0 | 1 => vec![[0, 0, w, h]],
++        2 => {
++            let side_by_side = match two_split {
++                1 => true,
++                2 => false,
++                _ => w >= h,
++            };
++            if side_by_side {
++                vec![[0, 0, half_w, h], [half_w, 0, rem_w, h]]
++            } else {
++                vec![[0, 0, w, half_h], [0, half_h, w, rem_h]]
++            }
++        }
++        3 => match three_split {
++            1 => vec![
++                [0, 0, half_w, h],
++                [half_w, 0, rem_w, half_h],
++                [half_w, half_h, rem_w, rem_h],
++            ],
++            2 => {
++                let c0 = w / 3;
++                let c1 = (w - c0) / 2;
++                let c2 = w - c0 - c1;
++                vec![[0, 0, c0, h], [c0, 0, c1, h], [c0 + c1, 0, c2, h]]
++            }
++            _ => vec![
++                [0, 0, w, half_h],
++                [0, half_h, half_w, rem_h],
++                [half_w, half_h, rem_w, rem_h],
++            ],
++        },
++        _ => vec![
++            [0, 0, half_w, half_h],
++            [half_w, 0, rem_w, half_h],
++            [0, half_h, half_w, rem_h],
++            [half_w, half_h, rem_w, rem_h],
++        ],
++    }
++}
++
++/// Compute the complete TV + GamePad layout for 1-5 local Wii U players.
++///
++/// Rules enforced:
++/// - Player 1 (`seat 0`) ALWAYS owns the full GamePad screen (`drc_size`).
++/// - With 0 external TV players, `single_player_fast_path == true` and TV shows P1 full-screen.
++/// - With 1..=3 external TV players, `gamepad_on_tv_requested` optionally adds P1 as TV viewport 0.
++/// - With 4 external TV players (5 total players), all 4 TV quadrants belong to external players
++///   and `gamepad_on_tv` is automatically disabled (`gamepad_on_tv_available == false`).
++pub fn compute_layout(
++    tv_size: [u32; 2],
++    drc_size: [u32; 2],
++    active_external_seats: &[u8],
++    gamepad_on_tv_requested: bool,
++    two_split: u8,
++    three_split: u8,
++    preferred_gui_scale: u32,
++) -> WiiuLayoutPlan {
++    let tv_w = tv_size[0].max(2);
++    let tv_h = tv_size[1].max(2);
++    let drc_w = drc_size[0].max(2);
++    let drc_h = drc_size[1].max(2);
++
++    // Deduplicate and cap external seats at 4 (excluding P1).
++    let mut externals: Vec<u8> = Vec::with_capacity(MAX_TV_VIEWPORTS);
++    for &seat in active_external_seats {
++        if seat != P1_SEAT && (seat as usize) < MAX_WIIU_PLAYERS && !externals.contains(&seat) {
++            externals.push(seat);
++            if externals.len() == MAX_TV_VIEWPORTS {
++                break;
++            }
++        }
++    }
++
++    let drc_view = ViewportSpec {
++        seat: P1_SEAT,
++        target: DisplayTarget::GamePad,
++        rect: [0, 0, drc_w, drc_h],
++        aspect: drc_w as f32 / drc_h as f32,
++        gui_scale: gui_scale_for_viewport(drc_w, drc_h, preferred_gui_scale),
++        hud_lane: 0,
++    };
++
++    if externals.is_empty() {
++        let tv_full = ViewportSpec {
++            seat: P1_SEAT,
++            target: DisplayTarget::Tv,
++            rect: [0, 0, tv_w, tv_h],
++            aspect: tv_w as f32 / tv_h as f32,
++            gui_scale: gui_scale_for_viewport(tv_w, tv_h, preferred_gui_scale),
++            hud_lane: 1,
++        };
++        return WiiuLayoutPlan {
++            single_player_fast_path: true,
++            gamepad_on_tv_available: true,
++            gamepad_on_tv_effective: true,
++            drc_view,
++            tv_views: vec![tv_full],
++        };
++    }
++
++    let gamepad_on_tv_available = externals.len() < MAX_TV_VIEWPORTS;
++    let gamepad_on_tv_effective = gamepad_on_tv_requested && gamepad_on_tv_available;
++
++    let mut tv_seats: Vec<u8> = Vec::with_capacity(MAX_TV_VIEWPORTS);
++    if gamepad_on_tv_effective {
++        tv_seats.push(P1_SEAT);
++    }
++    tv_seats.extend_from_slice(&externals);
++
++    let rects = partition_tv_rects(tv_w, tv_h, tv_seats.len(), two_split, three_split);
++    let tv_views = tv_seats
++        .into_iter()
++        .zip(rects)
++        .enumerate()
++        .map(|(idx, (seat, rect))| ViewportSpec {
++            seat,
++            target: DisplayTarget::Tv,
++            rect,
++            aspect: rect[2] as f32 / rect[3].max(1) as f32,
++            gui_scale: gui_scale_for_viewport(rect[2], rect[3], preferred_gui_scale),
++            hud_lane: (idx + 1) as u32,
++        })
++        .collect();
++
++    WiiuLayoutPlan {
++        single_player_fast_path: false,
++        gamepad_on_tv_available,
++        gamepad_on_tv_effective,
++        drc_view,
++        tv_views,
++    }
++}
++
++/// Errors returned by `SeatManager` invariants.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum SeatError {
++    /// Player 1 is permanently pinned to the Wii U GamePad (`VPAD_CHAN_0`).
++    GamePadPinnedToPlayer1,
++    /// Invalid seat or KPAD channel index.
++    InvalidSlot,
++    /// All 4 external TV player seats are already occupied.
++    NoFreeSeat,
++    /// Insufficient MEM2 bulk headroom to admit another local player safely.
++    InsufficientMemory,
++    /// No pending join offer exists on this channel.
++    NoPendingOffer,
++    /// Seat is not occupied by a guest player.
++    SeatEmpty,
++}
++
++/// Status of an external KPAD player seat (`1..=4`).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum GuestSeatState {
++    Empty,
++    Active {
++        channel: u8,
++        profile_name: String,
++        controller_name: String,
++        controller_kind: u8,
++        generation: u32,
++        f3_overlay: bool,
++    },
++    Disconnected {
++        channel: u8,
++        profile_name: String,
++        controller_name: String,
++        controller_kind: u8,
++        generation: u32,
++        f3_overlay: bool,
++    },
++}
++
++/// Pending join offer for an idle external KPAD controller.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct PendingJoinOffer {
++    pub channel: u8,
++    pub controller_name: String,
++    pub controller_kind: u8,
++    pub generation: u32,
++    pub remaining_ms: u32,
++}
++
++/// Lifecycle events emitted by `SeatManager` for UI notices and session glue.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum SeatEvent {
++    OfferRaised { channel: u8, controller_name: String },
++    OfferExpired { channel: u8 },
++    OfferDeclined { channel: u8 },
++    PlayerJoined { seat: u8, channel: u8, profile_name: String },
++    PlayerDisconnected { seat: u8, channel: u8, profile_name: String },
++    PlayerReconnected { seat: u8, channel: u8, profile_name: String },
++    PlayerLeft { seat: u8, channel: u8, profile_name: String },
++    JoinRejectedLowMemory { channel: u8 },
++}
++
++/// Authoritative 1-5 player seat and controller manager for Wii U local multiplayer.
++#[derive(Clone, Debug)]
++pub struct SeatManager {
++    /// Player 1 (`seat 0`) is ALWAYS bound to `ControllerBinding::GamePad`.
++    p1_binding: ControllerBinding,
++    p1_f3_overlay: bool,
++    /// Seats 1..=4 (indexed 0..4 here) for external KPAD players.
++    guests: [GuestSeatState; MAX_KPAD_CHANNELS],
++    /// Pending join offers indexed by KPAD channel (0..3).
++    offers: [Option<PendingJoinOffer>; MAX_KPAD_CHANNELS],
++}
++
++impl Default for SeatManager {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl SeatManager {
++    pub fn new() -> Self {
++        Self {
++            p1_binding: ControllerBinding::GamePad,
++            p1_f3_overlay: false,
++            guests: [
++                GuestSeatState::Empty,
++                GuestSeatState::Empty,
++                GuestSeatState::Empty,
++                GuestSeatState::Empty,
++            ],
++            offers: [None, None, None, None],
++        }
++    }
++
++    /// Player 1's binding is always `ControllerBinding::GamePad` (`VPAD_CHAN_0`).
++    pub fn p1_binding(&self) -> ControllerBinding {
++        self.p1_binding
++    }
++
++    /// Rejects any attempt to reassign Player 1 away from the Wii U GamePad.
++    pub fn try_reassign_p1(&mut self, binding: ControllerBinding) -> Result<(), SeatError> {
++        if binding != ControllerBinding::GamePad {
++            return Err(SeatError::GamePadPinnedToPlayer1);
++        }
++        Ok(())
++    }
++
++    /// Return the physical controller/rumble slot bound to `seat` (`0` for P1, `1..=4` for active guests).
++    pub fn slot_for_seat(&self, seat: u8) -> Option<u8> {
++        if seat == P1_SEAT {
++            return Some(GAMEPAD_SLOT);
++        }
++        let idx = usize::from(seat.checked_sub(1)?);
++        match self.guests.get(idx)? {
++            GuestSeatState::Active { channel, .. } => Some(ControllerBinding::Kpad(*channel).slot()),
++            _ => None,
++        }
++    }
++
++    /// Return the seat (`1..=4`) bound to KPAD `channel` (`0..3`), whether active or waiting reconnect.
++    pub fn seat_for_kpad_channel(&self, channel: u8) -> Option<u8> {
++        self.guests.iter().enumerate().find_map(|(i, state)| match state {
++            GuestSeatState::Active { channel: ch, .. }
++            | GuestSeatState::Disconnected { channel: ch, .. }
++                if *ch == channel =>
++            {
++                Some((i + 1) as u8)
++            }
++            _ => None,
++        })
++    }
++
++    /// Active + disconnected external seats currently occupying TV viewports, in seat order.
++    pub fn occupied_external_seats(&self) -> Vec<u8> {
++        self.guests
++            .iter()
++            .enumerate()
++            .filter_map(|(i, state)| match state {
++                GuestSeatState::Empty => None,
++                GuestSeatState::Active { .. } | GuestSeatState::Disconnected { .. } => {
++                    Some((i + 1) as u8)
++                }
++            })
++            .collect()
++    }
++
++    /// Total occupied player seats (`1..=5`, always counting P1).
++    pub fn total_players(&self) -> usize {
++        1 + self.occupied_external_seats().len()
++    }
++
++    pub fn guest_state(&self, seat: u8) -> Option<&GuestSeatState> {
++        let idx = usize::from(seat.checked_sub(1)?);
++        self.guests.get(idx)
++    }
++
++    pub fn pending_offer(&self, channel: u8) -> Option<&PendingJoinOffer> {
++        self.offers.get(usize::from(channel))?.as_ref()
++    }
++
++    /// Independent per-player F3 debug overlay state.
++    pub fn f3_overlay(&self, seat: u8) -> bool {
++        if seat == P1_SEAT {
++            return self.p1_f3_overlay;
++        }
++        match self.guest_state(seat) {
++            Some(GuestSeatState::Active { f3_overlay, .. })
++            | Some(GuestSeatState::Disconnected { f3_overlay, .. }) => *f3_overlay,
++            _ => false,
++        }
++    }
++
++    /// Toggle F3 debug overlay independently for `seat` without affecting any other player.
++    pub fn toggle_f3_overlay(&mut self, seat: u8) -> bool {
++        if seat == P1_SEAT {
++            self.p1_f3_overlay = !self.p1_f3_overlay;
++            return self.p1_f3_overlay;
++        }
++        if let Some(idx) = seat.checked_sub(1).map(usize::from) {
++            if let Some(state) = self.guests.get_mut(idx) {
++                match state {
++                    GuestSeatState::Active { f3_overlay, .. }
++                    | GuestSeatState::Disconnected { f3_overlay, .. } => {
++                        *f3_overlay = !*f3_overlay;
++                        return *f3_overlay;
++                    }
++                    GuestSeatState::Empty => {}
++                }
++            }
++        }
++        false
++    }
++
++    /// Advance pending join offer timers by `dt_ms` and expire timed-out offers.
++    pub fn tick_offers(&mut self, dt_ms: u32) -> Vec<SeatEvent> {
++        let mut events = Vec::new();
++        for ch in 0..MAX_KPAD_CHANNELS {
++            if let Some(offer) = self.offers[ch].as_mut() {
++                if offer.remaining_ms <= dt_ms {
++                    self.offers[ch] = None;
++                    events.push(SeatEvent::OfferExpired { channel: ch as u8 });
++                } else {
++                    offer.remaining_ms -= dt_ms;
++                }
++            }
++        }
++        events
++    }
++
++    /// Process a connected idle KPAD channel pressing Join (`A`/`+`) or Decline (`B`).
++    ///
++    /// First press raises a `JoinOffer`; second Join press accepts and admits the seat
++    /// (subject to `memory_ok`). Pressing Decline cancels an active offer.
++    #[allow(clippy::too_many_arguments)]
++    pub fn handle_unbound_kpad_input(
++        &mut self,
++        channel: u8,
++        controller_name: &str,
++        controller_kind: u8,
++        generation: u32,
++        pressed_join: bool,
++        pressed_decline: bool,
++        feature_enabled: bool,
++        p1_in_world: bool,
++        memory_ok: bool,
++    ) -> Vec<SeatEvent> {
++        let mut events = Vec::new();
++        let ch = usize::from(channel);
++        if ch >= MAX_KPAD_CHANNELS || !feature_enabled || !p1_in_world {
++            return events;
++        }
++        if self.seat_for_kpad_channel(channel).is_some() {
++            return events;
++        }
++        if self.offers[ch].is_some() {
++            if pressed_decline {
++                self.offers[ch] = None;
++                events.push(SeatEvent::OfferDeclined { channel });
++            } else if pressed_join {
++                match self.accept_offer(channel, memory_ok) {
++                    Ok((seat, profile_name)) => {
++                        events.push(SeatEvent::PlayerJoined {
++                            seat,
++                            channel,
++                            profile_name,
++                        });
++                    }
++                    Err(SeatError::InsufficientMemory) => {
++                        self.offers[ch] = None;
++                        events.push(SeatEvent::JoinRejectedLowMemory { channel });
++                    }
++                    Err(_) => {}
++                }
++            }
++        } else if pressed_join {
++            self.offers[ch] = Some(PendingJoinOffer {
++                channel,
++                controller_name: controller_name.to_owned(),
++                controller_kind,
++                generation,
++                remaining_ms: JOIN_OFFER_TIMEOUT_MS,
++            });
++            events.push(SeatEvent::OfferRaised {
++                channel,
++                controller_name: controller_name.to_owned(),
++            });
++        }
++        events
++    }
++
++    /// Accept a pending join offer on `channel` and allocate the lowest free seat `1..=4`.
++    pub fn accept_offer(&mut self, channel: u8, memory_ok: bool) -> Result<(u8, String), SeatError> {
++        let ch = usize::from(channel);
++        if ch >= MAX_KPAD_CHANNELS {
++            return Err(SeatError::InvalidSlot);
++        }
++        if !memory_ok {
++            return Err(SeatError::InsufficientMemory);
++        }
++        let offer = self.offers[ch].take().ok_or(SeatError::NoPendingOffer)?;
++        let Some(free_idx) = self
++            .guests
++            .iter()
++            .position(|g| matches!(g, GuestSeatState::Empty))
++        else {
++            return Err(SeatError::NoFreeSeat);
++        };
++        let seat = (free_idx + 1) as u8;
++        let profile_name = format!("P{}", seat + 1);
++        self.guests[free_idx] = GuestSeatState::Active {
++            channel,
++            profile_name: profile_name.clone(),
++            controller_name: offer.controller_name,
++            controller_kind: offer.controller_kind,
++            generation: offer.generation,
++            f3_overlay: false,
++        };
++        Ok((seat, profile_name))
++    }
++
++    /// Mark an external KPAD channel disconnected (preserves its seat for seamless reconnect).
++    pub fn on_kpad_disconnected(&mut self, channel: u8) -> Option<SeatEvent> {
++        let ch = usize::from(channel);
++        if ch >= MAX_KPAD_CHANNELS {
++            return None;
++        }
++        self.offers[ch] = None;
++        let seat = self.seat_for_kpad_channel(channel)?;
++        let idx = usize::from(seat - 1);
++        let state = std::mem::replace(&mut self.guests[idx], GuestSeatState::Empty);
++        match state {
++            GuestSeatState::Active {
++                channel,
++                profile_name,
++                controller_name,
++                controller_kind,
++                generation,
++                f3_overlay,
++            } => {
++                let evt = SeatEvent::PlayerDisconnected {
++                    seat,
++                    channel,
++                    profile_name: profile_name.clone(),
++                };
++                self.guests[idx] = GuestSeatState::Disconnected {
++                    channel,
++                    profile_name,
++                    controller_name,
++                    controller_kind,
++                    generation,
++                    f3_overlay,
++                };
++                Some(evt)
++            }
++            other => {
++                self.guests[idx] = other;
++                None
++            }
++        }
++    }
++
++    /// Reclaim a disconnected guest seat when its KPAD channel reconnects.
++    pub fn on_kpad_reconnected(
++        &mut self,
++        channel: u8,
++        controller_name: &str,
++        controller_kind: u8,
++        generation: u32,
++    ) -> Option<SeatEvent> {
++        let seat = self.seat_for_kpad_channel(channel)?;
++        let idx = usize::from(seat - 1);
++        let state = std::mem::replace(&mut self.guests[idx], GuestSeatState::Empty);
++        match state {
++            GuestSeatState::Disconnected {
++                channel,
++                profile_name,
++                f3_overlay,
++                ..
++            } => {
++                let evt = SeatEvent::PlayerReconnected {
++                    seat,
++                    channel,
++                    profile_name: profile_name.clone(),
++                };
++                self.guests[idx] = GuestSeatState::Active {
++                    channel,
++                    profile_name,
++                    controller_name: controller_name.to_owned(),
++                    controller_kind,
++                    generation,
++                    f3_overlay,
++                };
++                Some(evt)
++            }
++            other => {
++                self.guests[idx] = other;
++                None
++            }
++        }
++    }
++
++    /// Remove a guest player (`seat` in `1..=4`) cleanly on Disconnect or leave.
++    pub fn leave_seat(&mut self, seat: u8) -> Result<SeatEvent, SeatError> {
++        if seat == P1_SEAT {
++            return Err(SeatError::GamePadPinnedToPlayer1);
++        }
++        let idx = usize::from(seat.checked_sub(1).ok_or(SeatError::InvalidSlot)?);
++        let state = self
++            .guests
++            .get_mut(idx)
++            .ok_or(SeatError::InvalidSlot)?;
++        let prev = std::mem::replace(state, GuestSeatState::Empty);
++        match prev {
++            GuestSeatState::Active {
++                channel,
++                profile_name,
++                ..
++            }
++            | GuestSeatState::Disconnected {
++                channel,
++                profile_name,
++                ..
++            } => Ok(SeatEvent::PlayerLeft {
++                seat,
++                channel,
++                profile_name,
++            }),
++            GuestSeatState::Empty => Err(SeatError::SeatEmpty),
++        }
++    }
++
++    /// Cascade clean removal of all guest players when P1 leaves the world.
++    pub fn on_p1_left_world(&mut self) -> Vec<SeatEvent> {
++        let mut events = Vec::new();
++        for ch in 0..MAX_KPAD_CHANNELS {
++            self.offers[ch] = None;
++        }
++        for seat in 1..=(MAX_KPAD_CHANNELS as u8) {
++            if let Ok(evt) = self.leave_seat(seat) {
++                events.push(evt);
++            }
++        }
++        events
++    }
++}
++
++/// Outcome of requesting global CafeOS `nn::swkbd` ownership for a seat.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum SwkbdAcquire {
++    /// Lock acquired; caller may invoke `horizon_swkbd_request`.
++    Acquired,
++    /// This seat already owns the open keyboard session.
++    AlreadyOwnedBySelf,
++    /// Another seat currently owns `nn::swkbd`; caller must fall back to Horizon's native OSK.
++    BusyFallbackToOsk { owner_seat: u8 },
++}
++
++/// Completed result from CafeOS `nn::swkbd`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum SwkbdOutcome {
++    Accepted(String),
++    Cancelled,
++}
++
++/// Global lock coordinating CafeOS `nn::swkbd` (hardware GamePad singleton) across 1-5 seats.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct SwkbdCoordinator {
++    owner_seat: Option<u8>,
++}
++
++impl SwkbdCoordinator {
++    pub const fn new() -> Self {
++        Self { owner_seat: None }
++    }
++
++    pub const fn owner(&self) -> Option<u8> {
++        self.owner_seat
++    }
++
++    pub fn is_locked(&self) -> bool {
++        self.owner_seat.is_some()
++    }
++
++    /// Attempt to acquire `nn::swkbd` for `seat`. Never steals an active session from another player.
++    pub fn try_acquire(&mut self, seat: u8) -> SwkbdAcquire {
++        match self.owner_seat {
++            None => {
++                self.owner_seat = Some(seat);
++                SwkbdAcquire::Acquired
++            }
++            Some(owner) if owner == seat => SwkbdAcquire::AlreadyOwnedBySelf,
++            Some(owner_seat) => SwkbdAcquire::BusyFallbackToOsk { owner_seat },
++        }
++    }
++
++    /// Deliver a completed `swkbd` result strictly to its owning seat and release the lock.
++    pub fn complete_result(&mut self, outcome: SwkbdOutcome) -> Option<(u8, SwkbdOutcome)> {
++        let owner = self.owner_seat.take()?;
++        Some((owner, outcome))
++    }
++
++    /// Release lock if held by `seat` (e.g. guest disconnected/left). Returns true if host must close `swkbd`.
++    pub fn release_if_owner(&mut self, seat: u8) -> bool {
++        if self.owner_seat == Some(seat) {
++            self.owner_seat = None;
++            true
++        } else {
++            false
++        }
++    }
++
++    /// Release lock unconditionally on ProcUI background or session teardown.
++    pub fn force_release_all(&mut self) -> bool {
++        self.owner_seat.take().is_some()
++    }
++}
++
++/// Measured MEM1/MEM2 budget decision for 1-5 local Wii U players.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct MemoryBudgetDecision {
++    /// Whether admitting one more guest player keeps MEM2 bulk headroom above `SAFE_BULK_RESERVE_BYTES`.
++    pub can_admit_additional_player: bool,
++    /// Multi-view renders directly to WHB TV/DRC targets (0 extra MEM1 surfaces).
++    pub use_direct_whb_targets: bool,
++    /// Shared terrain mesh residency cap in MEM2 (bytes).
++    pub terrain_residency_cap_bytes: u32,
++    /// Recommended per-player render distance cap to prevent MEM2/GPU exhaustion.
++    pub recommended_render_distance: u32,
++    /// Number of HUD view lanes to allocate (`2` for single-player, `2..=5` for multi-view).
++    pub hud_lane_views: u32,
++    /// Total estimated HUD view lane bytes.
++    pub hud_lane_bytes: u64,
++}
++
++/// Evaluate safe MEM1/MEM2 budgets and fallback levers for `total_players` (`1..=5`).
++pub fn evaluate_memory_budget(
++    total_players: usize,
++    total_logical_views: usize,
++    bulk_free_bytes: u64,
++    requested_render_distance: u32,
++) -> MemoryBudgetDecision {
++    let players = total_players.clamp(1, MAX_WIIU_PLAYERS);
++    let views = total_logical_views.clamp(1, MAX_WIIU_PLAYERS);
++    let hud_lane_views = (views as u32).max(2);
++    let hud_lane_bytes = u64::from(hud_lane_views) * HUD_LANE_BYTES_PER_VIEW;
++
++    let can_admit_additional_player = players < MAX_WIIU_PLAYERS
++        && bulk_free_bytes >= SAFE_BULK_RESERVE_BYTES + ESTIMATED_GUEST_GAME_BYTES + HUD_LANE_BYTES_PER_VIEW;
++
++    let use_direct_whb_targets = players > 1;
++
++    // Shared terrain residency stays bounded inside MEM2 while reserving room for guest `Game` state.
++    let (residency_cap, max_rd) = match players {
++        1 => (64 * 1024 * 1024, requested_render_distance),
++        2 => (48 * 1024 * 1024, requested_render_distance.min(5)),
++        3 => (44 * 1024 * 1024, requested_render_distance.min(4)),
++        4 => (40 * 1024 * 1024, requested_render_distance.min(4)),
++        _ => (36 * 1024 * 1024, requested_render_distance.min(3)),
++    };
++
++    // Additional fallback when bulk free headroom is already tight (< 72 MiB).
++    let recommended_render_distance = if players > 1 && bulk_free_bytes < 72 * 1024 * 1024 {
++        max_rd.min(3)
++    } else {
++        max_rd
++    }
++    .max(2);
++
++    MemoryBudgetDecision {
++        can_admit_additional_player,
++        use_direct_whb_targets,
++        terrain_residency_cap_bytes: residency_cap,
++        recommended_render_distance,
++        hud_lane_views,
++        hud_lane_bytes,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn activation_switch_is_off_by_default_and_respects_overrides() {
++        assert!(!LocalMultiplayerSwitch::resolve(false, None, false));
++        assert!(LocalMultiplayerSwitch::resolve(true, None, false));
++        assert!(LocalMultiplayerSwitch::resolve(false, None, true));
++        assert!(LocalMultiplayerSwitch::resolve(false, Some("1"), false));
++        assert!(LocalMultiplayerSwitch::resolve(false, Some("true"), false));
++        // Explicit env 0 forces off even if setting/marker is on.
++        assert!(!LocalMultiplayerSwitch::resolve(true, Some("0"), true));
++        assert!(!LocalMultiplayerSwitch::resolve(true, Some("false"), true));
++    }
++
++    #[test]
++    fn p1_is_permanently_pinned_to_gamepad_and_never_reassigned() {
++        let mut mgr = SeatManager::new();
++        assert_eq!(mgr.p1_binding(), ControllerBinding::GamePad);
++        assert_eq!(mgr.slot_for_seat(P1_SEAT), Some(GAMEPAD_SLOT));
++        assert_eq!(
++            mgr.try_reassign_p1(ControllerBinding::Kpad(0)),
++            Err(SeatError::GamePadPinnedToPlayer1)
++        );
++        assert_eq!(mgr.try_reassign_p1(ControllerBinding::GamePad), Ok(()));
++        assert_eq!(
++            mgr.leave_seat(P1_SEAT),
++            Err(SeatError::GamePadPinnedToPlayer1)
++        );
++    }
++
++    #[test]
++    fn join_offer_accept_disconnect_reconnect_and_leave_lifecycle() {
++        let mut mgr = SeatManager::new();
++        // Feature off: KPAD press does nothing.
++        assert!(mgr
++            .handle_unbound_kpad_input(0, "Wii U Pro Controller (Ch 1)", 2, 1, true, false, false, true, true)
++            .is_empty());
++
++        // First join press raises offer.
++        let ev1 = mgr.handle_unbound_kpad_input(
++            0, "Wii U Pro Controller (Ch 1)", 2, 1, true, false, true, true, true,
++        );
++        assert_eq!(
++            ev1,
++            vec![SeatEvent::OfferRaised {
++                channel: 0,
++                controller_name: "Wii U Pro Controller (Ch 1)".into(),
++            }]
++        );
++        assert!(mgr.pending_offer(0).is_some());
++
++        // Second join press admits P2 on seat 1 (slot 1).
++        let ev2 = mgr.handle_unbound_kpad_input(
++            0, "Wii U Pro Controller (Ch 1)", 2, 1, true, false, true, true, true,
++        );
++        assert_eq!(
++            ev2,
++            vec![SeatEvent::PlayerJoined {
++                seat: 1,
++                channel: 0,
++                profile_name: "P2".into(),
++            }]
++        );
++        assert_eq!(mgr.slot_for_seat(1), Some(1));
++        assert_eq!(mgr.total_players(), 2);
++
++        // Independent F3 toggle on seat 1 never touches P1.
++        assert!(mgr.toggle_f3_overlay(1));
++        assert!(mgr.f3_overlay(1));
++        assert!(!mgr.f3_overlay(P1_SEAT));
++
++        // Disconnect preserves seat & F3 state, removes active rumble slot.
++        let disc = mgr.on_kpad_disconnected(0);
++        assert_eq!(
++            disc,
++            Some(SeatEvent::PlayerDisconnected {
++                seat: 1,
++                channel: 0,
++                profile_name: "P2".into(),
++            })
++        );
++        assert_eq!(mgr.slot_for_seat(1), None);
++        assert!(mgr.f3_overlay(1));
++
++        // Reconnect restores active seat 1 & preserves F3 state.
++        let rec = mgr.on_kpad_reconnected(0, "Wii U Pro Controller (Ch 1)", 2, 2);
++        assert_eq!(
++            rec,
++            Some(SeatEvent::PlayerReconnected {
++                seat: 1,
++                channel: 0,
++                profile_name: "P2".into(),
++            })
++        );
++        assert_eq!(mgr.slot_for_seat(1), Some(1));
++        assert!(mgr.f3_overlay(1));
++
++        // Leaving seat 1 frees it cleanly.
++        let left = mgr.leave_seat(1).unwrap();
++        assert_eq!(
++            left,
++            SeatEvent::PlayerLeft {
++                seat: 1,
++                channel: 0,
++                profile_name: "P2".into(),
++            }
++        );
++        assert_eq!(mgr.total_players(), 1);
++    }
++
++    #[test]
++    fn layout_covers_1_to_5_players_with_exact_seams_and_gamepad_on_tv_clamp() {
++        let tv = [1920, 1080];
++        let drc = [854, 480];
++
++        // 1 player (solo): fast path active.
++        let p1 = compute_layout(tv, drc, &[], false, 0, 0, 0);
++        assert!(p1.single_player_fast_path);
++        assert_eq!(p1.tv_views.len(), 1);
++        assert_eq!(p1.tv_views[0].rect, [0, 0, 1920, 1080]);
++        assert_eq!(p1.drc_view.rect, [0, 0, 854, 480]);
++
++        // 2 players (P1 GamePad-only, P2 full-screen TV).
++        let p2_gp_only = compute_layout(tv, drc, &[1], false, 0, 0, 0);
++        assert!(!p2_gp_only.single_player_fast_path);
++        assert!(p2_gp_only.gamepad_on_tv_available);
++        assert!(!p2_gp_only.gamepad_on_tv_effective);
++        assert_eq!(p2_gp_only.tv_views.len(), 1);
++        assert_eq!(p2_gp_only.tv_views[0].seat, 1);
++        assert_eq!(p2_gp_only.tv_views[0].rect, [0, 0, 1920, 1080]);
++
++        // 2 players with GamePad-on-TV enabled (vertical split vs horizontal split).
++        let p2_v = compute_layout(tv, drc, &[1], true, 1, 0, 0);
++        assert!(p2_v.gamepad_on_tv_effective);
++        assert_eq!(p2_v.tv_views.len(), 2);
++        assert_eq!(p2_v.tv_views[0].seat, 0);
++        assert_eq!(p2_v.tv_views[0].rect, [0, 0, 960, 1080]);
++        assert_eq!(p2_v.tv_views[1].seat, 1);
++        assert_eq!(p2_v.tv_views[1].rect, [960, 0, 960, 1080]);
++
++        let p2_h = compute_layout(tv, drc, &[1], true, 2, 0, 0);
++        assert_eq!(p2_h.tv_views[0].rect, [0, 0, 1920, 540]);
++        assert_eq!(p2_h.tv_views[1].rect, [0, 540, 1920, 540]);
++
++        // 3 external TV players (wide-top + 2 bottom).
++        let p4_gp_only = compute_layout(tv, drc, &[1, 2, 3], false, 0, 0, 0);
++        assert!(p4_gp_only.gamepad_on_tv_available);
++        assert_eq!(p4_gp_only.tv_views.len(), 3);
++        assert_eq!(p4_gp_only.tv_views[0].rect, [0, 0, 1920, 540]);
++        assert_eq!(p4_gp_only.tv_views[1].rect, [0, 540, 960, 540]);
++        assert_eq!(p4_gp_only.tv_views[2].rect, [960, 540, 960, 540]);
++
++        // 5 players (4 external TV quadrants + P1 GamePad): GamePad-on-TV MUST be disabled/unavailable!
++        let p5 = compute_layout(tv, drc, &[1, 2, 3, 4], true, 0, 0, 0);
++        assert!(!p5.single_player_fast_path);
++        assert!(!p5.gamepad_on_tv_available);
++        assert!(!p5.gamepad_on_tv_effective);
++        assert_eq!(p5.total_logical_views(), 5);
++        assert_eq!(p5.tv_views.len(), 4);
++        assert_eq!(p5.tv_views[0].rect, [0, 0, 960, 540]);
++        assert_eq!(p5.tv_views[1].rect, [960, 0, 960, 540]);
++        assert_eq!(p5.tv_views[2].rect, [0, 540, 960, 540]);
++        assert_eq!(p5.tv_views[3].rect, [960, 540, 960, 540]);
++        assert!(p5.tv_views.iter().all(|v| v.seat != P1_SEAT));
++        assert_eq!(p5.drc_view.seat, P1_SEAT);
++
++        // Verify exact area coverage and zero overlap across 720p & 1080p for all counts.
++        for &(tw, th) in &[(1280u32, 720u32), (1920, 1080)] {
++            for ext_count in 1..=4usize {
++                let seats: Vec<u8> = (1..=(ext_count as u8)).collect();
++                for &gp_on_tv in &[false, true] {
++                    let plan = compute_layout([tw, th], drc, &seats, gp_on_tv, 0, 0, 0);
++                    let total_area: u64 = plan
++                        .tv_views
++                        .iter()
++                        .map(|v| u64::from(v.rect[2]) * u64::from(v.rect[3]))
++                        .sum();
++                    assert_eq!(total_area, u64::from(tw) * u64::from(th));
++                    for v in &plan.tv_views {
++                        assert!(v.rect[0] + v.rect[2] <= tw);
++                        assert!(v.rect[1] + v.rect[3] <= th);
++                        assert!(v.gui_scale >= 1);
++                        assert!(v.rect[2] / v.gui_scale >= 320);
++                        assert!(v.rect[3] / v.gui_scale >= 240);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn swkbd_coordinator_enforces_single_owner_and_clean_osk_fallback() {
++        let mut lock = SwkbdCoordinator::new();
++        assert_eq!(lock.try_acquire(0), SwkbdAcquire::Acquired);
++        assert_eq!(lock.try_acquire(0), SwkbdAcquire::AlreadyOwnedBySelf);
++        assert_eq!(
++            lock.try_acquire(2),
++            SwkbdAcquire::BusyFallbackToOsk { owner_seat: 0 }
++        );
++        assert!(!lock.release_if_owner(2));
++        assert_eq!(lock.owner(), Some(0));
++
++        let delivered = lock.complete_result(SwkbdOutcome::Accepted("Hello".into()));
++        assert_eq!(delivered, Some((0, SwkbdOutcome::Accepted("Hello".into()))));
++        assert_eq!(lock.owner(), None);
++
++        // Seat 3 can now acquire; disconnect releases and asks host to close.
++        assert_eq!(lock.try_acquire(3), SwkbdAcquire::Acquired);
++        assert!(lock.release_if_owner(3));
++        assert_eq!(lock.owner(), None);
++    }
++
++    #[test]
++    fn memory_budget_gate_protects_mem1_and_mem2_headroom() {
++        // Single player: allows scaled target and admission when headroom is healthy.
++        let sp = evaluate_memory_budget(1, 1, 160 * 1024 * 1024, 6);
++        assert!(!sp.use_direct_whb_targets);
++        assert!(sp.can_admit_additional_player);
++        assert_eq!(sp.recommended_render_distance, 6);
++        assert_eq!(sp.hud_lane_views, 2);
++
++        // 5 players: forces direct WHB (0 extra MEM1 targets), 5 HUD lanes, cannot admit 6th.
++        let mp5 = evaluate_memory_budget(5, 5, 96 * 1024 * 1024, 6);
++        assert!(mp5.use_direct_whb_targets);
++        assert!(!mp5.can_admit_additional_player);
++        assert_eq!(mp5.hud_lane_views, 5);
++        assert_eq!(mp5.recommended_render_distance, 3);
++
++        // Low bulk free refuses new join safely before OOM.
++        let low = evaluate_memory_budget(2, 2, 60 * 1024 * 1024, 6);
++        assert!(!low.can_admit_additional_player);
++        assert_eq!(low.recommended_render_distance, 3);
++    }
++}
+diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
+index 388e720..3e16355 100644
+--- a/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -1327,5 +1327,14 @@
+   "horizon.options.menu_navigation": "Menu Navigation",
+   "horizon.options.menu_pointer": "Pointer",
+   "horizon.screenshot.canceled": "Screenshot canceled",
+-  "horizon.screenshot.success_hdr": "Saved screenshot as %s and %s"
++  "horizon.screenshot.success_hdr": "Saved screenshot as %s and %s",
++  "horizon.wiiu.multiplayer.title": "Wii U Local Multiplayer",
++  "horizon.wiiu.multiplayer.enabled": "Local Multiplayer (1-5 Players)",
++  "horizon.wiiu.multiplayer.enabled.tooltip": "Allow up to 4 external Wii U controllers to join Player 1's world alongside the GamePad. Off by default.",
++  "horizon.wiiu.multiplayer.gamepad_on_tv": "Show GamePad Player on TV",
++  "horizon.wiiu.multiplayer.gamepad_on_tv.unavailable": "Show GamePad Player on TV: Unavailable (4 TV players active)",
++  "horizon.wiiu.multiplayer.join_offer": "%s: Press A to join, B to cancel",
++  "horizon.wiiu.multiplayer.reconnect": "%s disconnected: reconnect controller or press B to leave",
++  "horizon.wiiu.multiplayer.memory_full": "Cannot add another local player: Wii U memory reserve reached",
++  "horizon.wiiu.multiplayer.swkbd_busy_osk": "System keyboard is in use by another player; using on-screen keyboard"
+ }
+diff --git a/crates/horizon-client/src/client_lib.rs b/crates/horizon-client/src/client_lib.rs
+index a657e59..83c1875 100644
+--- a/crates/horizon-client/src/client_lib.rs
++++ b/crates/horizon-client/src/client_lib.rs
+@@ -60,7 +60,7 @@ pub use horizon_client_render::{
+     section_mask, server_terrain, settings, shader_options, shader_pack_list, signs, skins, social,
+     sound_engine, sound_events, sound_preview, spans, split_layout, split_map, split_profiles,
+     sprites, streaming, structure_block, tab_list, terrain_model, test_block, test_instance_block,
+-    testgen, title_edition, trims, ui, vault, weather, widgets, world, worldborder, zip,
++    testgen, title_edition, trims, ui, vault, weather, widgets, wiiu_multiplayer, world, worldborder, zip,
+ };
+ pub mod attack_strength;
+ pub mod attribute_updates;
