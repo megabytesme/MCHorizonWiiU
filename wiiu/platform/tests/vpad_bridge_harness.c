@@ -3,6 +3,8 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <padscore/kpad.h>
+#include <padscore/wpad.h>
 #include <vpad/input.h>
 
 static VPADStatus scripted_statuses[HORIZON_VPAD_SAMPLE_CAPACITY];
@@ -16,6 +18,64 @@ static int32_t swkbd_calc_result;
 static uint32_t swkbd_calc_calls;
 static uint32_t swkbd_is_open_calls;
 static uint32_t swkbd_last_hold;
+static uint32_t kpad_init_calls;
+static int32_t kpad_probe_result[HORIZON_WIIU_KPAD_CHANNELS] = {
+   WPAD_ERROR_NO_CONTROLLER, WPAD_ERROR_NO_CONTROLLER,
+   WPAD_ERROR_NO_CONTROLLER, WPAD_ERROR_NO_CONTROLLER,
+};
+static WPADExtensionType kpad_ext[HORIZON_WIIU_KPAD_CHANNELS] = {
+   WPAD_EXT_NONE, WPAD_EXT_NONE, WPAD_EXT_NONE, WPAD_EXT_NONE,
+};
+static uint8_t vpad_motor_active;
+static uint32_t vpad_motor_start_calls;
+static uint32_t vpad_motor_stop_calls;
+static uint8_t kpad_motor_active[HORIZON_WIIU_KPAD_CHANNELS];
+static uint32_t kpad_motor_calls[HORIZON_WIIU_KPAD_CHANNELS];
+
+void
+KPADInit(void)
+{
+   ++kpad_init_calls;
+}
+
+int32_t
+WPADProbe(WPADChan chan, WPADExtensionType *out_type)
+{
+   if (chan < 0 || chan >= HORIZON_WIIU_KPAD_CHANNELS) {
+      return WPAD_ERROR_NO_CONTROLLER;
+   }
+   if (out_type) {
+      *out_type = kpad_ext[chan];
+   }
+   return kpad_probe_result[chan];
+}
+
+void
+WPADControlMotor(WPADChan chan, int32_t motor_enabled)
+{
+   if (chan < 0 || chan >= HORIZON_WIIU_KPAD_CHANNELS) return;
+   kpad_motor_active[chan] = motor_enabled ? 1 : 0;
+   ++kpad_motor_calls[chan];
+}
+
+int32_t
+VPADControlMotor(VPADChan chan, uint8_t *pattern, uint8_t length)
+{
+   (void)chan;
+   (void)pattern;
+   (void)length;
+   vpad_motor_active = 1;
+   ++vpad_motor_start_calls;
+   return 0;
+}
+
+void
+VPADStopMotor(VPADChan chan)
+{
+   (void)chan;
+   vpad_motor_active = 0;
+   ++vpad_motor_stop_calls;
+}
 
 void
 OSReport(const char *format, ...)
@@ -226,11 +286,83 @@ test_touch_latest_sample_and_poll_errors(void)
    assert(horizon_wiiu_swkbd_input_occupied() == 0);
 }
 
+static void
+test_controller_identity_and_rumble_lifecycle(void)
+{
+   /* Restore GamePad connected state via a neutral sample. */
+   HorizonVpadBatch batch = {0};
+   const VPADStatus neutral[] = {{.hold = 0}};
+   script(neutral, 1, VPAD_READ_SUCCESS);
+   assert(horizon_wiiu_vpad_read(&batch) == 1);
+
+   /* Connect Pro Controller on KPAD ch0, Wii Remote + Nunchuk on ch1, Classic on ch2. */
+   kpad_probe_result[0] = WPAD_ERROR_NONE;
+   kpad_ext[0] = WPAD_EXT_PRO_CONTROLLER;
+   kpad_probe_result[1] = WPAD_ERROR_NONE;
+   kpad_ext[1] = WPAD_EXT_NUNCHUK;
+   kpad_probe_result[2] = WPAD_ERROR_NONE;
+   kpad_ext[2] = WPAD_EXT_CLASSIC;
+   kpad_probe_result[3] = WPAD_ERROR_NO_CONTROLLER;
+   kpad_ext[3] = WPAD_EXT_NONE;
+
+   HorizonWiiuControllerSnapshot snap = {0};
+   horizon_wiiu_controllers_poll(&snap);
+   assert(kpad_init_calls == 1);
+   assert(snap.gamepad.connected == 1);
+   assert(snap.gamepad.kind == HORIZON_WIIU_CONTROLLER_GAMEPAD);
+   assert(strcmp(snap.gamepad.name, "Wii U GamePad") == 0);
+   assert(snap.active_slot == HORIZON_WIIU_SLOT_GAMEPAD);
+
+   /* KPAD ch0 is distinct from GamePad (VPAD_CHAN_0). */
+   assert(snap.kpad[0].connected == 1);
+   assert(snap.kpad[0].kind == HORIZON_WIIU_CONTROLLER_PRO_CONTROLLER);
+   assert(strcmp(snap.kpad[0].name, "Wii U Pro Controller (Ch 1)") == 0);
+   assert(snap.kpad[1].kind == HORIZON_WIIU_CONTROLLER_WIIMOTE_NUNCHUK);
+   assert(strcmp(snap.kpad[1].name, "Wii Remote + Nunchuk (Ch 2)") == 0);
+   assert(snap.kpad[2].kind == HORIZON_WIIU_CONTROLLER_CLASSIC_CONTROLLER);
+   assert(strcmp(snap.kpad[2].name, "Classic Controller (Ch 3)") == 0);
+   assert(snap.kpad[3].connected == 0);
+
+   /* GamePad rumble starts, is bounded, and stops when ticked past expiry. */
+   horizon_wiiu_rumble_play(HORIZON_WIIU_SLOT_GAMEPAD, 0.8f, 0.4f, 5000);
+   assert(vpad_motor_active == 1);
+   horizon_wiiu_rumble_tick(900);
+   assert(vpad_motor_active == 1);
+   horizon_wiiu_rumble_tick(200);
+   assert(vpad_motor_active == 0);
+
+   /* Pro Controller rumble on slot 1 cancels immediately on disconnect. */
+   horizon_wiiu_rumble_play(1, 1.0f, 1.0f, 500);
+   assert(kpad_motor_active[0] == 1);
+   kpad_probe_result[0] = WPAD_ERROR_NO_CONTROLLER;
+   horizon_wiiu_controllers_poll(&snap);
+   assert(snap.kpad[0].connected == 0);
+   assert(kpad_motor_active[0] == 0);
+
+   /* Extension type change updates label and generation; stop_all clears all. */
+   kpad_probe_result[1] = WPAD_ERROR_NONE;
+   kpad_ext[1] = WPAD_EXT_CORE;
+   uint32_t prev_gen = snap.kpad[1].generation;
+   horizon_wiiu_controllers_poll(&snap);
+   assert(snap.kpad[1].kind == HORIZON_WIIU_CONTROLLER_WIIMOTE);
+   assert(strcmp(snap.kpad[1].name, "Wii Remote (Ch 2)") == 0);
+   assert(snap.kpad[1].generation > prev_gen);
+
+   horizon_wiiu_rumble_play(HORIZON_WIIU_SLOT_GAMEPAD, 1.0f, 1.0f, 400);
+   horizon_wiiu_rumble_play(2, 1.0f, 1.0f, 400);
+   assert(vpad_motor_active == 1);
+   assert(kpad_motor_active[1] == 1);
+   horizon_wiiu_rumble_stop_all();
+   assert(vpad_motor_active == 0);
+   assert(kpad_motor_active[1] == 0);
+}
+
 int
 main(void)
 {
    test_tight_ordered_button_history();
    test_loose_keyboard_ownership_and_restore();
    test_touch_latest_sample_and_poll_errors();
+   test_controller_identity_and_rumble_lifecycle();
    return 0;
 }

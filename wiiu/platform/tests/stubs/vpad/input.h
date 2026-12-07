@@ -34,3 +34,5 @@ int32_t VPADRead(VPADChan chan, VPADStatus *buffers, uint32_t count,
 void VPADSetButtonProcMode(VPADChan chan, VPADButtonProcMode mode);
 void VPADGetTPCalibratedPointEx(VPADChan chan, int32_t resolution,
                                 VPADTouchData *out, const VPADTouchData *in);
+int32_t VPADControlMotor(VPADChan chan, uint8_t *pattern, uint8_t length);
+void VPADStopMotor(VPADChan chan);

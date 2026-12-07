@@ -62,3 +62,51 @@ int32_t horizon_wiiu_vpad_read(HorizonVpadBatch *batch);
 /* True while CafeOS swkbd owns the current VPAD sample, including the frame
    on which the user accepts or cancels it. */
 int32_t horizon_wiiu_swkbd_input_occupied(void);
+
+enum HorizonWiiuControllerKind {
+   HORIZON_WIIU_CONTROLLER_NONE = 0,
+   HORIZON_WIIU_CONTROLLER_GAMEPAD = 1,
+   HORIZON_WIIU_CONTROLLER_PRO_CONTROLLER = 2,
+   HORIZON_WIIU_CONTROLLER_WIIMOTE = 3,
+   HORIZON_WIIU_CONTROLLER_WIIMOTE_NUNCHUK = 4,
+   HORIZON_WIIU_CONTROLLER_CLASSIC_CONTROLLER = 5,
+   HORIZON_WIIU_CONTROLLER_OTHER = 6,
+};
+
+#define HORIZON_WIIU_KPAD_CHANNELS 4
+#define HORIZON_WIIU_SLOT_GAMEPAD 0
+#define HORIZON_WIIU_SLOT_NONE 0xFF
+#define HORIZON_WIIU_MAX_RUMBLE_MS 1000u
+
+typedef struct HorizonWiiuControllerInfo {
+   uint8_t connected;
+   uint8_t kind;
+   uint8_t channel;
+   uint8_t supports_rumble;
+   uint32_t generation;
+   char name[48];
+} HorizonWiiuControllerInfo;
+
+_Static_assert(sizeof(HorizonWiiuControllerInfo) == 56,
+               "unexpected controller info layout");
+
+typedef struct HorizonWiiuControllerSnapshot {
+   HorizonWiiuControllerInfo gamepad;
+   HorizonWiiuControllerInfo kpad[HORIZON_WIIU_KPAD_CHANNELS];
+   uint8_t active_slot;
+   uint8_t reserved[3];
+   uint32_t generation;
+} HorizonWiiuControllerSnapshot;
+
+_Static_assert(sizeof(HorizonWiiuControllerSnapshot) == 288,
+               "unexpected controller snapshot layout");
+
+/* Probe VPAD (GamePad) and KPAD/WPAD channels 0..3 without conflating them. */
+void horizon_wiiu_controllers_poll(HorizonWiiuControllerSnapshot *out);
+
+/* Bounded per-slot rumble dispatch and safe cancellation. */
+void horizon_wiiu_rumble_play(uint8_t slot, float strong, float weak,
+                              uint32_t duration_ms);
+void horizon_wiiu_rumble_tick(uint32_t dt_ms);
+void horizon_wiiu_rumble_stop_slot(uint8_t slot);
+void horizon_wiiu_rumble_stop_all(void);

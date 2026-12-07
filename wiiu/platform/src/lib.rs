@@ -606,4 +606,181 @@ mod tests {
         assert!(!reader.touch_active());
         assert_eq!(reader.touch(), None);
     }
+
+    #[test]
+    fn controller_snapshot_distinguishes_gamepad_from_kpad_ch0() {
+        let mut snap = ControllerSnapshot::default();
+        snap.gamepad = ControllerInfo {
+            connected: 1,
+            kind: CONTROLLER_GAMEPAD,
+            channel: 0,
+            supports_rumble: 1,
+            generation: 1,
+            name: {
+                let mut buf = [0u8; 48];
+                let s = b"Wii U GamePad";
+                buf[..s.len()].copy_from_slice(s);
+                buf
+            },
+        };
+        snap.kpad[0] = ControllerInfo {
+            connected: 1,
+            kind: CONTROLLER_PRO_CONTROLLER,
+            channel: 0,
+            supports_rumble: 1,
+            generation: 1,
+            name: {
+                let mut buf = [0u8; 48];
+                let s = b"Wii U Pro Controller (Ch 1)";
+                buf[..s.len()].copy_from_slice(s);
+                buf
+            },
+        };
+        snap.active_slot = SLOT_GAMEPAD;
+        assert_eq!(snap.active_info().unwrap().label(), "Wii U GamePad");
+        snap.active_slot = 1;
+        assert_eq!(
+            snap.active_info().unwrap().label(),
+            "Wii U Pro Controller (Ch 1)"
+        );
+        snap.active_slot = SLOT_NONE;
+        assert!(snap.active_info().is_none());
+    }
+}
+
+pub const CONTROLLER_NONE: u8 = 0;
+pub const CONTROLLER_GAMEPAD: u8 = 1;
+pub const CONTROLLER_PRO_CONTROLLER: u8 = 2;
+pub const CONTROLLER_WIIMOTE: u8 = 3;
+pub const CONTROLLER_WIIMOTE_NUNCHUK: u8 = 4;
+pub const CONTROLLER_CLASSIC_CONTROLLER: u8 = 5;
+pub const CONTROLLER_OTHER: u8 = 6;
+
+pub const KPAD_CHANNELS: usize = 4;
+pub const SLOT_GAMEPAD: u8 = 0;
+pub const SLOT_NONE: u8 = 0xFF;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ControllerInfo {
+    pub connected: u8,
+    pub kind: u8,
+    pub channel: u8,
+    pub supports_rumble: u8,
+    pub generation: u32,
+    pub name: [u8; 48],
+}
+
+impl Default for ControllerInfo {
+    fn default() -> Self {
+        Self {
+            connected: 0,
+            kind: CONTROLLER_NONE,
+            channel: 0,
+            supports_rumble: 0,
+            generation: 0,
+            name: [0; 48],
+        }
+    }
+}
+
+impl ControllerInfo {
+    pub fn label(&self) -> &str {
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
+        std::str::from_utf8(&self.name[..len]).unwrap_or("")
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ControllerSnapshot {
+    pub gamepad: ControllerInfo,
+    pub kpad: [ControllerInfo; KPAD_CHANNELS],
+    pub active_slot: u8,
+    pub reserved: [u8; 3],
+    pub generation: u32,
+}
+
+impl Default for ControllerSnapshot {
+    fn default() -> Self {
+        Self {
+            gamepad: ControllerInfo::default(),
+            kpad: [ControllerInfo::default(); KPAD_CHANNELS],
+            active_slot: SLOT_NONE,
+            reserved: [0; 3],
+            generation: 0,
+        }
+    }
+}
+
+impl ControllerSnapshot {
+    pub fn active_info(&self) -> Option<&ControllerInfo> {
+        let info = match self.active_slot {
+            SLOT_GAMEPAD => &self.gamepad,
+            slot @ 1..=4 => &self.kpad[usize::from(slot - 1)],
+            _ => return None,
+        };
+        (info.connected != 0).then_some(info)
+    }
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<ControllerInfo>() == 56);
+    assert!(std::mem::size_of::<ControllerSnapshot>() == 288);
+};
+
+#[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+unsafe extern "C" {
+    fn horizon_wiiu_controllers_poll(out: *mut ControllerSnapshot);
+    fn horizon_wiiu_rumble_play(slot: u8, strong: f32, weak: f32, duration_ms: u32);
+    fn horizon_wiiu_rumble_tick(dt_ms: u32);
+    fn horizon_wiiu_rumble_stop_slot(slot: u8);
+    fn horizon_wiiu_rumble_stop_all();
+}
+
+pub fn poll_controllers() -> ControllerSnapshot {
+    let mut snap = ControllerSnapshot::default();
+    #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+    unsafe {
+        horizon_wiiu_controllers_poll(&mut snap);
+    }
+    snap
+}
+
+pub fn rumble_play(slot: u8, strong: f32, weak: f32, duration_ms: u32) {
+    #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+    unsafe {
+        horizon_wiiu_rumble_play(slot, strong, weak, duration_ms);
+    }
+    #[cfg(not(all(feature = "cafe", target_arch = "powerpc")))]
+    let _ = (slot, strong, weak, duration_ms);
+}
+
+pub fn rumble_tick(dt_ms: u32) {
+    #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+    unsafe {
+        horizon_wiiu_rumble_tick(dt_ms);
+    }
+    #[cfg(not(all(feature = "cafe", target_arch = "powerpc")))]
+    let _ = dt_ms;
+}
+
+pub fn rumble_stop_slot(slot: u8) {
+    #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+    unsafe {
+        horizon_wiiu_rumble_stop_slot(slot);
+    }
+    #[cfg(not(all(feature = "cafe", target_arch = "powerpc")))]
+    let _ = slot;
+}
+
+pub fn rumble_stop_all() {
+    #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
+    unsafe {
+        horizon_wiiu_rumble_stop_all();
+    }
 }

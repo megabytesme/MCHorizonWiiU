@@ -1,0 +1,291 @@
+diff --git a/crates/horizon-client-platform/src/lib.rs b/crates/horizon-client-platform/src/lib.rs
+index e1f639a..4d8f3f8 100644
+--- a/crates/horizon-client-platform/src/lib.rs
++++ b/crates/horizon-client-platform/src/lib.rs
+@@ -37,6 +37,14 @@ pub enum EventLoopControl {
+ }
+ 
+ /// Applies game scheduling requests to a platform event loop.
++/// Metadata for the currently active platform controller (e.g. Wii U GamePad or Pro Controller).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ControllerDeviceInfo {
++    pub name: String,
++    pub slot: u8,
++    pub supports_rumble: bool,
++}
++
+ pub trait EventLoopCtl {
+     fn set_control_flow(&self, control: EventLoopControl);
+ 
+@@ -47,6 +55,17 @@ pub trait EventLoopCtl {
+         false
+     }
+ 
++    /// Return the active platform controller metadata if a hardware controller is connected.
++    fn controller_device(&self) -> Option<ControllerDeviceInfo> {
++        None
++    }
++
++    /// Trigger a bounded vibration pulse on the active platform controller.
++    fn vibrate_controller(&self, _strong: f32, _weak: f32, _duration_ms: u32) {}
++
++    /// Immediately stop all platform controller vibration.
++    fn stop_controller_vibration(&self) {}
++
+     /// Ends the loop after the current iteration.
+     fn exit(&self) {
+         self.set_control_flow(EventLoopControl::Exit);
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 1b01934..7a6df51 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -84,6 +84,11 @@ pub(super) struct Pads {
+     pub(super) style: GlyphStyle,
+     /// The controller driving this player, or else the first one its own reader sees.
+     pub(super) device: Option<Device>,
++    /// Queued rumble pulse for platforms without `controllers` feature (Cafe).
++    #[cfg(not(feature = "controllers"))]
++    cafe_pending_rumble: Option<(f32, f32, u32)>,
++    #[cfg(not(feature = "controllers"))]
++    cafe_stop_rumble: bool,
+     /// Controllers that came and went at this game's own reader since the last poll.
+     connections: Vec<Connection>,
+     /// The right stick's turn still easing out under the cinematic camera.
+@@ -257,12 +262,31 @@ mod hardware {
+     }
+ 
+     impl Game<'_> {
+-        pub(super) fn pad_output_off(&mut self) {}
++        pub(super) fn pad_output_off(&mut self) {
++            self.pad.cafe_pending_rumble = None;
++            self.pad.cafe_stop_rumble = true;
++        }
+         pub(super) fn pad_output_frame(&mut self) {}
+-        pub(in crate::game) fn pad_close_output(&mut self) {}
+-        pub(super) fn pad_vibrate(&mut self, _: Rumble, _: Pulse) {}
++        pub(in crate::game) fn pad_close_output(&mut self) {
++            self.pad.cafe_pending_rumble = None;
++            self.pad.cafe_stop_rumble = true;
++        }
++        pub(super) fn pad_vibrate(&mut self, _: Rumble, pulse: Pulse) {
++            if cfg!(target_os = "cafe") {
++                let millis = pulse.length.as_millis().clamp(1, 1000) as u32;
++                self.pad.cafe_pending_rumble = Some((pulse.strong, pulse.weak, millis));
++                self.pad.cafe_stop_rumble = false;
++            }
++        }
+         pub(super) fn pad_devices_status(&self) -> Value {
+-            json!({ "backend": false, "controllers": [] })
++            let controllers: Vec<Value> = self
++                .pad
++                .device
++                .as_ref()
++                .map(|d| json!({ "name": d.name, "connected": true }))
++                .into_iter()
++                .collect();
++            json!({ "backend": cfg!(target_os = "cafe"), "controllers": controllers })
+         }
+     }
+ }
+@@ -376,6 +400,34 @@ impl Game<'_> {
+ 
+     /// Once per loop iteration: read the pads and act on button changes.
+     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
++        #[cfg(not(feature = "controllers"))]
++        if cfg!(target_os = "cafe") {
++            if let Some(info) = event_loop.controller_device() {
++                if self.pad.device.as_ref().is_none_or(|d| d.name != info.name) {
++                    self.pad.device = Some(Device {
++                        name: info.name,
++                        vendor: None,
++                        product: None,
++                    });
++                }
++            } else if self.pad.device.take().is_some() {
++                event_loop.stop_controller_vibration();
++            }
++            if std::mem::take(&mut self.pad.cafe_stop_rumble) {
++                self.pad.cafe_pending_rumble = None;
++                event_loop.stop_controller_vibration();
++            } else if let Some((strong, weak, ms)) = self.pad.cafe_pending_rumble.take() {
++                if self.settings.controller.enabled
++                    && self.settings.controller.vibration
++                    && self.pad_focused()
++                    && !self.pause
++                {
++                    event_loop.vibrate_controller(strong, weak, ms);
++                } else {
++                    event_loop.stop_controller_vibration();
++                }
++            }
++        }
+         self.pad.virtual_input = self.pad.injected != PadState::default();
+         let context = self.pad_context();
+         if let Some(old) = self.pad.context.filter(|old| *old != context) {
+diff --git a/crates/horizon-client/src/game/runtime/event_loop.rs b/crates/horizon-client/src/game/runtime/event_loop.rs
+index 19223bd..cd4813e 100644
+--- a/crates/horizon-client/src/game/runtime/event_loop.rs
++++ b/crates/horizon-client/src/game/runtime/event_loop.rs
+@@ -29,6 +29,14 @@ pub(super) trait EventLoopCtl {
+     fn open_text_input(&self, _initial_text: &str, _max_utf16_units: usize) -> bool {
+         false
+     }
++    /// Active platform controller metadata (if provided by the platform host).
++    fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
++        None
++    }
++    /// Trigger a bounded vibration pulse on the active platform controller.
++    fn vibrate_controller(&self, _strong: f32, _weak: f32, _duration_ms: u32) {}
++    /// Immediately stop all platform controller vibration.
++    fn stop_controller_vibration(&self) {}
+ }
+ 
+ impl EventLoopCtl for ActiveEventLoop {
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index ab60237..d5864a4 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -1617,6 +1617,18 @@ impl EventLoopCtl for Loop<'_> {
+     fn open_text_input(&self, initial_text: &str, max_utf16_units: usize) -> bool {
+         self.0.open_text_input(initial_text, max_utf16_units)
+     }
++
++    fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
++        self.0.controller_device()
++    }
++
++    fn vibrate_controller(&self, strong: f32, weak: f32, duration_ms: u32) {
++        self.0.vibrate_controller(strong, weak, duration_ms);
++    }
++
++    fn stop_controller_vibration(&self) {
++        self.0.stop_controller_vibration();
++    }
+ }
+ 
+ #[path = "cafe/input.rs"]
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index 267e0ff..bae7feb 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -458,6 +458,7 @@ struct LoadingHost<'a> {
+     keyboard_initialized: bool,
+     mouse_initialized: bool,
+     focused: bool,
++    controllers: horizon_wiiu_platform::ControllerSnapshot,
+     touch_blocked_until_release: bool,
+     pad_blocked_until_neutral: bool,
+     touch_trace_remaining: u8,
+@@ -498,6 +499,7 @@ impl<'a> LoadingHost<'a> {
+             keyboard_initialized: false,
+             mouse_initialized: false,
+             focused: true,
++            controllers: horizon_wiiu_platform::ControllerSnapshot::default(),
+             touch_blocked_until_release: false,
+             pad_blocked_until_neutral: false,
+             // Keep the serial trace finite even if a finger is held on the
+@@ -659,6 +661,7 @@ impl<'a> LoadingHost<'a> {
+             game,
+             horizon_client_platform::ClientWindowEvent::Focused(false),
+         );
++        horizon_wiiu_platform::rumble_stop_all();
+         unsafe { horizon_swkbd_close() };
+         if self.keyboard_initialized {
+             let result = horizon_wiiu_platform::keyboard::shutdown();
+@@ -839,6 +842,7 @@ impl<'a> LoadingHost<'a> {
+                     ClientWindowEvent::Ime(ImeEvent::Disabled),
+                 );
+             }
++            horizon_wiiu_platform::rumble_stop_all();
+             self.touch_blocked_until_release = true;
+             for event in self.touch.focus_lost(&self.vpad) {
+                 self.dispatch_event(session, game.as_deref_mut(), event);
+@@ -869,6 +873,31 @@ impl EventLoopCtl for LoadingHost<'_> {
+     fn open_text_input(&self, initial_text: &str, max_utf16_units: usize) -> bool {
+         request_text_input(initial_text, max_utf16_units)
+     }
++
++    fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
++        self.controllers.active_info().map(|info| {
++            horizon_client_platform::ControllerDeviceInfo {
++                name: info.label().to_owned(),
++                slot: self.controllers.active_slot,
++                supports_rumble: info.supports_rumble != 0,
++            }
++        })
++    }
++
++    fn vibrate_controller(&self, strong: f32, weak: f32, duration_ms: u32) {
++        if self.controllers.active_slot != horizon_wiiu_platform::SLOT_NONE {
++            horizon_wiiu_platform::rumble_play(
++                self.controllers.active_slot,
++                strong,
++                weak,
++                duration_ms,
++            );
++        }
++    }
++
++    fn stop_controller_vibration(&self) {
++        horizon_wiiu_platform::rumble_stop_all();
++    }
+ }
+ 
+ /// A frame only needs event-loop control and the CafeOS keyboard callback.
+@@ -876,6 +905,7 @@ impl EventLoopCtl for LoadingHost<'_> {
+ /// mutably at the same time without re-borrowing the whole LoadingHost.
+ struct LoadingFrameEventLoop<'a> {
+     control: &'a Cell<EventLoopControl>,
++    controllers: horizon_wiiu_platform::ControllerSnapshot,
+ }
+ 
+ impl EventLoopCtl for LoadingFrameEventLoop<'_> {
+@@ -886,6 +916,31 @@ impl EventLoopCtl for LoadingFrameEventLoop<'_> {
+     fn open_text_input(&self, initial_text: &str, max_utf16_units: usize) -> bool {
+         request_text_input(initial_text, max_utf16_units)
+     }
++
++    fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
++        self.controllers.active_info().map(|info| {
++            horizon_client_platform::ControllerDeviceInfo {
++                name: info.label().to_owned(),
++                slot: self.controllers.active_slot,
++                supports_rumble: info.supports_rumble != 0,
++            }
++        })
++    }
++
++    fn vibrate_controller(&self, strong: f32, weak: f32, duration_ms: u32) {
++        if self.controllers.active_slot != horizon_wiiu_platform::SLOT_NONE {
++            horizon_wiiu_platform::rumble_play(
++                self.controllers.active_slot,
++                strong,
++                weak,
++                duration_ms,
++            );
++        }
++    }
++
++    fn stop_controller_vibration(&self) {
++        horizon_wiiu_platform::rumble_stop_all();
++    }
+ }
+ 
+ fn request_text_input(initial_text: &str, max_utf16_units: usize) -> bool {
+@@ -1169,6 +1224,8 @@ impl CafeLoadingHost for LoadingHost<'_> {
+                 );
+             }
+             let vpad_result = self.vpad.poll_with_evidence();
++            self.controllers = horizon_wiiu_platform::poll_controllers();
++            horizon_wiiu_platform::rumble_tick(16);
+             if trace_vpad {
+                 startup_report!("Cafe VPAD Rust adapter returned");
+             }
+@@ -1705,6 +1762,7 @@ impl CafeLoadingHost for LoadingHost<'_> {
+                 let starting_entry = game.starting_entry_kind();
+                 let event_loop = LoadingFrameEventLoop {
+                     control: &self.control,
++                    controllers: self.controllers,
+                 };
+                 if !first_game_frame_started {
+                     first_game_frame_started = true;
