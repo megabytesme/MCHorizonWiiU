@@ -1,0 +1,114 @@
+diff --git a/wiiu/loading_host/swkbd_bridge.cpp b/wiiu/loading_host/swkbd_bridge.cpp
+index faeda95..805fd71 100644
+--- a/wiiu/loading_host/swkbd_bridge.cpp
++++ b/wiiu/loading_host/swkbd_bridge.cpp
+@@ -2,6 +2,8 @@
+ 
+ #include <coreinit/debug.h>
+ #include <coreinit/filesystem.h>
++#include <coreinit/thread.h>
++#include <coreinit/time.h>
+ #include <nn/swkbd/swkbd_cpp.h>
+ #include <vpad/input.h>
+ 
+@@ -113,6 +115,42 @@ void remember_result(ResultState state) {
+    s_result[s_result_length] = '\0';
+ }
+ 
++bool is_animating_or_visible() {
++   return s_created &&
++          nn::swkbd::GetStateInputForm() != nn::swkbd::State::Hidden;
++}
++
++void step_subthreads() {
++   if (nn::swkbd::IsNeedCalcSubThreadFont()) {
++      nn::swkbd::CalcSubThreadFont();
++   }
++   if (nn::swkbd::IsNeedCalcSubThreadPredict()) {
++      nn::swkbd::CalcSubThreadPredict();
++   }
++}
++
++void wait_until_hidden() {
++   if (!s_created) return;
++   auto state = nn::swkbd::GetStateInputForm();
++   if (state == nn::swkbd::State::Hidden) return;
++   if (state == nn::swkbd::State::FadeIn || state == nn::swkbd::State::Visible) {
++      nn::swkbd::DisappearInputForm();
++   }
++   for (int i = 0; i < 250; ++i) {
++      if (nn::swkbd::GetStateInputForm() == nn::swkbd::State::Hidden) {
++         return;
++      }
++      VPADStatus neutral{};
++      nn::swkbd::ControllerInfo info{};
++      info.vpad = &neutral;
++      nn::swkbd::Calc(info);
++      step_subthreads();
++      OSSleepTicks(OSMillisecondsToTicks(4));
++   }
++   OSReport("Horizon Cafe swkbd wait_until_hidden timed out state=%d\n",
++            static_cast<int>(nn::swkbd::GetStateInputForm()));
++}
++
+ void close_form() {
+    if (s_open) {
+       nn::swkbd::DisappearInputForm();
+@@ -193,7 +231,9 @@ static int32_t request(const uint16_t *initial_text, int32_t max_utf16_units,
+       s_created = true;
+    }
+ 
+-   nn::swkbd::AppearArg args;
++   wait_until_hidden();
++
++   nn::swkbd::AppearArg args{};
+    args.keyboardArg.configArg.controllerType = nn::swkbd::ControllerType::DrcGamepad;
+    args.inputFormArg.initialText = s_initial_text;
+    // The result bridge uses a fixed-size buffer, so keep the system keyboard
+@@ -207,7 +247,11 @@ static int32_t request(const uint16_t *initial_text, int32_t max_utf16_units,
+       args.keyboardArg.configArg.showWordSuggestions = false;
+       args.keyboardArg.configArg.disableNewLine = true;
+    }
+-   if (!nn::swkbd::AppearInputForm(args)) return -7;
++   if (!nn::swkbd::AppearInputForm(args)) {
++      OSReport("Horizon Cafe swkbd AppearInputForm failed state=%d\n",
++               static_cast<int>(nn::swkbd::GetStateInputForm()));
++      return -7;
++   }
+ 
+    s_result_state = ResultState::None;
+    s_result_length = 0;
+@@ -232,7 +276,15 @@ extern "C" int32_t horizon_swkbd_is_open(void) {
+ }
+ 
+ extern "C" int32_t horizon_swkbd_calc(const void *vpad_status) {
+-   if (!s_open) return 0;
++   if (!s_open) {
++      if (!is_animating_or_visible()) return 0;
++      VPADStatus neutral{};
++      nn::swkbd::ControllerInfo info{};
++      info.vpad = &neutral;
++      nn::swkbd::Calc(info);
++      step_subthreads();
++      return 0;
++   }
+ 
+    auto *status = const_cast<VPADStatus *>(static_cast<const VPADStatus *>(vpad_status));
+ #ifdef HORIZON_WIIU_TRACE_SWKBD
+@@ -368,7 +420,7 @@ extern "C" int32_t horizon_swkbd_calc(const void *vpad_status) {
+ }
+ 
+ extern "C" int32_t horizon_swkbd_draw(uint32_t target) {
+-   if (!s_open) return 0;
++   if (!s_open && !is_animating_or_visible()) return 0;
+    if (target == 0) {
+ #ifdef HORIZON_WIIU_TRACE_SWKBD
+       const uint32_t call = ++s_trace_tv_draw_calls;
+@@ -435,6 +487,7 @@ extern "C" void horizon_swkbd_close(void) {
+ extern "C" void horizon_swkbd_shutdown(void) {
+    horizon_swkbd_close();
+    if (s_created) {
++      wait_until_hidden();
+       nn::swkbd::Destroy();
+       s_created = false;
+    }
