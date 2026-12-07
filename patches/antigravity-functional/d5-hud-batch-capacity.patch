@@ -1,0 +1,94 @@
+diff --git a/wiiu/gx2_hud/hud.c b/wiiu/gx2_hud/hud.c
+index 97e2f63..66601bc 100644
+--- a/wiiu/gx2_hud/hud.c
++++ b/wiiu/gx2_hud/hud.c
+@@ -470,11 +470,47 @@ HorizonHudResult horizon_gx2_hud_apply_patches_after_wait(HorizonGx2Hud *hud,
+    return apply_patches(hud, frame);
+ }
+ 
++static int grow_hud_vertex_buffer(HorizonGx2Hud *hud, uint32_t needed)
++{
++   if (needed <= hud->capacity) return 1;
++   if (needed > 262144u) return 0;
++   uint32_t next_cap = hud->capacity ? hud->capacity : 16384u;
++   while (next_cap < needed) {
++      if (next_cap >= 262144u) { next_cap = 262144u; break; }
++      next_cap *= 2u;
++   }
++   if (next_cap > UINT32_MAX / sizeof(HorizonHudGpuVertex)) return 0;
++   GX2RBuffer grown = {0};
++   grown.flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER |
++      GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
++   grown.elemSize = sizeof(HorizonHudGpuVertex);
++   grown.elemCount = next_cap;
++   if (!GX2RCreateBuffer(&grown)) return 0;
++   if (s_gx2_active) GX2DrawDone();
++   if (GX2RBufferExists(&hud->buffer)) GX2RDestroyBufferEx(&hud->buffer, 0);
++   hud->buffer = grown;
++   hud->capacity = next_cap;
++   OSReport("Horizon gx2_hud grew vertex buffer capacity=%u\n", next_cap);
++   return 1;
++}
++
+ static HorizonHudResult validate_frame(HorizonGx2Hud *hud, const HorizonHudFrame *f)
+ {
+-   if (!hud) return HORIZON_HUD_INVALID;
++   if (!hud || !f) return HORIZON_HUD_INVALID;
++   if (f->vertex_count > hud->capacity && !grow_hud_vertex_buffer(hud, f->vertex_count)) {
++      OSReport("Horizon gx2_hud vertex overflow: vertices=%u capacity=%u\n",
++               f->vertex_count, hud->capacity);
++      return HORIZON_HUD_INVALID;
++   }
+    HorizonHudResult validation = horizon_hud_validate(f, hud->width, hud->height, hud->capacity);
+-   if (validation != HORIZON_HUD_OK) return validation;
++   if (validation != HORIZON_HUD_OK) {
++      if (validation == HORIZON_HUD_INVALID) {
++         OSReport("Horizon gx2_hud invalid frame: v=%u cap=%u runs=%u patches=%u vp=%ux%u atlas=%ux%u\n",
++                  f->vertex_count, hud->capacity, f->run_count, f->patch_count,
++                  f->viewport_width, f->viewport_height, hud->width, hud->height);
++      }
++      return validation;
++   }
+    for (uint32_t i = 0; i < f->run_count; ++i) {
+       const HorizonHudRun *run = &f->runs[i];
+       const uint32_t blend = run->blend;
+diff --git a/wiiu/loading_app/src/hosted.rs b/wiiu/loading_app/src/hosted.rs
+index ae5f3e5..ec9165e 100644
+--- a/wiiu/loading_app/src/hosted.rs
++++ b/wiiu/loading_app/src/hosted.rs
+@@ -389,7 +389,7 @@ fn run(
+         },
+         None => None,
+     };
+-    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(16_384) } {
++    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(32_768) } {
+         Ok(presenter) => presenter,
+         Err(error) => {
+             log::error!("Cafe hosted presenter initialization: {error}");
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index 55d1c52..58ef393 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -236,7 +236,7 @@ pub extern "C" fn horizon_wiiu_app_run() -> i32 {
+     // returns. The presenter is dropped on this same thread before C shuts GX2
+     // down.
+     startup_report!("GX2 presenter creation begin");
+-    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(16_384) } {
++    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(32_768) } {
+         Ok(presenter) => presenter,
+         Err(_) => return PRESENTER_FAILED,
+     };
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 49424da..518e128 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -3265,6 +3265,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 // Its callback never borrows a lane.
+                 self.hud_views.reason(HudViewReason::Capture);
+                 None
++            } else if frame.hud.vertices.len() > 16_384 {
++                self.hud_views.reason(HudViewReason::Allocation);
++                None
+             } else {
+                 let retired = match HudViewTrial::verify_before_frame(prior_pair) {
+                     Ok(retired) => retired,

@@ -191,7 +191,7 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
 }
 
 fn run(launch: night_menu::Launch) -> i32 {
-    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(16_384) } {
+    let mut presenter = match unsafe { Gx2LoadingPresenter::new_embedded(32_768) } {
         Ok(presenter) => presenter,
         Err(error) => {
             log::error!("Cafe hosted presenter initialization: {error}");
