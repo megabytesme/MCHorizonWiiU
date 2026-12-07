@@ -56,6 +56,27 @@
       "arm_a2_phase2_oz_settled_paired_hz": 43.923,
       "regression_reproduced": false,
       "p3_t1_t6_discrepancy_cause": "overlap_blocked_by_screen (!frame.screen.is_empty() during night/dusk vignette) disabled frame_overlap_active, enabling per_output_terrain_waits (9.48-9.88 ms synchronous GX2DrawDone inside submit_drc)"
+    },
+    "p3_t8_overlap_screen_effects": {
+      "wuhb_sha256": "2d24f566dcca87692632471abe87a9998f797f9d3c7b50adcbb6acb5ba311041",
+      "rpx_sha256": "40a0969daccdf2945a9b8919d14ea67c92e9aad5b219ce0893065069197a402c",
+      "full_duration_s": 130.383,
+      "full_paired_per_second": 52.645,
+      "settled_duration_s": 90.289,
+      "settled_paired_submissions": 4769,
+      "settled_paired_per_second": 52.820,
+      "settled_median_ms": 16.74,
+      "settled_p95_ms": 25.57,
+      "settled_p99_ms": 29.36,
+      "gx2_27mhz_span_avg_ms": {"tv": 11.132, "drc": 2.846, "total": 13.977},
+      "cpu_wall_ms": {"game": 18.996, "redraw": 11.989, "submit": 1.552, "gx2_wait": 7.668},
+      "integrated_server_tps": 20.003,
+      "overlapped_frames": 6720,
+      "fallback_drains": 0,
+      "forced_drains": 0,
+      "omitted_passes_full_session": 0,
+      "bulk_free_bytes": 234880920,
+      "save_barrier_ok": true
     }
   },
   "phase2_checkpoint": {

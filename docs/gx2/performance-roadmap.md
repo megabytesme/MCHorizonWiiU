@@ -5,7 +5,7 @@ Based on the verified Phase 3 combined checkpoint (`P3-T7`: **54.044 paired/s** 
 > [!IMPORTANT]
 > The original objective — **sustained physical 60 FPS (`<= 16.67 ms`) and beyond**, with independent TV + GamePad outputs, stock Full Performance graphics, `~20 TPS`, and complete world/streaming integrity — **remains active and unmet**.
 >
-> In the current settled `146`-section scene, closing the gap from `18.503 ms` average (`54.044` paired/s) to `16.667 ms` (`60 FPS` equivalent) requires an average reduction of **`~1.84 ms`** — **plus** eliminating the `26.71 ms` P95 / `28.85 ms` P99 tails, fixing `overlap_blocked_by_screen` (`9.5 ms` `terrain_wait` when `frame.screen` is non-empty), and validating `worker-nice` traversal/loading, heavier scenes, and unique physical scanout cadence.
+> In the current settled `146`-section scene, closing the gap from `18.503–18.932 ms` average (`52.820–54.044` paired/s) to `16.667 ms` (`60 FPS` equivalent) requires an average reduction of **`~1.84–2.26 ms`** — **plus** eliminating the `25.57–26.71 ms` P95 / `28.85–29.36 ms` P99 tails, and validating `worker-nice` traversal/loading, heavier scenes, and unique physical scanout cadence. (`overlap_blocked_by_screen` is now resolved in `P3-T8` via `06-overlap-screen-effects.patch`.)
 
 ---
 
