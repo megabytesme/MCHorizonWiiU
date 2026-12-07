@@ -1,0 +1,41 @@
+diff --git a/wiiu/audio/audio.c b/wiiu/audio/audio.c
+index 713511b..df47273 100644
+--- a/wiiu/audio/audio.c
++++ b/wiiu/audio/audio.c
+@@ -24,6 +24,10 @@ void horizon_wiiu_audio_close(void *handle)
+    (void)handle;
+ }
+ 
++void horizon_wiiu_audio_claim(void)
++{
++}
++
+ void horizon_wiiu_audio_shutdown(void)
+ {
+ }
+@@ -317,6 +321,15 @@ void horizon_wiiu_audio_close(void *handle)
+    free(audio);
+ }
+ 
++void horizon_wiiu_audio_claim(void)
++{
++   if (!AXIsInit()) {
++      AXInit();
++      sOwnsAx = AXIsInit();
++      OSReport("Horizon AX claimed for app lifecycle (owns=%u)\n", (unsigned)sOwnsAx);
++   }
++}
++
+ void horizon_wiiu_audio_shutdown(void)
+ {
+    if (__atomic_load_n(&sAudio, __ATOMIC_SEQ_CST) != NULL) {
+diff --git a/wiiu/audio/audio.h b/wiiu/audio/audio.h
+index 9f94f8f..670061f 100644
+--- a/wiiu/audio/audio.h
++++ b/wiiu/audio/audio.h
+@@ -7,4 +7,5 @@ void horizon_wiiu_audio_submit(void *handle, const float *stereo, uint32_t frame
+ void horizon_wiiu_audio_close(void *handle);
+ 
+ /* Release an application-owned AX service after all session streams close. */
++void horizon_wiiu_audio_claim(void);
+ void horizon_wiiu_audio_shutdown(void);

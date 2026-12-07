@@ -31,6 +31,8 @@ extern "C" {
     fn shell_release();
     #[cfg(horizon_wiiu_hosted)]
     fn shell_destroy_view();
+    #[cfg(horizon_wiiu_hosted)]
+    fn shell_stop_loading_music();
     #[cfg(horizon_wiiu_native_mcp)]
     fn horizon_night_mcp_tick(on_home: bool) -> bool;
     #[cfg(horizon_wiiu_hosted)]
@@ -175,6 +177,8 @@ extern "C" fn horizon_pregame_run() -> i32 {
     launcher.install_local_menu(crate::hosted::local_menu(0, 0, ""));
     #[cfg(horizon_wiiu_hosted)]
     let mut keyboard = false;
+    #[cfg(horizon_wiiu_hosted)]
+    let mut loading_music_stopped = false;
     let mut displayed = None;
     let mut frame = 0_u32;
     #[cfg(horizon_wiiu_hosted)]
@@ -383,6 +387,11 @@ extern "C" fn horizon_pregame_run() -> i32 {
         if !unsafe { shell_present(tv_ptr, tv_count, tv_color, drc_ptr, drc_count, drc_color) } {
             trace(c"view.draw_failed");
             return finish(&mut launcher, 2);
+        }
+        #[cfg(horizon_wiiu_hosted)]
+        if !loading_music_stopped {
+            unsafe { shell_stop_loading_music() };
+            loading_music_stopped = true;
         }
         let current = marker(view);
         if displayed != Some(current) {

@@ -9,6 +9,7 @@ extern void horizon_wiiu_app_entropy_first(void);
 extern int32_t horizon_wiiu_app_run(void);
 extern void horizon_wiiu_memory_init(void);
 extern void horizon_wiiu_memory_report_display_surfaces(void);
+extern void horizon_wiiu_audio_shutdown(void);
 
 static volatile int32_t sFocused = 1;
 
@@ -94,6 +95,7 @@ int main(void)
    }
 
    /* Rust drops the presenter and Loading outcome before returning here. */
+   horizon_wiiu_audio_shutdown();
    WHBGfxShutdown();
    WHBProcShutdown();
    return result == 0 ? 0 : 1;

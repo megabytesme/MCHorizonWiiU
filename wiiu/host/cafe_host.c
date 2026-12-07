@@ -29,6 +29,8 @@ extern void horizon_wiiu_memory_report_display_surfaces(void);
 extern int32_t horizon_swkbd_is_open(void);
 extern int32_t horizon_swkbd_calc(const void *status);
 extern int32_t horizon_swkbd_draw(uint32_t target);
+extern void horizon_wiiu_audio_claim(void);
+extern void horizon_wiiu_audio_shutdown(void);
 #endif
 extern const unsigned char _binary_pregame_gsh_start[];
 extern int32_t horizon_pregame_run(void);
@@ -144,6 +146,11 @@ void shell_destroy_view(void)
 {
    horizon_gx2_hud_destroy(view);
    view = NULL;
+}
+
+void shell_stop_loading_music(void)
+{
+   horizon_wiiu_audio_claim();
 }
 #endif
 
@@ -323,6 +330,9 @@ int main(void)
    view = NULL;
    shell_trace("view.released");
    finish_system_close();
+#ifdef HORIZON_WIIU_HOSTED
+   horizon_wiiu_audio_shutdown();
+#endif
    WHBGfxShutdown();
    shell_trace("gx2.closed");
    ProcUIShutdown();
