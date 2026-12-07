@@ -1,0 +1,129 @@
+diff --git a/crates/horizon-client-render/src/audio.rs b/crates/horizon-client-render/src/audio.rs
+index e00c074..e3e8b84 100644
+--- a/crates/horizon-client-render/src/audio.rs
++++ b/crates/horizon-client-render/src/audio.rs
+@@ -1825,7 +1825,7 @@ impl Audio {
+         self.engine.set_loop_context(context);
+         self.engine.notify_loaded();
+     }
+-    fn with_registry(
++    pub fn with_registry(
+         root: &ResourceSource,
+         registry: SoundRegistry,
+         output: bool,
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index 351b38f..318eac3 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -264,6 +264,13 @@ pub struct CafeLoadingSession<'resources> {
+     pad_edges: horizon_client::gamepad::Edges,
+     local_failure: Option<String>,
+     remote_failure: Option<String>,
++    audio_prep: Option<
++        std::thread::JoinHandle<(
++            horizon_client::sound_events::SoundRegistry,
++            horizon_client::lang::Language,
++        )>,
++    >,
++    audio_prep_started: bool,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -335,6 +342,11 @@ impl<'resources> CafeLoadingSession<'resources> {
+             .as_mut()
+             .and_then(|loaded| loaded.as_mut().ok())
+             .and_then(|loaded| loaded.rest_loader.take());
++        if let Some(handle) = self.audio_prep.take()
++            && handle.is_finished()
++        {
++            let _ = handle.join();
++        }
+         resource_loader::drain_cafe_resource_worker(
+             self.loading.handle.take(),
+             &self.loading.receiver,
+@@ -366,6 +378,21 @@ impl<'resources> CafeLoadingSession<'resources> {
+         if !self.blocks_frontend() {
+             self.loading.poll_menu_realms(&Loop(event_loop));
+         }
++        if !self.audio_prep_started
++            && let Some(Ok(loaded)) = &self.loading.loaded
++        {
++            self.audio_prep_started = true;
++            let source = loaded.pack.source.clone();
++            let lang_code = horizon_client::lang::code();
++            self.audio_prep = std::thread::Builder::new()
++                .name("cafe-audio-prep".into())
++                .spawn(move || {
++                    let registry = horizon_client::sound_events::SoundRegistry::load(&source);
++                    let language = horizon_client::lang::Language::load(&[&source], &lang_code);
++                    (registry, language)
++                })
++                .ok();
++        }
+         let alive = self.failure_message().is_none();
+         #[cfg(target_os = "cafe")]
+         if !alive {
+@@ -712,10 +739,35 @@ impl<'resources> CafeLoadingSession<'resources> {
+             .take()
+             .or(loaded_gui)
+             .ok_or("Cafe Loading has no menu bundle")?;
+-        let audio = Audio::with_device(&pack.source, &self.loading.settings.sound_device);
+-        horizon_client::lang::set(horizon_client::lang::Language::load(
+-            &[&pack.source], &horizon_client::lang::code(),
+-        ));
++        let (audio, language) = if let Some(handle) = self.audio_prep.take() {
++            match handle.join() {
++                Ok((registry, language)) => (
++                    Audio::with_registry(
++                        &pack.source,
++                        registry,
++                        true,
++                        &self.loading.settings.sound_device,
++                    ),
++                    language,
++                ),
++                Err(_) => (
++                    Audio::with_device(&pack.source, &self.loading.settings.sound_device),
++                    horizon_client::lang::Language::load(
++                        &[&pack.source],
++                        &horizon_client::lang::code(),
++                    ),
++                ),
++            }
++        } else {
++            (
++                Audio::with_device(&pack.source, &self.loading.settings.sound_device),
++                horizon_client::lang::Language::load(
++                    &[&pack.source],
++                    &horizon_client::lang::code(),
++                ),
++            )
++        };
++        horizon_client::lang::set(language);
+         self.resources.set(resources).map_err(|_| "Cafe session already received resources")?;
+         let res = self.resources.get().expect("Cafe session resources assigned");
+         #[cfg(target_os = "cafe")]
+@@ -803,6 +855,14 @@ impl<'resources> CafeLoadingSession<'resources> {
+         } else if !self.blocks_frontend()
+             && self.loading.loaded.is_some()
+             && self.loading.ready_for_handoff()
++            && self.audio_prep.as_ref().is_none_or(|h| h.is_finished())
++            && self.loading.loaded.as_ref().is_some_and(|r| {
++                r.as_ref().is_ok_and(|l| {
++                    l.rest_loader
++                        .as_ref()
++                        .is_none_or(|rl| rl.ready().unwrap_or(true))
++                })
++            })
+         {
+             CafeLoadingStatus::ReadyForHandoff
+         } else {
+@@ -1577,6 +1637,8 @@ pub(crate) fn run_hosted_cafe(options: Options, host: &mut dyn CafeLoadingHost)
+             pad_edges: Default::default(),
+             local_failure: None,
+             remote_failure: None,
++            audio_prep: None,
++            audio_prep_started: false,
+         };
+         let driven = host.drive_loading(&mut session);
+         let drained = session.drain_hosted();
