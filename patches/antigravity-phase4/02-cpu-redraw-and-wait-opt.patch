@@ -1,0 +1,202 @@
+diff --git a/wiiu/loading_host/grouped_solid_cache.rs b/wiiu/loading_host/grouped_solid_cache.rs
+index 0c608bb..615a90a 100644
+--- a/wiiu/loading_host/grouped_solid_cache.rs
++++ b/wiiu/loading_host/grouped_solid_cache.rs
+@@ -50,6 +50,7 @@ impl CacheKey {
+ }
+ 
+ struct CachedOutput<Draw, Vis> {
++    valid: bool,
+     key: CacheKey,
+     draws: Vec<Draw>,
+     sections_tested: usize,
+@@ -89,14 +90,21 @@ impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
+         (self.sections_epoch, self.visgraph_epoch)
+     }
+ 
++    fn invalidate_slots(&mut self) {
++        for slot in self.slots.iter_mut().flatten() {
++            slot.valid = false;
++            slot.draws.clear();
++        }
++    }
++
+     pub(crate) fn bump_sections(&mut self) {
+         self.sections_epoch = self.sections_epoch.wrapping_add(1);
+-        self.slots = [None, None];
++        self.invalidate_slots();
+     }
+ 
+     pub(crate) fn bump_visgraph(&mut self) {
+         self.visgraph_epoch = self.visgraph_epoch.wrapping_add(1);
+-        self.slots = [None, None];
++        self.invalidate_slots();
+     }
+ 
+     pub(crate) fn try_get(
+@@ -109,7 +117,7 @@ impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
+             return None;
+         }
+         let slot = self.slots[index].as_ref()?;
+-        if &slot.key != key {
++        if !slot.valid || &slot.key != key {
+             return None;
+         }
+         let first_hit = !self.reported_first_hit[index];
+@@ -136,6 +144,7 @@ impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
+             return;
+         }
+         if let Some(slot) = self.slots[index].as_mut() {
++            slot.valid = true;
+             slot.key = key;
+             slot.draws.clear();
+             slot.draws.extend_from_slice(draws);
+@@ -144,6 +153,7 @@ impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
+             slot.vis_sample = vis_sample;
+         } else {
+             self.slots[index] = Some(CachedOutput {
++                valid: true,
+                 key,
+                 draws: draws.to_vec(),
+                 sections_tested,
+@@ -253,4 +263,24 @@ mod tests {
+         let key_radius = sample_key(&cache, true, 12, true, false);
+         assert!(cache.try_get(0, true, &key_radius).is_none());
+     }
++
++    #[test]
++    fn invalidation_preserves_draw_buffer_capacity() {
++        let mut cache: GroupedSolidCache<u32, DummyVis> = GroupedSolidCache::with_enabled(true);
++        let key = sample_key(&cache, true, 12, true, true);
++        let draws: Vec<u32> = (0..128).collect();
++        cache.store(0, key, &draws, 128, 128, DummyVis(1));
++        let cap_before = cache.slots[0].as_ref().unwrap().draws.capacity();
++        assert!(cap_before >= 128);
++
++        cache.bump_sections();
++        let slot = cache.slots[0].as_ref().unwrap();
++        assert!(!slot.valid);
++        assert!(slot.draws.is_empty());
++        assert_eq!(slot.draws.capacity(), cap_before);
++
++        let key2 = sample_key(&cache, true, 12, true, true);
++        cache.store(0, key2, &draws[..64], 64, 64, DummyVis(2));
++        assert_eq!(cache.slots[0].as_ref().unwrap().draws.capacity(), cap_before);
++    }
+ }
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index f377a2f..c1af058 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -1111,6 +1111,7 @@ pub struct Gx2LoadingPresenter<'shader> {
+     terrain_camera: SectionKey,
+     terrain_views: [Option<TerrainProjection>; 2],
+     solid_draw_plan_enabled: bool,
++    cpu_overlap_prep: bool,
+     prepared_solid_frustum: bool,
+     solid_list_census: Option<solid_list_census::Census>,
+     solid_lists: Option<solid_lists::Trial>,
+@@ -1225,6 +1226,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             terrain_camera: (0, 0, 0),
+             terrain_views: [None, None],
+             solid_draw_plan_enabled: unsafe { horizon_gx2_profile_solid_draw_plan() },
++            cpu_overlap_prep: !app_root_path("gx2-cpu-overlap-prep.disable").is_file(),
+             prepared_solid_frustum: false,
+             atlas_cells_requested: false,
+             centered_light_requested: false,
+@@ -3172,6 +3174,29 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     frame.boss_darken,
+                 )
+             });
++        let fog_uniform = if self.cpu_overlap_prep && !frame.title {
++            Some(horizon_client::gfx::fog_uniform(frame))
++        } else {
++            None
++        };
++        let tv_projection = if self.cpu_overlap_prep && !frame.title && self.terrain.is_some() {
++            self.terrain_min_y.map(|min_y| {
++                let rect = self.target_viewports()[0];
++                TerrainProjection::new(frame, min_y, rect[2] as f32 / rect[3].max(1) as f32)
++            })
++        } else {
++            None
++        };
++        let allow_culling = !frame.title
++            && frame.cave_culling
++            && frame.detail_distance.is_finite()
++            && frame.distance.is_finite()
++            && frame.detail_distance >= 16.0;
++        let max_distance = frame
++            .distance
++            .max(frame.detail_distance)
++            .clamp(16.0, 256.0);
++        let vis_radius = ((max_distance / 16.0).ceil() as i32 + 2).clamp(4, 18);
+ 
+         // Phase 2: Retire any pending overlapped frame BEFORE mutating any GPU-read
+         // buffer (terrain atlas, lightmap, HUD, precipitation/lightning/border,
+@@ -3330,6 +3355,10 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             atlas_patches_prepared: bool,
+             skip_terrain_waits: bool,
+             tv_terrain_wait_ticket: u64,
++            tv_projection: Option<TerrainProjection>,
++            fog_uniform: Option<([f32; 4], [f32; 4])>,
++            allow_culling: bool,
++            vis_radius: i32,
+             drc_prepass: Option<(TerrainProjection, Option<[usize; 2]>, u64)>,
+             #[cfg(feature = "gx2-clear-fog")]
+             clear_fog_indices: [u32; 2],
+@@ -3590,8 +3619,12 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     Span::new([Stage::SolidTerrainTv, Stage::SolidTerrainDrc][index]);
+                 let projection_start = GX2_PROFILE_ENABLED.then(Instant::now);
+                 let projection = draw.terrain_min_y.map(|min_y| {
+-                    drc_projection.take()
+-                        .unwrap_or_else(|| TerrainProjection::new(draw.frame, min_y, aspect))
++                    if index == 0 {
++                        draw.tv_projection.take()
++                    } else {
++                        drc_projection.take()
++                    }
++                    .unwrap_or_else(|| TerrainProjection::new(draw.frame, min_y, aspect))
+                 });
+                 let same_view = draw.presenter.terrain_views[index] == projection;
+                 let plan = &mut draw.presenter.solid_draw_plans[index];
+@@ -3663,7 +3696,7 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         OSReport(c"Horizon GX2 prepared solid frustum active\n".as_ptr());
+                     });
+                 }
+-                let (fog_color, fog_ranges) = horizon_client::gfx::fog_uniform(draw.frame);
++                let (fog_color, fog_ranges) = draw.fog_uniform.unwrap_or_else(|| horizon_client::gfx::fog_uniform(draw.frame));
+                 if let Some(start) = projection_start {
+                     draw.profile.projection_ns =
+                         draw.profile.projection_ns.saturating_add(elapsed_ns(start));
+@@ -3782,17 +3815,8 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     draw.grouped_active = true;
+                     let opaque_backcull = draw.presenter.opaque_backcull_requested;
+                     let (sec_epoch, vis_epoch) = draw.presenter.grouped_solid_cache.epochs();
+-                    let allow_culling = !draw.frame.title
+-                        && draw.frame.cave_culling
+-                        && draw.frame.detail_distance.is_finite()
+-                        && draw.frame.distance.is_finite()
+-                        && draw.frame.detail_distance >= 16.0;
+-                    let max_distance = draw
+-                        .frame
+-                        .distance
+-                        .max(draw.frame.detail_distance)
+-                        .clamp(16.0, 256.0);
+-                    let vis_radius = ((max_distance / 16.0).ceil() as i32 + 2).clamp(4, 18);
++                    let allow_culling = draw.allow_culling;
++                    let vis_radius = draw.vis_radius;
+                     let cache_key = projection.filter(|_| {
+                         draw.presenter.grouped_solid_cache.is_enabled() && draw.cave_sample.is_none()
+                     }).map(|view| {
+@@ -4970,6 +4994,10 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             atlas_patches_prepared,
+             skip_terrain_waits,
+             tv_terrain_wait_ticket,
++            tv_projection,
++            fog_uniform,
++            allow_culling,
++            vis_radius,
+             drc_prepass: None,
+             #[cfg(feature = "gx2-clear-fog")]
+             clear_fog_indices: [0; 2],
