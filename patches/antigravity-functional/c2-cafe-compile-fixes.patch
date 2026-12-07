@@ -1,0 +1,48 @@
+diff --git aa/crates/horizon-client/src/game/interface/pad/mod.rs bb/crates/horizon-client/src/game/interface/pad/mod.rs
+index 433bf60..6aee2f4 100644
+--- aa/crates/horizon-client/src/game/interface/pad/mod.rs
++++ bb/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -273,7 +273,7 @@ mod hardware {
+         }
+         pub(super) fn pad_vibrate(&mut self, _: Rumble, pulse: Pulse) {
+             if cfg!(target_os = "cafe") {
+-                let millis = pulse.length.as_millis().clamp(1, 1000) as u32;
++                let millis = pulse.millis.clamp(1, 1000) as u32;
+                 self.pad.cafe_pending_rumble = Some((pulse.strong, pulse.weak, millis));
+                 self.pad.cafe_stop_rumble = false;
+             }
+diff --git aa/crates/horizon-client/src/game.rs bb/crates/horizon-client/src/game.rs
+index f018682..66f3c4d 100644
+--- aa/crates/horizon-client/src/game.rs
++++ bb/crates/horizon-client/src/game.rs
+@@ -9420,6 +9420,14 @@ impl Game<'_> {
+             return;
+         }
+         let mut mouse_post: Option<native_hooks::ScreenMousePost> = None;
++        let cafe_left_press = matches!(
++            &event,
++            WindowEvent::MouseInput {
++                state: ElementState::Pressed,
++                button: MouseButton::Left,
++                ..
++            }
++        );
+         let result: Result<()> = (|| {
+             if let WindowEvent::MouseInput { state, button, .. } = &event
+                 && !self.pad_synthetic_input()
+@@ -10700,14 +10708,7 @@ impl Game<'_> {
+         if cfg!(target_os = "cafe")
+             && result.is_ok()
+             && !self.pad_synthetic_input()
+-            && matches!(
+-                event,
+-                WindowEvent::MouseInput {
+-                    state: ElementState::Pressed,
+-                    button: MouseButton::Left,
+-                    ..
+-                }
+-            )
++            && cafe_left_press
+             && self.pad_in_menu()
+             && self.text_field_focused()
+             && self.pad.menu.osk.is_none()
