@@ -1,0 +1,24 @@
+diff --git a/crates/horizon-client/src/game/network/remote_chunks.rs b/crates/horizon-client/src/game/network/remote_chunks.rs
+index 00ac588..f5a5d5e 100644
+--- a/crates/horizon-client/src/game/network/remote_chunks.rs
++++ b/crates/horizon-client/src/game/network/remote_chunks.rs
+@@ -300,6 +300,7 @@ impl ChunkDecoder {
+                 .name(format!("Chunk decoder {i}"))
+                 .spawn(move || {
+                     horizon_threads::chunk_decoder_current();
++                    #[cfg(target_os = "cafe")]
+                     horizon_client_platform::cafe_profile::pin_chunk_decoder_thread();
+                     'worker: loop {
+                         let job = {
+diff --git a/crates/horizon-client/src/game/world/world_loading.rs b/crates/horizon-client/src/game/world/world_loading.rs
+index 2aa48c1..c881c89 100644
+--- a/crates/horizon-client/src/game/world/world_loading.rs
++++ b/crates/horizon-client/src/game/world/world_loading.rs
+@@ -1933,6 +1933,7 @@ mod tests {
+                 0,
+                 true,
+                 None,
++                None,
+             )
+         };
+         let pocket = Dim::Extra(mod_api::__private::dimension_key("test:pocket"));
