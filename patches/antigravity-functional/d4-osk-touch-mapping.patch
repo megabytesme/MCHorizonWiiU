@@ -1,0 +1,142 @@
+diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
+index dae2eb6..3f57c4d 100644
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -148,7 +148,7 @@ impl Game<'_> {
+     pub(super) fn shader_packs_dir() -> std::path::PathBuf {
+         Self::game_dir().join(horizon_client::shader_pack_list::DIR)
+     }
+-    pub(super) fn gui_size(&self) -> (f32, f32) {
++    pub(super) fn gui_metrics(&self) -> (f32, f32, f32) {
+         #[cfg(target_os = "cafe")]
+         let default_size = self.cafe_viewport;
+         #[cfg(not(target_os = "cafe"))]
+@@ -158,7 +158,11 @@ impl Game<'_> {
+             .as_ref()
+             .map_or(default_size, |r| [r.config.width, r.config.height]);
+         let b = HudBatch::new(size, self.settings.gui_scale_inputs());
+-        (b.width, b.height)
++        (b.width, b.height, b.scale)
++    }
++    pub(super) fn gui_size(&self) -> (f32, f32) {
++        let (w, h, _) = self.gui_metrics();
++        (w, h)
+     }
+     /// Open the options screens (OptionsScreen) from the title or pause menu.
+     pub(super) fn open_options(&mut self, from_title: bool) {
+diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
+index b546755..526fd60 100644
+--- a/crates/horizon-client/src/game/interface/pad_menu.rs
++++ b/crates/horizon-client/src/game/interface/pad_menu.rs
+@@ -2137,12 +2137,14 @@ impl Game<'_> {
+     /// Handle a pointer/touch click on Horizon's native OSK. Returns `true` if
+     /// the click landed inside the OSK panel (handled or swallowed).
+     pub(super) fn pad_osk_click(&mut self, cursor: (f32, f32)) -> bool {
+-        let (w, h) = self.gui_size();
+-        let at_top = self.pad_osk_at_top(h);
++        let (batch_w, batch_h, scale) = self.gui_metrics();
++        let at_top = self.pad_osk_at_top(batch_h);
++        let (ui_w, ui_h, _density, ui_cursor) =
++            horizon_client::ui_theme::Ui::ui_space(batch_w, batch_h, scale, cursor);
+         let Some(keyboard) = self.pad.menu.osk.as_mut() else {
+             return false;
+         };
+-        let Some(hit) = keyboard.click(w, h, at_top, cursor) else {
++        let Some(hit) = keyboard.click(ui_w, ui_h, at_top, ui_cursor) else {
+             return false;
+         };
+         if let Some(out) = hit {
+diff --git a/crates/horizon-client/src/osk.rs b/crates/horizon-client/src/osk.rs
+index 0166994..5382475 100644
+--- a/crates/horizon-client/src/osk.rs
++++ b/crates/horizon-client/src/osk.rs
+@@ -603,6 +603,48 @@ mod tests {
+         assert_eq!(kb.press(), Some(Output::CursorRight));
+     }
+ 
++    #[test]
++    fn gamepad_physical_touch_maps_to_rendered_key_centers_across_gui_scales() {
++        let ui_space = crate::ui_theme::Ui::ui_space;
++        // GamePad DRC is 854x480; test Auto (scale 2) and explicit scales 1..=4.
++        for scale in [1.0_f32, 2.0, 3.0, 4.0] {
++            let batch_w = (854.0 / scale).ceil();
++            let batch_h = (480.0 / scale).ceil();
++            for at_top in [false, true] {
++                let mut kb = Keyboard::new(false, false);
++                let (ui_w, ui_h, density, _) = ui_space(batch_w, batch_h, scale, (0.0, 0.0));
++                let width = 10.0 * 50.0 + 9.0 * 6.0;
++                let line_h = HINT_LINE * ui_theme::small();
++                let keys_h = 5.0 * 38.0 + 4.0 * 6.0;
++                let height = PANEL_PAD + keys_h + HINT_GAP + line_h + PANEL_PAD;
++                let x0 = ((ui_w - width) / 2.0).round();
++                let y0 = if at_top { 16.0 } else { ui_h - height - 16.0 };
++
++                let cases = [
++                    (0usize, 0usize, Output::Text("1".into())),
++                    (0, 9, Output::Text("0".into())),
++                    (2, 4, Output::Text("g".into())),
++                    (4, 2, Output::Text(" ".into())),
++                    (4, 3, Output::CursorLeft),
++                    (4, 4, Output::CursorRight),
++                    (4, 5, Output::Backspace),
++                    (4, 6, Output::Done),
++                ];
++                for (r, c, expected) in cases {
++                    let row = kb.rows()[r];
++                    let (left, units) = Keyboard::span(row, c);
++                    let key_cx = x0 + left * (50.0 + 6.0) + (units * 50.0 + (units - 1.0) * 6.0) * 0.5;
++                    let key_cy = y0 + r as f32 * (38.0 + 6.0) + 38.0 * 0.5;
++                    // Physical pixel -> Game.cursor (divided by batch.scale) -> ui_space
++                    let phys = (key_cx * density, key_cy * density);
++                    let game_cursor = (phys.0 / scale, phys.1 / scale);
++                    let (_, _, _, ui_cursor) = ui_space(batch_w, batch_h, scale, game_cursor);
++                    assert_eq!(kb.click(ui_w, ui_h, at_top, ui_cursor), Some(Some(expected)));
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn rows_are_ten_units_wide() {
+         for rows in [&LETTERS, &SYMBOLS] {
+diff --git a/crates/horizon-client/src/ui_theme.rs b/crates/horizon-client/src/ui_theme.rs
+index e8a6fd5..bcf5313 100644
+--- a/crates/horizon-client/src/ui_theme.rs
++++ b/crates/horizon-client/src/ui_theme.rs
+@@ -419,15 +419,31 @@ fn pack_layout(
+ }
+ impl<'a> Ui<'a> {
+     /// `cursor` is in GUI pixels, like every screen's input.
++/// Logical `Ui` dimensions, density, and mapped cursor for a HUD batch.
++pub fn ui_space(
++    batch_width: f32,
++    batch_height: f32,
++    scale: f32,
++    cursor: (f32, f32),
++) -> (f32, f32, f32, (f32, f32)) {
++    let (pw, ph) = (batch_width * scale, batch_height * scale);
++    let density = (pw / 1040.0).min(ph / 700.0).clamp(1.0, 4.0);
++    (
++        pw / density,
++        ph / density,
++        density,
++        (cursor.0 * scale / density, cursor.1 * scale / density),
++    )
++}
++
+     pub fn new(atlas: &'a HudAtlas, batch: &'a mut HudBatch, cursor: (f32, f32)) -> Self {
+         let scale = batch.scale;
+-        let (pw, ph) = (batch.width * scale, batch.height * scale);
+-        let density = (pw / 1040.0).min(ph / 700.0).clamp(1.0, 4.0);
++        let (w, h, density, ui_cursor) = Self::ui_space(batch.width, batch.height, scale, cursor);
+         Self {
+             atlas,
+-            w: pw / density,
+-            h: ph / density,
+-            cursor: (cursor.0 * scale / density, cursor.1 * scale / density),
++            w,
++            h,
++            cursor: ui_cursor,
+             density,
+             scale,
+             batch,
