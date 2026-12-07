@@ -1,11 +1,10 @@
 # Functional Integration & Qualification Registry
 
-- **Branch**: `antigravity/functional-integration` (branched from `antigravity/native-performance-phase3` @ `b835ae0cd`)
-- **Primary Candidate Build**: `func-primary`
-  - `HorizonWiiU.rpx`: `92f03e68f312b1c572a67b81283acf91e1e5c7ba3d1f851576e4fe20447ba0bb`
-  - `HorizonWiiU.wuhb`: `4a755032c77a2d59bdc15cae855585346f3be6416c9d81a8f673972351a54e78`
-  - Code-heap audit (`tools/phase2_code_heap_audit.py`): `passes_headroom_gate=true`, `true_physical_headroom_kib=280.94` (`+287,680 B` below `phase2-oz`, `+724,800 B` above `usb_mic` ceiling)
-- **Assembled Source**: `/var/tmp/antigravity-overnight-20261207/source` (reproducible via `tools/apply_antigravity_patches.sh`)
+- **Branch**: `antigravity/functional-fixes` (branched from `main` @ `9a3e4b151`)
+- **Primary Candidate Build**: `func-primary-r2`
+  - `HorizonWiiU.rpx`: `33962627b9f5c536b513ace2f8dbb99266cd18ace91a140f8d316998f4176f3e`
+  - `HorizonWiiU.wuhb`: `dbd62d23096f57a5305f3a26ab8cbbc25652aee04156a67f9e94f30ce283a910`
+- **Assembled Source**: `/var/tmp/antigravity-overnight-20261207/source` (patches in `patches/antigravity-functional/`)
 
 ## 1. Functional Issues, Root Causes, Commits & Verification
 
@@ -30,8 +29,41 @@ Enabled by default without requiring manual `.enable` marker files (overridable 
 - `gx2-world-setup-flush`, `gx2-tv-post-submit-flush`, `gx2-core-pin`
 - `gx2-rez-terrain`, `gx2-frame-overlap`, `gx2-overlap-screen-effects`
 - `gx2-mem1-tv-cbdb`, `gx2-grouped-solid-cache`, `gx2-hud-view-lanes`, `gx2-screen-overlays`
+- `gx2-worker-nice` (adaptive readiness-aware worker priority guard, overridable via `gx2-worker-nice.disable`)
 
 Opt-in / Experimental (off by default, behind `<app_root>/<name>.enable`):
 - `gx2-profile.enable` (diagnostic HZP profiler)
-- `gx2-worker-nice.enable` (pending Phase 4 cold-spawn/traversal qualification)
 - `gx2-mem1-all-cbdb.enable`, `gx2-overlap-defer-flip.enable`, `gx2-opaque-backcull.enable`, `gx2-clear-fog.enable`
+
+## 3. Physical Testing Status & Defect Resolution (2026-12-07)
+
+Evidence source: owner physical Wii U test report + COM7 serial capture `serial-00000001.jsonl` (1,560 records, `2026-12-07T15:12:32Z`).
+
+### Passed on Physical Hardware (Preserved)
+- Loading music stops when Night appears: **PASS**
+- Existing worlds and account remain available (isolated Primary/Experimental roots): **PASS**
+- Nintendo keyboard appears, edits, and confirms text: **PASS**
+- Realm code, world search, and add-server textboxes: **PASS**
+- Keyboard type selection persists: **PASS**
+- Correct controller names and Nintendo glyphs: **PASS**
+- Controller vibration and cancellation: **PASS**
+- Leaving world/server returns to Minecraft menu: **PASS**
+- HOME/resume, save, and clean exit: **PASS**
+
+### Partial / Defects Fixed on `antigravity/functional-fixes` (Awaiting Physical Retest)
+| Priority | Defect | Root Cause & Fix | Verification |
+|---|---|---|---|
+| **P1** | Experimental 6+ min loading (`ui.atlas_decode=384.88s`, `archive_opens=0`) | `horizon-data.bin` `guest_root` was bound to `HorizonWiiU` instead of `HorizonWiiUExperimental`. Rebound via `tools/rebind_cafe_prepared_archive.py`. | `--check --payload-from` verified (`ba7d907b...`, 23,148 entries) |
+| **P2** | Crash exiting during loading (`GX2DrawDone` in `Gx2LoadingPresenter` drop) | `ProcUIDrawDoneRelease()` called `GX2Shutdown()` before presenter drop; `cafe_host.c` also omitted foreground callback registration. Added `gx2_foreground_active` tracking + flanking `PROCUI_CALLBACK_RELEASE` drain. (`d2-gx2-teardown-safety.patch`) | `wiiu/gx2_terrain/tests/buffers.c` PASS, CMake/LTO build PASS |
+| **P3** | Nintendo `swkbd` reopen failed (`result=-7`) | `close_form()` stopped `Calc()`/`Draw*()` before `State::FadeOut` reached `State::Hidden`. Kept `Calc()`/`Draw*()` pumping until `Hidden` + bounded `wait_until_hidden()`. (`d3-swkbd-reopening.patch`) | CMake/LTO build PASS |
+| **P4** | Horizon OSK touch offset | `pad_osk_click` passed `gui_size()` instead of `Ui::ui_space` logical coordinates. Added `Ui::ui_space` + `gui_metrics()` routing. (`d4-osk-touch-mapping.patch`) | `osk::tests` 8/8 PASS |
+| **P5** | Official server exit to Night (`HORIZON_HUD_INVALID`) | `Gx2LoadingPresenter::new_embedded(16_384)` capped HUD vertices at 16,384. Raised initial capacity to 32,768, added dynamic growth up to 262,144 + `hud_views` fallback. (`d5-hud-batch-capacity.patch`) | CMake/LTO build PASS |
+| **P6** | ~23–30s freeze on Game handoff (`SoundRegistry::load` + `rest_loader`) | Moved audio/language prep off main thread (`cafe-audio-prep`) and waited non-blockingly on `rest_loader.ready()` while keeping `LoadingHost`/`ProcUI` responsive. (`d6-nonblocking-game-handoff.patch`) | Cemu `title-menu` PASS (`42s` cold startup, responsive) |
+| **P7a** | F3 FPS frozen in world; Horizon official FPS & graph overlays missing | `CafeGameSession::frame` bypassed `self.fps` and `self.frame_graph.record(...)` updates. (`d7a-cafe-fps-and-graph-overlay.patch`) | Cemu `f3_debug_overlay` PASS (`f3-toggled-tv.png` live FPS/frame/cpu) |
+| **P7b** | In-game debug crosshair missing | `frame.debug_crosshair` was gated in `unsupported_world_passes` (`0x100`). Added `outline` 3-axis debug crosshair rendering. (`d7b-debug-crosshair.patch`) | CMake/LTO build PASS |
+| **P8** | Single-player chunk-generation stuttering (`paired_hz=2.78–4.88`, `redraw_ms=284.7`) | `gx2-worker-nice` adaptive priority guard was opt-in (`gx2-worker-nice.enable`), leaving `STREAM`/`MESH`/`CHUNK_DECODE` at priority 16 competing with `INTEGRATED_TICK`. Enabled by default (`gx2-worker-nice.disable` opt-out). (`d8-default-adaptive-worker-nice.patch`) | Cemu log confirms `worker priority guard enabled (adaptive)` |
+| **Host** | Host test compile errors (`remote_chunks.rs`, `world_loading.rs`) | Gated `pin_chunk_decoder_thread` under `#[cfg(target_os = "cafe")]` and supplied `saved_settings=None` in `mod_terrain` test. (`d9-host-test-compile-fixes.patch`) | `horizon-client --lib --no-run`, `osk::tests` 8/8, `debug_overlay` 13/13, `horizon_wiiu_platform` 29/29, `test_gx2_cemu_*.py` 14/14, `check_public_tree.py` PASS |
+
+### Outstanding Physical Verification
+- Full physical retest of Priorities 1–8 on Wii U hardware (Primary + Experimental).
+- Local multiplayer `MP-01`..`MP-05` qualification on `antigravity/local-multiplayer`.
