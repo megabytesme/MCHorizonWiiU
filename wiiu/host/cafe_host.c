@@ -11,6 +11,7 @@
 #include <sysapp/launch.h>
 #include <vpad/input.h>
 #include <whb/gfx.h>
+#include <whb/sdcard.h>
 #ifdef HORIZON_WIIU_HOSTED
 #include <nn/ac.h>
 #include "gx2_profile.h"
@@ -31,6 +32,7 @@ extern void horizon_wiiu_memory_report_display_surfaces(void);
 extern int32_t horizon_swkbd_is_open(void);
 extern int32_t horizon_swkbd_calc(const void *status);
 extern int32_t horizon_swkbd_draw(uint32_t target);
+extern void horizon_swkbd_shutdown(void);
 extern void horizon_wiiu_audio_claim(void);
 extern void horizon_wiiu_audio_shutdown(void);
 #endif
@@ -311,7 +313,10 @@ int main(int argc, char **argv)
 {
 #ifdef HORIZON_WIIU_HOSTED
    horizon_wiiu_app_entropy_first();
-   horizon_wiiu_init_app_root(argc > 0 && argv ? argv[0] : NULL);
+   const char *argv0 = (argc > 0 && argv) ? argv[0] : NULL;
+   horizon_wiiu_init_app_root(argv0);
+   OSReport("Horizon Wii U startup: argv0=%s app_root=%s\n",
+            argv0 ? argv0 : "<null>", horizon_wiiu_app_root());
    horizon_wiiu_memory_init();
 #else
    (void)argc;
@@ -325,6 +330,7 @@ int main(int argc, char **argv)
    }
 
 #ifdef HORIZON_WIIU_HOSTED
+   WHBMountSdCard();
    horizon_wiiu_memory_report_display_surfaces();
    horizon_gx2_profile_init();
 #endif
@@ -337,6 +343,7 @@ int main(int argc, char **argv)
    shell_trace("view.released");
    finish_system_close();
 #ifdef HORIZON_WIIU_HOSTED
+   horizon_swkbd_shutdown();
    horizon_wiiu_audio_shutdown();
 #endif
    WHBGfxShutdown();

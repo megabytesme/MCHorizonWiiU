@@ -1,0 +1,465 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 66f3c4d..a42d635 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -989,6 +989,8 @@ struct Game<'a> {
+     #[cfg(target_os = "cafe")]
+     cafe_viewport: [u32; 2],
+     #[cfg(target_os = "cafe")]
++    cafe_tv_viewport: [u32; 2],
++    #[cfg(target_os = "cafe")]
+     cafe_performance: cafe::CafePerformance,
+     #[cfg(target_os = "cafe")]
+     cafe_frame_built: bool,
+@@ -10862,6 +10864,8 @@ impl<'a> Game<'a> {
+             #[cfg(target_os = "cafe")]
+             cafe_viewport,
+             #[cfg(target_os = "cafe")]
++            cafe_tv_viewport: [0, 0],
++            #[cfg(target_os = "cafe")]
+             cafe_performance: Default::default(),
+             #[cfg(target_os = "cafe")]
+             cafe_frame_built: false,
+diff --git a/crates/horizon-client/src/game/interface/debug_keys.rs b/crates/horizon-client/src/game/interface/debug_keys.rs
+index 4e0cbc2..7f571f8 100644
+--- a/crates/horizon-client/src/game/interface/debug_keys.rs
++++ b/crates/horizon-client/src/game/interface/debug_keys.rs
+@@ -568,13 +568,18 @@ impl Game<'_> {
+                     DEBUG_CPU.get_or_init(horizon_client::crash::cpu)
+                 )],
+             );
+-            d.group(
+-                "system",
+-                [format!(
+-                    "Display: {}x{} (Nintendo)",
+-                    framebuffer[0], framebuffer[1]
+-                )],
+-            );
++            let display_line = if self.cafe_tv_viewport[0] > 0 && self.cafe_tv_viewport[1] > 0 {
++                format!(
++                    "Display: TV {}x{} / DRC {}x{} (Nintendo)",
++                    self.cafe_tv_viewport[0],
++                    self.cafe_tv_viewport[1],
++                    framebuffer[0],
++                    framebuffer[1]
++                )
++            } else {
++                format!("Display: {}x{} (Nintendo)", framebuffer[0], framebuffer[1])
++            };
++            d.group("system", [display_line]);
+             if self.settings.horizon.dynamic_resolution {
+                 let scale = super::frame_autotune::world_scale(
+                     &self.settings.horizon,
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index ba9825c..988e9e2 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -404,10 +404,11 @@ impl Game<'_> {
+         {
+             if let Some(info) = event_loop.controller_device() {
+                 if self.pad.device.as_ref().is_none_or(|d| d.name != info.name) {
++                    let (vendor, product) = cafe_controller_ids(&info.name);
+                     self.pad.device = Some(Device {
+                         name: info.name,
+-                        vendor: None,
+-                        product: None,
++                        vendor: Some(vendor),
++                        product: Some(product),
+                     });
+                 }
+             } else if self.pad.device.take().is_some() {
+@@ -1087,3 +1088,32 @@ impl Game<'_> {
+         }
+     }
+ }
++
++#[cfg(any(all(not(feature = "controllers"), target_os = "cafe"), test))]
++fn cafe_controller_ids(name: &str) -> (u16, u16) {
++    let product = if name.contains("Pro") {
++        0x0330
++    } else if name.contains("Remote") || name.contains("Classic") {
++        0x0306
++    } else {
++        0x0337
++    };
++    (0x057e, product)
++}
++
++#[cfg(test)]
++mod cafe_device_tests {
++    use super::{GlyphStyle, cafe_controller_ids};
++
++    #[test]
++    fn cafe_controller_uses_nintendo_vendor_and_glyphs() {
++        for name in ["Wii U Gamepad", "Wii U Pro Controller", "Wii Remote"] {
++            let (vendor, product) = cafe_controller_ids(name);
++            assert_eq!(vendor, 0x057e);
++            assert_eq!(
++                GlyphStyle::of_device(Some(vendor), Some(product)),
++                GlyphStyle::Nintendo
++            );
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/world/world_session.rs b/crates/horizon-client/src/game/world/world_session.rs
+index e217222..85ceee0 100644
+--- a/crates/horizon-client/src/game/world/world_session.rs
++++ b/crates/horizon-client/src/game/world/world_session.rs
+@@ -310,7 +310,10 @@ impl Game<'_> {
+         // Mod screens' living scenes go with the world their entities were copied from.
+         self.live_scenes.get_mut().clear();
+         #[cfg(target_os = "cafe")]
+-        if self.cafe_hosted {
++        if cafe_close_world_exits_to_night(
++            self.cafe_hosted,
++            self.options.world.is_some() || self.options.server.is_some(),
++        ) {
+             return self.begin_closing_save(true);
+         }
+         if self.external_server() {
+@@ -377,3 +380,20 @@ mod existing_save_tests {
+         std::fs::remove_dir_all(&root).unwrap();
+     }
+ }
++
++#[cfg(any(target_os = "cafe", test))]
++fn cafe_close_world_exits_to_night(cafe_hosted: bool, launched_direct: bool) -> bool {
++    cafe_hosted && launched_direct
++}
++
++#[cfg(test)]
++mod cafe_exit_tests {
++    use super::cafe_close_world_exits_to_night;
++
++    #[test]
++    fn title_launched_cafe_session_returns_to_title_not_night() {
++        assert!(!cafe_close_world_exits_to_night(true, false));
++        assert!(cafe_close_world_exits_to_night(true, true));
++        assert!(!cafe_close_world_exits_to_night(false, true));
++    }
++}
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index d6e678f..351b38f 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -615,11 +615,12 @@ impl<'resources> CafeLoadingSession<'resources> {
+         let entry_kind = match self.loading.menu.pending.as_ref() {
+             Some(PendingWorldEntry::Local { .. }) => CafeGameEntryKind::LocalWorld,
+             Some(PendingWorldEntry::Server { .. }) => CafeGameEntryKind::RemoteServer,
+-            None if self
+-                .loading
+-                .options
+-                .as_ref()
+-                .is_some_and(|options| options.benchmark.is_some())
++            None if cfg!(target_os = "cafe")
++                || self
++                    .loading
++                    .options
++                    .as_ref()
++                    .is_some_and(|options| options.benchmark.is_some())
+                 || cafe_control_title_requested(
+                     &self.loading.settings,
+                     cfg!(target_os = "cafe"),
+@@ -973,6 +974,12 @@ impl CafeGameSession<'_> {
+         }
+     }
+ 
++    pub fn sync_tv_framebuffer_size(&mut self, size: [u32; 2]) {
++        if !size.contains(&0) {
++            self.game.cafe_tv_viewport = size;
++        }
++    }
++
+     /// Return the title entry this session was handed, even after Game has
+     /// consumed its pending entry while starting the connection or world.
+     pub fn entry_kind(&self) -> CafeGameEntryKind {
+diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs
+index 401c359..6d0f1be 100644
+--- a/crates/horizon-protocol/src/connection.rs
++++ b/crates/horizon-protocol/src/connection.rs
+@@ -175,7 +175,7 @@ fn configure_stream(stream: &TcpStream) -> Result<()> {
+ 
+ impl Connection {
+     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self> {
+-        let addrs: Vec<_> = (host, port)
++        let addrs: Vec<_> = (host.trim_end_matches('.'), port)
+             .to_socket_addrs()
+             .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))?
+             .collect();
+diff --git a/crates/horizon-protocol/src/resolver.rs b/crates/horizon-protocol/src/resolver.rs
+index b565866..6071a22 100644
+--- a/crates/horizon-protocol/src/resolver.rs
++++ b/crates/horizon-protocol/src/resolver.rs
+@@ -16,7 +16,8 @@ pub(crate) struct Resolved {
+ 
+ pub(crate) fn resolve(host: &str, port: u16) -> Result<Resolved> {
+     resolve_with(host, port, srv_redirect, |host, port| {
+-        (host, port)
++        let lookup = socket_lookup_host(host);
++        (lookup, port)
+             .to_socket_addrs()
+             .map(|addrs| addrs.collect())
+             .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))
+@@ -61,6 +62,10 @@ pub fn server_redirect(host: &str, port: u16) -> (String, u16) {
+         .map_or_else(|_| (host.to_owned(), port), |r| (r.host, r.port))
+ }
+ 
++fn socket_lookup_host(host: &str) -> &str {
++    host.trim_end_matches('.')
++}
++
+ fn srv_redirect(name: &str) -> Option<(String, u16)> {
+     dns::query_srv(name, &dns::system_name_servers(), dns::SERVER_TIMEOUT)
+ }
+@@ -193,4 +198,23 @@ mod tests {
+         let (accepted, _) = listener.accept().unwrap();
+         drop((connection, accepted));
+     }
++    #[test]
++    fn socket_lookup_trims_trailing_dot_while_preserving_handshake_host() {
++        assert_eq!(socket_lookup_host("play.playhorizon.dev."), "play.playhorizon.dev");
++        assert_eq!(socket_lookup_host("play.playhorizon.dev"), "play.playhorizon.dev");
++        let resolved = resolve_with(
++            "playhorizon.dev",
++            25565,
++            |_| Some(("play.playhorizon.dev.".into(), 24454)),
++            |host, port| {
++                assert_eq!(socket_lookup_host(host), "play.playhorizon.dev");
++                assert_eq!(port, 24454);
++                Ok(vec!["127.0.0.1:24454".parse().unwrap()])
++            },
++        )
++        .unwrap();
++        assert_eq!(resolved.host, "play.playhorizon.dev.");
++        assert_eq!(resolved.port, 24454);
++    }
++
+ }
+diff --git a/wiiu/loading_app/CMakeLists.txt b/wiiu/loading_app/CMakeLists.txt
+index 5b14774..c2db0cc 100644
+--- a/wiiu/loading_app/CMakeLists.txt
++++ b/wiiu/loading_app/CMakeLists.txt
+@@ -191,6 +191,8 @@ if(NOT HORIZON_WIIU_HOSTED_SHELL)
+    message(FATAL_ERROR "Set HORIZON_WIIU_HOSTED_SHELL to the verified Night source")
+ endif()
+ add_subdirectory("${HORIZON_WIIU_HOSTED_SHELL}" "${CMAKE_CURRENT_BINARY_DIR}/night")
++set(HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU" CACHE STRING "Default SD app directory name")
++target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_DEFAULT_APP_DIR="${HORIZON_WIIU_DEFAULT_APP_DIR}")
+ target_include_directories(horizon_wiiu_loading_app PRIVATE ../audio ../platform/src)
+ if(HORIZON_WIIU_TRACE_VPAD_INPUT)
+    target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_TRACE_VPAD_INPUT=1)
+diff --git a/wiiu/loading_app/main.c b/wiiu/loading_app/main.c
+index 7fb4660..b92621d 100644
+--- a/wiiu/loading_app/main.c
++++ b/wiiu/loading_app/main.c
+@@ -15,6 +15,7 @@ extern const char *horizon_wiiu_app_root(void);
+ extern int32_t horizon_wiiu_app_run(void);
+ extern void horizon_wiiu_memory_init(void);
+ extern void horizon_wiiu_memory_report_display_surfaces(void);
++extern void horizon_swkbd_shutdown(void);
+ 
+ static volatile int32_t sFocused = 1;
+ 
+@@ -53,7 +54,9 @@ int main(int argc, char **argv)
+ {
+    /* This must be the first platform operation: it anchors Cafe std entropy. */
+    horizon_wiiu_app_entropy_first();
+-   horizon_wiiu_init_app_root(argc > 0 && argv ? argv[0] : NULL);
++   const char *argv0 = (argc > 0 && argv) ? argv[0] : NULL;
++   horizon_wiiu_init_app_root(argv0);
++   OSReport("Horizon Wii U startup: argv0=%s app_root=%s\n", argv0 ? argv0 : "<null>", horizon_wiiu_app_root());
+    OSReport("Horizon Wii U startup: entropy ready\n");
+ 
+    OSReport("Horizon Wii U startup: WHBProcInit begin\n");
+@@ -63,7 +66,8 @@ int main(int argc, char **argv)
+    OSReport("Horizon Wii U startup: WHBGfxInit begin\n");
+    if (!WHBGfxInit()) {
+       OSReport("Horizon Wii U: WHBGfxInit failed\n");
+-      WHBProcShutdown();
++      horizon_swkbd_shutdown();
++   WHBProcShutdown();
+       return 3;
+    }
+    OSReport("Horizon Wii U startup: WHBGfxInit complete\n");
+@@ -106,6 +110,7 @@ int main(int argc, char **argv)
+    /* Rust drops the presenter and session streams before returning here. */
+    horizon_wiiu_audio_shutdown();
+    WHBGfxShutdown();
++   horizon_swkbd_shutdown();
+    WHBProcShutdown();
+    return result == 0 ? 0 : 1;
+ }
+diff --git a/wiiu/loading_app/memory.c b/wiiu/loading_app/memory.c
+index cb4a40c..9efc635 100644
+--- a/wiiu/loading_app/memory.c
++++ b/wiiu/loading_app/memory.c
+@@ -2,6 +2,7 @@
+ #include <coreinit/memdefaultheap.h>
+ #include <coreinit/memexpheap.h>
+ #include <coreinit/memheap.h>
++#include <coreinit/memlist.h>
+ #include <gx2/surface.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -9,7 +10,10 @@
+ #include <string.h>
+ #include <whb/gfx.h>
+ 
+-static char s_app_root[256] = "/vol/external01/wiiu/apps/HorizonWiiU";
++#ifndef HORIZON_WIIU_DEFAULT_APP_DIR
++#define HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU"
++#endif
++static char s_app_root[256] = "/vol/external01/wiiu/apps/" HORIZON_WIIU_DEFAULT_APP_DIR;
+ 
+ static bool ascii_ieq_prefix(const char *s, const char *prefix, size_t n)
+ {
+@@ -126,7 +130,23 @@ void horizon_wiiu_memory_init(void)
+     * allocation changes its free count. Do this before workers are started. */
+    void *small = MEMAllocFromDefaultHeapEx(64, 64);
+    if (!small) return;
+-   MEMHeapHandle heap = MEMFindContainHeap(small);
++   MEMHeapHandle top_heap = MEMFindContainHeap(small);
++   MEMHeapHandle heap = top_heap;
++   /* Walk child heaps recursively to find the innermost ExpHeap containing small. */
++   for (int depth = 0; depth < 8 && heap; ++depth) {
++      MEMHeapHandle child = NULL;
++      MEMHeapHandle next_match = NULL;
++      while ((child = (MEMHeapHandle)MEMGetNextListObject(&heap->list, child)) != NULL) {
++         if (child->tag == MEM_EXPANDED_HEAP_TAG &&
++             (uintptr_t)small >= (uintptr_t)child->dataStart &&
++             (uintptr_t)small < (uintptr_t)child->dataEnd) {
++            next_match = child;
++            break;
++         }
++      }
++      if (!next_match) break;
++      heap = next_match;
++   }
+    uint32_t before = 0, during = 0, same_heap = 0;
+    if (heap && heap->tag == MEM_EXPANDED_HEAP_TAG &&
+        (heap->flags & MEM_HEAP_FLAG_USE_LOCK)) {
+@@ -135,7 +155,7 @@ void horizon_wiiu_memory_init(void)
+       void *probe = MEMAllocFromDefaultHeapEx(probe_bytes, 64);
+       if (probe) {
+          during = MEMGetTotalFreeSizeForExpHeap(heap);
+-         same_heap = MEMFindContainHeap(probe) == heap;
++         same_heap = (MEMFindContainHeap(probe) == top_heap || MEMFindContainHeap(probe) == heap);
+          if (same_heap && before >= during && before - during >= probe_bytes)
+             default_heap = heap;
+          MEMFreeToDefaultHeap(probe);
+@@ -237,6 +257,20 @@ void horizon_wiiu_memory_snapshot(uint32_t *heap_span, uint32_t *heap_free,
+          *heap_largest64 = MEMGetAllocatableSizeForExpHeapEx(default_heap, 64);
+       }
+    }
++   if (bulk_heap) {
++      if (!default_heap && heap_span) {
++         *heap_span = BULK_HEAP_BYTES;
++      }
++      if (heap_free) {
++         *heap_free += MEMGetTotalFreeSizeForExpHeap(bulk_heap);
++      }
++      if (heap_largest64) {
++         uint32_t bulk_largest = MEMGetAllocatableSizeForExpHeapEx(bulk_heap, 64);
++         if (bulk_largest > *heap_largest64) {
++            *heap_largest64 = bulk_largest;
++         }
++      }
++   }
+    MEMHeapHandle mem1 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1);
+    if (mem1 && mem1_free) {
+       *mem1_free = MEMGetTotalFreeSizeForExpHeap(mem1);
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index 42defd9..55d1c52 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -552,6 +552,10 @@ impl<'a> LoadingHost<'a> {
+         // layout when WHB cannot report dimensions.
+         horizon_client::presentation::resize(self.presenter, 0, 0);
+         game.sync_framebuffer_size(self.presenter.layout_viewport());
++        let mut dimensions = [0u32; 4];
++        if unsafe { horizon_loading_host_dimensions(dimensions.as_mut_ptr()) } == 0 {
++            game.sync_tv_framebuffer_size([dimensions[0], dimensions[1]]);
++        }
+     }
+ 
+     fn dispatch_event(
+diff --git a/wiiu/loading_host/swkbd_bridge.cpp b/wiiu/loading_host/swkbd_bridge.cpp
+index 5608d61..faeda95 100644
+--- a/wiiu/loading_host/swkbd_bridge.cpp
++++ b/wiiu/loading_host/swkbd_bridge.cpp
+@@ -156,6 +156,7 @@ static int32_t request(const uint16_t *initial_text, int32_t max_utf16_units,
+ 
+    if (!s_created) {
+       FSInit();
++      std::memset(&s_fs_client, 0, sizeof(s_fs_client));
+       if (FSAddClient(&s_fs_client, FS_ERROR_FLAG_NONE) != FS_STATUS_OK) {
+          return -3;
+       }
+@@ -174,7 +175,10 @@ static int32_t request(const uint16_t *initial_text, int32_t max_utf16_units,
+          s_fs_client_registered = false;
+          return -5;
+       }
+-      nn::swkbd::CreateArg create_args;
++      std::memset(s_work_memory, 0, s_work_memory_size);
++      OSReport("Horizon Cafe swkbd Create: work_memory_size=%u\n",
++               (unsigned)s_work_memory_size);
++      nn::swkbd::CreateArg create_args{};
+       create_args.workMemory = s_work_memory;
+       create_args.regionType = nn::swkbd::RegionType::Europe;
+       create_args.fsClient = &s_fs_client;
+@@ -417,21 +421,9 @@ extern "C" void horizon_swkbd_set_gpu_drain(HorizonSwkbdGpuDrainFn fn) {
+ 
+ extern "C" void horizon_swkbd_close(void) {
+    close_form();
+-   if (s_created) {
+-      nn::swkbd::Destroy();
+-      s_created = false;
+-   }
+-   if (s_fs_client_registered) {
+-      FSDelClient(&s_fs_client, FS_ERROR_FLAG_NONE);
+-      s_fs_client_registered = false;
+-   }
+    if (s_private) {
+-      if (s_work_memory) clear_bytes(s_work_memory, s_work_memory_size);
+       clear_bytes(s_result, sizeof(s_result));
+    }
+-   free(s_work_memory);
+-   s_work_memory = nullptr;
+-   s_work_memory_size = 0;
+    s_result_state = ResultState::None;
+    s_result_length = 0;
+    s_have_last_vpad = false;
+@@ -439,3 +431,21 @@ extern "C" void horizon_swkbd_close(void) {
+    s_result[0] = '\0';
+    s_initial_text[0] = 0;
+ }
++
++extern "C" void horizon_swkbd_shutdown(void) {
++   horizon_swkbd_close();
++   if (s_created) {
++      nn::swkbd::Destroy();
++      s_created = false;
++   }
++   if (s_fs_client_registered) {
++      FSDelClient(&s_fs_client, FS_ERROR_FLAG_NONE);
++      s_fs_client_registered = false;
++   }
++   if (s_work_memory) {
++      clear_bytes(s_work_memory, s_work_memory_size);
++      free(s_work_memory);
++      s_work_memory = nullptr;
++      s_work_memory_size = 0;
++   }
++}
+diff --git a/wiiu/loading_host/swkbd_bridge.h b/wiiu/loading_host/swkbd_bridge.h
+index 376583f..d0c78bd 100644
+--- a/wiiu/loading_host/swkbd_bridge.h
++++ b/wiiu/loading_host/swkbd_bridge.h
+@@ -24,6 +24,7 @@ int32_t horizon_swkbd_draw(uint32_t target);
+ int32_t horizon_swkbd_take_result(char *utf8, size_t capacity,
+                                   size_t *length);
+ void horizon_swkbd_close(void);
++void horizon_swkbd_shutdown(void);
+ typedef void (*HorizonSwkbdGpuDrainFn)(void);
+ void horizon_swkbd_set_gpu_drain(HorizonSwkbdGpuDrainFn fn);
+ 
