@@ -1,0 +1,738 @@
+diff --git a/wiiu/platform/src/lib.rs b/wiiu/platform/src/lib.rs
+index 30ddc99..69eddf1 100644
+--- a/wiiu/platform/src/lib.rs
++++ b/wiiu/platform/src/lib.rs
+@@ -718,14 +718,24 @@ impl Default for ControllerSnapshot {
+ }
+ 
+ impl ControllerSnapshot {
+-    pub fn active_info(&self) -> Option<&ControllerInfo> {
+-        let info = match self.active_slot {
++    pub fn info_for_slot(&self, slot: u8) -> Option<&ControllerInfo> {
++        let info = match slot {
+             SLOT_GAMEPAD => &self.gamepad,
+-            slot @ 1..=4 => &self.kpad[usize::from(slot - 1)],
++            s @ 1..=4 => &self.kpad[usize::from(s - 1)],
+             _ => return None,
+         };
+         (info.connected != 0).then_some(info)
+     }
++
++    pub fn kpad_info(&self, channel: u8) -> Option<&ControllerInfo> {
++        let idx = usize::from(channel);
++        let info = self.kpad.get(idx)?;
++        (info.connected != 0).then_some(info)
++    }
++
++    pub fn active_info(&self) -> Option<&ControllerInfo> {
++        self.info_for_slot(self.active_slot)
++    }
+ }
+ 
+ const _: () = {
+@@ -784,3 +794,410 @@ pub fn rumble_stop_all() {
+         horizon_wiiu_rumble_stop_all();
+     }
+ }
++
++pub const KPAD_SAMPLE_CAPACITY: usize = 16;
++pub const KPAD_HISTORY_CAPACITY: usize = KPAD_SAMPLE_CAPACITY * 3;
++
++pub const KPAD_BTN_SOUTH: u32 = 1 << 0;
++pub const KPAD_BTN_EAST: u32 = 1 << 1;
++pub const KPAD_BTN_WEST: u32 = 1 << 2;
++pub const KPAD_BTN_NORTH: u32 = 1 << 3;
++pub const KPAD_BTN_LEFT_BUMPER: u32 = 1 << 4;
++pub const KPAD_BTN_RIGHT_BUMPER: u32 = 1 << 5;
++pub const KPAD_BTN_SELECT: u32 = 1 << 6;
++pub const KPAD_BTN_START: u32 = 1 << 7;
++pub const KPAD_BTN_LEFT_STICK: u32 = 1 << 8;
++pub const KPAD_BTN_RIGHT_STICK: u32 = 1 << 9;
++pub const KPAD_BTN_DPAD_UP: u32 = 1 << 10;
++pub const KPAD_BTN_DPAD_DOWN: u32 = 1 << 11;
++pub const KPAD_BTN_DPAD_LEFT: u32 = 1 << 12;
++pub const KPAD_BTN_DPAD_RIGHT: u32 = 1 << 13;
++pub const KPAD_BTN_ZL: u32 = 1 << 14;
++pub const KPAD_BTN_ZR: u32 = 1 << 15;
++
++pub const KPAD_READ_OK: i32 = 1;
++pub const KPAD_READ_NO_SAMPLES: i32 = 0;
++pub const KPAD_READ_DISCONNECTED: i32 = -2;
++pub const KPAD_READ_ERROR: i32 = -3;
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct KpadSample {
++    pub buttons: u32,
++    pub left_x: f32,
++    pub left_y: f32,
++    pub right_x: f32,
++    pub right_y: f32,
++    pub trigger_l: f32,
++    pub trigger_r: f32,
++    pub connected: u8,
++    pub kind: u8,
++    pub channel: u8,
++    pub reserved: u8,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct KpadBatch {
++    pub latest: KpadSample,
++    pub transition_count: u32,
++    pub transitions: [u32; KPAD_HISTORY_CAPACITY],
++}
++
++impl Default for KpadBatch {
++    fn default() -> Self {
++        Self {
++            latest: KpadSample::default(),
++            transition_count: 0,
++            transitions: [0; KPAD_HISTORY_CAPACITY],
++        }
++    }
++}
++
++const _: () = {
++    assert!(std::mem::size_of::<KpadSample>() == 32);
++    assert!(std::mem::size_of::<KpadBatch>() == 228);
++};
++
++#[cfg(all(feature = "cafe", target_arch = "powerpc"))]
++unsafe extern "C" {
++    fn horizon_wiiu_kpad_read(channel: u8, batch: *mut KpadBatch) -> i32;
++    fn horizon_wiiu_kpad_reset_channel(channel: u8);
++}
++
++/// Convert a normalized `KpadSample` into Horizon's `PadState`.
++pub fn kpad_pad_state(sample: KpadSample) -> PadState {
++    let mut state = PadState {
++        left: [sample.left_x, sample.left_y],
++        right: [sample.right_x, sample.right_y],
++        triggers: [
++            sample.trigger_l.clamp(0.0, 1.0),
++            sample.trigger_r.clamp(0.0, 1.0),
++        ],
++        ..PadState::default()
++    };
++    for (mask, button) in [
++        (KPAD_BTN_SOUTH, Button::South),
++        (KPAD_BTN_EAST, Button::East),
++        (KPAD_BTN_WEST, Button::West),
++        (KPAD_BTN_NORTH, Button::North),
++        (KPAD_BTN_LEFT_BUMPER, Button::LeftBumper),
++        (KPAD_BTN_RIGHT_BUMPER, Button::RightBumper),
++        (KPAD_BTN_SELECT, Button::Select),
++        (KPAD_BTN_START, Button::Start),
++        (KPAD_BTN_LEFT_STICK, Button::LeftStick),
++        (KPAD_BTN_RIGHT_STICK, Button::RightStick),
++        (KPAD_BTN_DPAD_UP, Button::DPadUp),
++        (KPAD_BTN_DPAD_DOWN, Button::DPadDown),
++        (KPAD_BTN_DPAD_LEFT, Button::DPadLeft),
++        (KPAD_BTN_DPAD_RIGHT, Button::DPadRight),
++    ] {
++        state.set(button, sample.buttons & mask != 0);
++    }
++    state
++}
++
++/// Rebuild a queued KPAD transition state while keeping the newest poll's sticks.
++pub fn kpad_pad_state_with_button_mask(latest: KpadSample, buttons: u32) -> PadState {
++    kpad_pad_state(KpadSample {
++        buttons,
++        trigger_l: if buttons & KPAD_BTN_ZL != 0 { 1.0 } else { 0.0 },
++        trigger_r: if buttons & KPAD_BTN_ZR != 0 { 1.0 } else { 0.0 },
++        ..latest
++    })
++}
++
++/// Outcome of polling one external KPAD channel (0..3).
++#[derive(Clone, Copy, Debug)]
++pub struct KpadPollOutput {
++    pub pad: PadState,
++    pub fresh_sample: bool,
++    pub connected: bool,
++    pub transition_count: usize,
++    pub transitions: [u32; KPAD_HISTORY_CAPACITY],
++    pub latest: KpadSample,
++}
++
++impl Default for KpadPollOutput {
++    fn default() -> Self {
++        Self {
++            pad: PadState::default(),
++            fresh_sample: false,
++            connected: false,
++            transition_count: 0,
++            transitions: [0; KPAD_HISTORY_CAPACITY],
++            latest: KpadSample::default(),
++        }
++    }
++}
++
++/// Retained state for a single external KPAD channel (0..3).
++#[derive(Clone, Copy, Debug, Default)]
++pub struct KpadChannelState {
++    channel: u8,
++    connected: bool,
++    latest: KpadSample,
++    pad: PadState,
++    blocked_until_neutral: bool,
++}
++
++impl KpadChannelState {
++    pub const fn new(channel: u8) -> Self {
++        Self {
++            channel,
++            connected: false,
++            latest: KpadSample {
++                buttons: 0,
++                left_x: 0.0,
++                left_y: 0.0,
++                right_x: 0.0,
++                right_y: 0.0,
++                trigger_l: 0.0,
++                trigger_r: 0.0,
++                connected: 0,
++                kind: CONTROLLER_NONE,
++                channel,
++                reserved: 0,
++            },
++            pad: PadState {
++                buttons: 0,
++                left: [0.0, 0.0],
++                right: [0.0, 0.0],
++                triggers: [0.0, 0.0],
++            },
++            blocked_until_neutral: false,
++        }
++    }
++
++    pub fn channel(&self) -> u8 {
++        self.channel
++    }
++
++    /// Physical rumble/controller slot for this KPAD channel (1..=4, never GamePad slot 0).
++    pub fn slot(&self) -> u8 {
++        self.channel.saturating_add(1)
++    }
++
++    pub fn connected(&self) -> bool {
++        self.connected
++    }
++
++    pub fn block_until_neutral(&mut self) {
++        self.blocked_until_neutral = true;
++    }
++
++    pub fn reset(&mut self) -> PadState {
++        self.connected = false;
++        self.latest = KpadSample {
++            channel: self.channel,
++            ..KpadSample::default()
++        };
++        self.pad = PadState::default();
++        self.blocked_until_neutral = true;
++        #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
++        unsafe {
++            horizon_wiiu_kpad_reset_channel(self.channel);
++        }
++        self.pad
++    }
++
++    pub fn apply_poll_result(&mut self, status: i32, batch: KpadBatch) -> KpadPollOutput {
++        match status {
++            KPAD_READ_OK => {
++                self.connected = true;
++                self.latest = batch.latest;
++                let raw_pad = kpad_pad_state(batch.latest);
++                rearm_on_fresh_neutral(&mut self.blocked_until_neutral, true, raw_pad);
++                if self.blocked_until_neutral {
++                    self.pad = PadState::default();
++                    return KpadPollOutput {
++                        pad: self.pad,
++                        fresh_sample: true,
++                        connected: true,
++                        transition_count: 0,
++                        transitions: [0; KPAD_HISTORY_CAPACITY],
++                        latest: self.latest,
++                    };
++                }
++                self.pad = raw_pad;
++                let count = (batch.transition_count as usize).min(KPAD_HISTORY_CAPACITY);
++                KpadPollOutput {
++                    pad: self.pad,
++                    fresh_sample: true,
++                    connected: true,
++                    transition_count: count,
++                    transitions: batch.transitions,
++                    latest: self.latest,
++                }
++            }
++            KPAD_READ_NO_SAMPLES => KpadPollOutput {
++                pad: if self.blocked_until_neutral {
++                    PadState::default()
++                } else {
++                    self.pad
++                },
++                fresh_sample: false,
++                connected: self.connected,
++                transition_count: 0,
++                transitions: [0; KPAD_HISTORY_CAPACITY],
++                latest: self.latest,
++            },
++            _ => {
++                self.reset();
++                KpadPollOutput::default()
++            }
++        }
++    }
++
++    pub fn poll(&mut self) -> KpadPollOutput {
++        #[cfg(all(feature = "cafe", target_arch = "powerpc"))]
++        {
++            let mut batch = KpadBatch::default();
++            let status = unsafe { horizon_wiiu_kpad_read(self.channel, &mut batch) };
++            self.apply_poll_result(status, batch)
++        }
++        #[cfg(not(all(feature = "cafe", target_arch = "powerpc")))]
++        {
++            KpadPollOutput::default()
++        }
++    }
++}
++
++/// Independent poll bank for all four external Wii U KPAD channels (0..3).
++/// GamePad (`VPAD_CHAN_0`) is never managed here.
++#[derive(Clone, Copy, Debug)]
++pub struct KpadBank {
++    pub channels: [KpadChannelState; KPAD_CHANNELS],
++}
++
++impl Default for KpadBank {
++    fn default() -> Self {
++        Self {
++            channels: [
++                KpadChannelState::new(0),
++                KpadChannelState::new(1),
++                KpadChannelState::new(2),
++                KpadChannelState::new(3),
++            ],
++        }
++    }
++}
++
++impl KpadBank {
++    pub fn poll_all(&mut self) -> [KpadPollOutput; KPAD_CHANNELS] {
++        [
++            self.channels[0].poll(),
++            self.channels[1].poll(),
++            self.channels[2].poll(),
++            self.channels[3].poll(),
++        ]
++    }
++
++    pub fn reset_all(&mut self) {
++        for ch in &mut self.channels {
++            ch.reset();
++        }
++    }
++}
++
++#[cfg(test)]
++mod kpad_tests {
++    use super::*;
++
++    #[test]
++    fn kpad_pro_sample_maps_buttons_sticks_and_triggers() {
++        let sample = KpadSample {
++            buttons: KPAD_BTN_SOUTH
++                | KPAD_BTN_EAST
++                | KPAD_BTN_START
++                | KPAD_BTN_LEFT_STICK
++                | KPAD_BTN_ZL
++                | KPAD_BTN_ZR,
++            left_x: -0.5,
++            left_y: 0.75,
++            right_x: 0.25,
++            right_y: -0.9,
++            trigger_l: 1.0,
++            trigger_r: 0.6,
++            connected: 1,
++            kind: CONTROLLER_PRO_CONTROLLER,
++            channel: 2,
++            reserved: 0,
++        };
++        let pad = kpad_pad_state(sample);
++        assert!(pad.held(Button::South));
++        assert!(pad.held(Button::East));
++        assert!(pad.held(Button::Start));
++        assert!(pad.held(Button::LeftStick));
++        assert!(!pad.held(Button::North));
++        assert_eq!(pad.left, [-0.5, 0.75]);
++        assert_eq!(pad.right, [0.25, -0.9]);
++        assert_eq!(pad.triggers, [1.0, 0.6]);
++    }
++
++    #[test]
++    fn kpad_channel_blocks_until_neutral_after_disconnect_or_join() {
++        let mut ch = KpadChannelState::new(1);
++        assert_eq!(ch.slot(), 2);
++        ch.block_until_neutral();
++
++        let mut held = KpadBatch::default();
++        held.latest = KpadSample {
++            buttons: KPAD_BTN_EAST,
++            connected: 1,
++            kind: CONTROLLER_PRO_CONTROLLER,
++            channel: 1,
++            ..Default::default()
++        };
++        held.transition_count = 1;
++        held.transitions[0] = KPAD_BTN_EAST;
++
++        let blocked_out = ch.apply_poll_result(KPAD_READ_OK, held);
++        assert!(blocked_out.connected);
++        assert_eq!(blocked_out.pad.buttons, 0);
++        assert_eq!(blocked_out.transition_count, 0);
++
++        let neutral = KpadBatch {
++            latest: KpadSample {
++                connected: 1,
++                kind: CONTROLLER_PRO_CONTROLLER,
++                channel: 1,
++                ..Default::default()
++            },
++            ..Default::default()
++        };
++        let rearmed = ch.apply_poll_result(KPAD_READ_OK, neutral);
++        assert!(rearmed.connected);
++        assert_eq!(rearmed.pad.buttons, 0);
++
++        let active = ch.apply_poll_result(KPAD_READ_OK, held);
++        assert!(active.pad.held(Button::East));
++        assert_eq!(active.transition_count, 1);
++
++        let dropped = ch.apply_poll_result(KPAD_READ_DISCONNECTED, KpadBatch::default());
++        assert!(!dropped.connected);
++        assert_eq!(dropped.pad.buttons, 0);
++    }
++
++    #[test]
++    fn controller_snapshot_keeps_gamepad_and_kpad_slots_distinct() {
++        let mut snap = ControllerSnapshot::default();
++        snap.gamepad.connected = 1;
++        snap.gamepad.kind = CONTROLLER_GAMEPAD;
++        snap.gamepad.name[..13].copy_from_slice(b"Wii U GamePad");
++        snap.kpad[0].connected = 1;
++        snap.kpad[0].kind = CONTROLLER_PRO_CONTROLLER;
++        snap.kpad[0].channel = 0;
++        snap.kpad[0].name[..27].copy_from_slice(b"Wii U Pro Controller (Ch 1)");
++        snap.kpad[3].connected = 1;
++        snap.kpad[3].kind = CONTROLLER_CLASSIC_CONTROLLER;
++        snap.kpad[3].channel = 3;
++        snap.kpad[3].name[..25].copy_from_slice(b"Classic Controller (Ch 4)");
++
++        assert_eq!(snap.info_for_slot(SLOT_GAMEPAD).unwrap().label(), "Wii U GamePad");
++        assert_eq!(snap.info_for_slot(1).unwrap().label(), "Wii U Pro Controller (Ch 1)");
++        assert!(snap.info_for_slot(2).is_none());
++        assert_eq!(snap.info_for_slot(4).unwrap().label(), "Classic Controller (Ch 4)");
++        assert_eq!(snap.kpad_info(3).unwrap().label(), "Classic Controller (Ch 4)");
++    }
++}
+diff --git a/wiiu/platform/src/vpad_bridge.c b/wiiu/platform/src/vpad_bridge.c
+index ab84fd1..47f2e25 100644
+--- a/wiiu/platform/src/vpad_bridge.c
++++ b/wiiu/platform/src/vpad_bridge.c
+@@ -412,3 +412,227 @@ horizon_wiiu_controllers_poll(HorizonWiiuControllerSnapshot *out)
+       *out = controller_snapshot;
+    }
+ }
++
++static uint8_t kpad_mode_initialized[HORIZON_WIIU_KPAD_CHANNELS];
++static uint8_t kpad_have_baseline[HORIZON_WIIU_KPAD_CHANNELS];
++static uint32_t kpad_last_hold[HORIZON_WIIU_KPAD_CHANNELS];
++
++static uint32_t
++map_pro_buttons(uint32_t raw)
++{
++   uint32_t out = 0;
++   if (raw & WPAD_PRO_BUTTON_B) out |= HORIZON_KPAD_BTN_SOUTH;
++   if (raw & WPAD_PRO_BUTTON_A) out |= HORIZON_KPAD_BTN_EAST;
++   if (raw & WPAD_PRO_BUTTON_Y) out |= HORIZON_KPAD_BTN_WEST;
++   if (raw & WPAD_PRO_BUTTON_X) out |= HORIZON_KPAD_BTN_NORTH;
++   if (raw & WPAD_PRO_BUTTON_L) out |= HORIZON_KPAD_BTN_LEFT_BUMPER;
++   if (raw & WPAD_PRO_BUTTON_R) out |= HORIZON_KPAD_BTN_RIGHT_BUMPER;
++   if (raw & WPAD_PRO_BUTTON_MINUS) out |= HORIZON_KPAD_BTN_SELECT;
++   if (raw & WPAD_PRO_BUTTON_PLUS) out |= HORIZON_KPAD_BTN_START;
++   if (raw & WPAD_PRO_BUTTON_STICK_L) out |= HORIZON_KPAD_BTN_LEFT_STICK;
++   if (raw & WPAD_PRO_BUTTON_STICK_R) out |= HORIZON_KPAD_BTN_RIGHT_STICK;
++   if (raw & WPAD_PRO_BUTTON_UP) out |= HORIZON_KPAD_BTN_DPAD_UP;
++   if (raw & WPAD_PRO_BUTTON_DOWN) out |= HORIZON_KPAD_BTN_DPAD_DOWN;
++   if (raw & WPAD_PRO_BUTTON_LEFT) out |= HORIZON_KPAD_BTN_DPAD_LEFT;
++   if (raw & WPAD_PRO_BUTTON_RIGHT) out |= HORIZON_KPAD_BTN_DPAD_RIGHT;
++   if (raw & WPAD_PRO_BUTTON_ZL) out |= HORIZON_KPAD_BTN_ZL;
++   if (raw & WPAD_PRO_BUTTON_ZR) out |= HORIZON_KPAD_BTN_ZR;
++   return out;
++}
++
++static uint32_t
++map_classic_buttons(uint32_t raw)
++{
++   uint32_t out = 0;
++   if (raw & WPAD_CLASSIC_BUTTON_B) out |= HORIZON_KPAD_BTN_SOUTH;
++   if (raw & WPAD_CLASSIC_BUTTON_A) out |= HORIZON_KPAD_BTN_EAST;
++   if (raw & WPAD_CLASSIC_BUTTON_Y) out |= HORIZON_KPAD_BTN_WEST;
++   if (raw & WPAD_CLASSIC_BUTTON_X) out |= HORIZON_KPAD_BTN_NORTH;
++   if (raw & WPAD_CLASSIC_BUTTON_L) out |= HORIZON_KPAD_BTN_LEFT_BUMPER;
++   if (raw & WPAD_CLASSIC_BUTTON_R) out |= HORIZON_KPAD_BTN_RIGHT_BUMPER;
++   if (raw & WPAD_CLASSIC_BUTTON_MINUS) out |= HORIZON_KPAD_BTN_SELECT;
++   if (raw & WPAD_CLASSIC_BUTTON_PLUS) out |= HORIZON_KPAD_BTN_START;
++   if (raw & WPAD_CLASSIC_BUTTON_UP) out |= HORIZON_KPAD_BTN_DPAD_UP;
++   if (raw & WPAD_CLASSIC_BUTTON_DOWN) out |= HORIZON_KPAD_BTN_DPAD_DOWN;
++   if (raw & WPAD_CLASSIC_BUTTON_LEFT) out |= HORIZON_KPAD_BTN_DPAD_LEFT;
++   if (raw & WPAD_CLASSIC_BUTTON_RIGHT) out |= HORIZON_KPAD_BTN_DPAD_RIGHT;
++   if (raw & WPAD_CLASSIC_BUTTON_ZL) out |= HORIZON_KPAD_BTN_ZL;
++   if (raw & WPAD_CLASSIC_BUTTON_ZR) out |= HORIZON_KPAD_BTN_ZR;
++   return out;
++}
++
++static uint32_t
++map_nunchuk_buttons(uint32_t wpad_raw, uint32_t nunchuk_raw)
++{
++   uint32_t out = 0;
++   if (wpad_raw & WPAD_BUTTON_B) out |= HORIZON_KPAD_BTN_SOUTH;
++   if (wpad_raw & WPAD_BUTTON_A) out |= HORIZON_KPAD_BTN_EAST;
++   if (wpad_raw & WPAD_BUTTON_1) out |= HORIZON_KPAD_BTN_WEST;
++   if (wpad_raw & WPAD_BUTTON_2) out |= HORIZON_KPAD_BTN_NORTH;
++   if (wpad_raw & WPAD_BUTTON_MINUS) out |= HORIZON_KPAD_BTN_SELECT;
++   if (wpad_raw & WPAD_BUTTON_PLUS) out |= HORIZON_KPAD_BTN_START;
++   if (wpad_raw & WPAD_BUTTON_UP) out |= HORIZON_KPAD_BTN_DPAD_UP;
++   if (wpad_raw & WPAD_BUTTON_DOWN) out |= HORIZON_KPAD_BTN_DPAD_DOWN;
++   if (wpad_raw & WPAD_BUTTON_LEFT) out |= HORIZON_KPAD_BTN_DPAD_LEFT;
++   if (wpad_raw & WPAD_BUTTON_RIGHT) out |= HORIZON_KPAD_BTN_DPAD_RIGHT;
++   if ((nunchuk_raw & WPAD_NUNCHUK_BUTTON_Z) || (wpad_raw & WPAD_BUTTON_Z)) {
++      out |= HORIZON_KPAD_BTN_ZL;
++   }
++   if ((nunchuk_raw & WPAD_NUNCHUK_BUTTON_C) || (wpad_raw & WPAD_BUTTON_C)) {
++      out |= HORIZON_KPAD_BTN_ZR;
++   }
++   return out;
++}
++
++static uint32_t
++map_core_buttons(uint32_t raw)
++{
++   uint32_t out = 0;
++   /* Sideways Wii Remote layout (buttons 1/2 on right, D-pad on left). */
++   if (raw & WPAD_BUTTON_2) out |= HORIZON_KPAD_BTN_SOUTH;
++   if (raw & WPAD_BUTTON_1) out |= HORIZON_KPAD_BTN_EAST;
++   if (raw & WPAD_BUTTON_A) out |= HORIZON_KPAD_BTN_WEST;
++   if (raw & WPAD_BUTTON_B) out |= HORIZON_KPAD_BTN_NORTH;
++   if (raw & WPAD_BUTTON_MINUS) out |= HORIZON_KPAD_BTN_SELECT;
++   if (raw & WPAD_BUTTON_PLUS) out |= HORIZON_KPAD_BTN_START;
++   if (raw & WPAD_BUTTON_RIGHT) out |= HORIZON_KPAD_BTN_DPAD_UP;
++   if (raw & WPAD_BUTTON_LEFT) out |= HORIZON_KPAD_BTN_DPAD_DOWN;
++   if (raw & WPAD_BUTTON_UP) out |= HORIZON_KPAD_BTN_DPAD_LEFT;
++   if (raw & WPAD_BUTTON_DOWN) out |= HORIZON_KPAD_BTN_DPAD_RIGHT;
++   return out;
++}
++
++static void
++extract_kpad_button_sample(const KPADStatus *st, HorizonVpadButtonSample *out)
++{
++   switch ((WPADExtensionType)st->extensionType) {
++      case WPAD_EXT_PRO_CONTROLLER:
++         out->hold = map_pro_buttons(st->pro.hold);
++         out->trigger = map_pro_buttons(st->pro.trigger);
++         out->release = map_pro_buttons(st->pro.release);
++         break;
++      case WPAD_EXT_CLASSIC:
++      case WPAD_EXT_MPLUS_CLASSIC:
++         out->hold = map_classic_buttons(st->classic.hold);
++         out->trigger = map_classic_buttons(st->classic.trigger);
++         out->release = map_classic_buttons(st->classic.release);
++         break;
++      case WPAD_EXT_NUNCHUK:
++      case WPAD_EXT_MPLUS_NUNCHUK:
++         out->hold = map_nunchuk_buttons(st->hold, st->nunchuk.hold);
++         out->trigger = map_nunchuk_buttons(st->trigger, st->nunchuk.trigger);
++         out->release = map_nunchuk_buttons(st->release, st->nunchuk.release);
++         break;
++      case WPAD_EXT_CORE:
++      case WPAD_EXT_MPLUS:
++      default:
++         out->hold = map_core_buttons(st->hold);
++         out->trigger = map_core_buttons(st->trigger);
++         out->release = map_core_buttons(st->release);
++         break;
++   }
++}
++
++void
++horizon_wiiu_kpad_reset_channel(uint8_t channel)
++{
++   if (channel >= HORIZON_WIIU_KPAD_CHANNELS) {
++      return;
++   }
++   kpad_have_baseline[channel] = 0;
++   kpad_last_hold[channel] = 0;
++   kpad_mode_initialized[channel] = 0;
++}
++
++int32_t
++horizon_wiiu_kpad_read(uint8_t channel, HorizonKpadBatch *batch)
++{
++   if (channel >= HORIZON_WIIU_KPAD_CHANNELS || !batch) {
++      return HORIZON_KPAD_READ_ERROR;
++   }
++   if (!kpad_initialized) {
++      KPADInit();
++      kpad_initialized = 1;
++   }
++   if (!kpad_mode_initialized[channel]) {
++      KPADSetButtonProcMode((KPADChan)channel, KPAD_BUTTON_PROC_MODE_TIGHT);
++      kpad_mode_initialized[channel] = 1;
++   }
++
++   KPADStatus statuses[HORIZON_KPAD_SAMPLE_CAPACITY];
++   KPADError error = KPAD_ERROR_OK;
++   int32_t count = KPADReadEx((KPADChan)channel, statuses,
++                              HORIZON_KPAD_SAMPLE_CAPACITY, &error);
++   if (error == KPAD_ERROR_NO_SAMPLES || error == KPAD_ERROR_BUSY) {
++      return HORIZON_KPAD_READ_NO_SAMPLES;
++   }
++   if (error == KPAD_ERROR_INVALID_CONTROLLER) {
++      horizon_wiiu_kpad_reset_channel(channel);
++      horizon_wiiu_rumble_stop_slot((uint8_t)(channel + 1u));
++      return HORIZON_KPAD_READ_DISCONNECTED;
++   }
++   if (error != KPAD_ERROR_OK) {
++      horizon_wiiu_kpad_reset_channel(channel);
++      horizon_wiiu_rumble_stop_slot((uint8_t)(channel + 1u));
++      return HORIZON_KPAD_READ_ERROR;
++   }
++   if (count <= 0) {
++      return HORIZON_KPAD_READ_NO_SAMPLES;
++   }
++   if (count > HORIZON_KPAD_SAMPLE_CAPACITY) {
++      count = HORIZON_KPAD_SAMPLE_CAPACITY;
++   }
++
++   HorizonVpadButtonSample button_samples[HORIZON_KPAD_SAMPLE_CAPACITY];
++   for (int32_t i = 0; i < count; ++i) {
++      extract_kpad_button_sample(&statuses[i], &button_samples[i]);
++   }
++   batch->transition_count = horizon_vpad_collect_button_history(
++      button_samples, (uint32_t)count,
++      kpad_have_baseline[channel] ? kpad_last_hold[channel] : 0u,
++      batch->transitions, HORIZON_KPAD_HISTORY_CAPACITY);
++   kpad_last_hold[channel] = button_samples[0].hold;
++   kpad_have_baseline[channel] = 1;
++
++   const KPADStatus *latest = &statuses[0];
++   memset(&batch->latest, 0, sizeof(batch->latest));
++   batch->latest.buttons = button_samples[0].hold;
++   batch->latest.connected = 1;
++   batch->latest.channel = channel;
++
++   char unused_name[48];
++   batch->latest.kind = kpad_kind_from_ext((WPADExtensionType)latest->extensionType,
++                                           channel, unused_name, sizeof(unused_name));
++
++   switch ((WPADExtensionType)latest->extensionType) {
++      case WPAD_EXT_PRO_CONTROLLER:
++         batch->latest.left_x = latest->pro.leftStick.x;
++         batch->latest.left_y = latest->pro.leftStick.y;
++         batch->latest.right_x = latest->pro.rightStick.x;
++         batch->latest.right_y = latest->pro.rightStick.y;
++         batch->latest.trigger_l = (batch->latest.buttons & HORIZON_KPAD_BTN_ZL) ? 1.0f : 0.0f;
++         batch->latest.trigger_r = (batch->latest.buttons & HORIZON_KPAD_BTN_ZR) ? 1.0f : 0.0f;
++         break;
++      case WPAD_EXT_CLASSIC:
++      case WPAD_EXT_MPLUS_CLASSIC:
++         batch->latest.left_x = latest->classic.leftStick.x;
++         batch->latest.left_y = latest->classic.leftStick.y;
++         batch->latest.right_x = latest->classic.rightStick.x;
++         batch->latest.right_y = latest->classic.rightStick.y;
++         batch->latest.trigger_l = (batch->latest.buttons & HORIZON_KPAD_BTN_ZL)
++            ? 1.0f : latest->classic.leftTrigger;
++         batch->latest.trigger_r = (batch->latest.buttons & HORIZON_KPAD_BTN_ZR)
++            ? 1.0f : latest->classic.rightTrigger;
++         break;
++      case WPAD_EXT_NUNCHUK:
++      case WPAD_EXT_MPLUS_NUNCHUK:
++         batch->latest.left_x = latest->nunchuk.stick.x;
++         batch->latest.left_y = latest->nunchuk.stick.y;
++         batch->latest.trigger_l = (batch->latest.buttons & HORIZON_KPAD_BTN_ZL) ? 1.0f : 0.0f;
++         batch->latest.trigger_r = (batch->latest.buttons & HORIZON_KPAD_BTN_ZR) ? 1.0f : 0.0f;
++         break;
++      default:
++         break;
++   }
++   return HORIZON_KPAD_READ_OK;
++}
+diff --git a/wiiu/platform/src/vpad_bridge.h b/wiiu/platform/src/vpad_bridge.h
+index 505bfcf..f9925a3 100644
+--- a/wiiu/platform/src/vpad_bridge.h
++++ b/wiiu/platform/src/vpad_bridge.h
+@@ -110,3 +110,58 @@ void horizon_wiiu_rumble_play(uint8_t slot, float strong, float weak,
+ void horizon_wiiu_rumble_tick(uint32_t dt_ms);
+ void horizon_wiiu_rumble_stop_slot(uint8_t slot);
+ void horizon_wiiu_rumble_stop_all(void);
++
++/* Canonical normalized KPAD button bitmask (matches Horizon PadState). */
++#define HORIZON_KPAD_BTN_SOUTH        (1u << 0)  /* B / bottom */
++#define HORIZON_KPAD_BTN_EAST         (1u << 1)  /* A / right */
++#define HORIZON_KPAD_BTN_WEST         (1u << 2)  /* Y / left */
++#define HORIZON_KPAD_BTN_NORTH        (1u << 3)  /* X / top */
++#define HORIZON_KPAD_BTN_LEFT_BUMPER  (1u << 4)  /* L */
++#define HORIZON_KPAD_BTN_RIGHT_BUMPER (1u << 5)  /* R */
++#define HORIZON_KPAD_BTN_SELECT       (1u << 6)  /* - */
++#define HORIZON_KPAD_BTN_START        (1u << 7)  /* + */
++#define HORIZON_KPAD_BTN_LEFT_STICK   (1u << 8)
++#define HORIZON_KPAD_BTN_RIGHT_STICK  (1u << 9)
++#define HORIZON_KPAD_BTN_DPAD_UP      (1u << 10)
++#define HORIZON_KPAD_BTN_DPAD_DOWN    (1u << 11)
++#define HORIZON_KPAD_BTN_DPAD_LEFT    (1u << 12)
++#define HORIZON_KPAD_BTN_DPAD_RIGHT   (1u << 13)
++#define HORIZON_KPAD_BTN_ZL           (1u << 14)
++#define HORIZON_KPAD_BTN_ZR           (1u << 15)
++
++#define HORIZON_KPAD_SAMPLE_CAPACITY 16
++#define HORIZON_KPAD_HISTORY_CAPACITY (HORIZON_KPAD_SAMPLE_CAPACITY * 3)
++
++enum HorizonKpadReadStatus {
++   HORIZON_KPAD_READ_OK = 1,
++   HORIZON_KPAD_READ_NO_SAMPLES = 0,
++   HORIZON_KPAD_READ_DISCONNECTED = -2,
++   HORIZON_KPAD_READ_ERROR = -3,
++};
++
++typedef struct HorizonKpadSample {
++   uint32_t buttons;
++   float left_x, left_y, right_x, right_y;
++   float trigger_l, trigger_r;
++   uint8_t connected;
++   uint8_t kind;
++   uint8_t channel;
++   uint8_t reserved;
++} HorizonKpadSample;
++
++typedef struct HorizonKpadBatch {
++   HorizonKpadSample latest;
++   uint32_t transition_count;
++   uint32_t transitions[HORIZON_KPAD_HISTORY_CAPACITY];
++} HorizonKpadBatch;
++
++_Static_assert(sizeof(HorizonKpadSample) == 32, "unexpected KPAD sample layout");
++_Static_assert(sizeof(HorizonKpadBatch) == 228, "unexpected KPAD batch layout");
++
++/* Read one external KPAD channel (0..3) independently of VPAD_CHAN_0.
++ * Returns HORIZON_KPAD_READ_OK (1) on fresh sample, 0 on no-sample/busy,
++ * or negative on disconnect/invalid channel. */
++int32_t horizon_wiiu_kpad_read(uint8_t channel, HorizonKpadBatch *batch);
++
++/* Clear retained button baseline for one KPAD channel (e.g. on disconnect/leave). */
++void horizon_wiiu_kpad_reset_channel(uint8_t channel);
