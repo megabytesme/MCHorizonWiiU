@@ -44,7 +44,8 @@ void horizon_wiiu_init_app_root(const char *argv0)
    while (found[dir_len] && found[dir_len] != '/' && found[dir_len] != '\\') {
       ++dir_len;
    }
-   if (dir_len == 0 || (dir_len == 1 && found[0] == '.') ||
+   if ((found[dir_len] != '/' && found[dir_len] != '\\') ||
+       dir_len == 0 || (dir_len == 1 && found[0] == '.') ||
        (dir_len == 2 && found[0] == '.' && found[1] == '.')) {
       return;
    }

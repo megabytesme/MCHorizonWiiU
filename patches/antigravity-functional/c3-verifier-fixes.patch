@@ -1,0 +1,124 @@
+diff --git aa/crates/horizon-client/src/game/runtime/event_loop.rs bb/crates/horizon-client/src/game/runtime/event_loop.rs
+index cd4813e..6e68bbe 100644
+--- aa/crates/horizon-client/src/game/runtime/event_loop.rs
++++ bb/crates/horizon-client/src/game/runtime/event_loop.rs
+@@ -30,6 +30,7 @@ pub(super) trait EventLoopCtl {
+         false
+     }
+     /// Active platform controller metadata (if provided by the platform host).
++    #[cfg(target_os = "cafe")]
+     fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
+         None
+     }
+diff --git aa/crates/horizon-client/src/game/interface/pad/mod.rs bb/crates/horizon-client/src/game/interface/pad/mod.rs
+index 6aee2f4..ba9825c 100644
+--- aa/crates/horizon-client/src/game/interface/pad/mod.rs
++++ bb/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -400,8 +400,8 @@ impl Game<'_> {
+ 
+     /// Once per loop iteration: read the pads and act on button changes.
+     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
+-        #[cfg(not(feature = "controllers"))]
+-        if cfg!(target_os = "cafe") {
++        #[cfg(all(not(feature = "controllers"), target_os = "cafe"))]
++        {
+             if let Some(info) = event_loop.controller_device() {
+                 if self.pad.device.as_ref().is_none_or(|d| d.name != info.name) {
+                     self.pad.device = Some(Device {
+diff --git aa/wiiu/loading_host/cave_visibility.rs bb/wiiu/loading_host/cave_visibility.rs
+index 4754898..3736479 100644
+--- aa/wiiu/loading_host/cave_visibility.rs
++++ bb/wiiu/loading_host/cave_visibility.rs
+@@ -5,7 +5,6 @@ use horizon_client::{
+     mesher::ALL_VISIBLE,
+ };
+ 
+-const MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-cave-visibility.enable";
+ const MAX_COLUMNS: usize = 512;
+ const INTERVAL: u32 = 120;
+ const STILL_FRAMES: u8 = 8;
+@@ -197,7 +196,6 @@ impl Probe {
+ }
+ 
+ 
+-const CULL_MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-visgraph-cull.enable";
+ const CULL_MAX_COLUMNS: usize = 4096;
+ 
+ #[derive(Clone, Copy, Default)]
+diff --git aa/wiiu/loading_host/grouped_solid_cache.rs bb/wiiu/loading_host/grouped_solid_cache.rs
+index 97411a9..0c608bb 100644
+--- aa/wiiu/loading_host/grouped_solid_cache.rs
++++ bb/wiiu/loading_host/grouped_solid_cache.rs
+@@ -2,7 +2,6 @@
+ //! camera projection, resident sections, and VisGraph state are unchanged.
+ //! Guarded by default-off `gx2-grouped-solid-cache.enable`.
+ 
+-const MARKER: &str = "/vol/external01/wiiu/apps/HorizonWiiU/gx2-grouped-solid-cache.enable";
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub(crate) struct CacheKey {
+diff --git aa/wiiu/loading_host/lib.rs bb/wiiu/loading_host/lib.rs
+index cc819c8..f377a2f 100644
+--- aa/wiiu/loading_host/lib.rs
++++ bb/wiiu/loading_host/lib.rs
+@@ -1178,10 +1178,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             &app_root_path("gx2-opaque-backcull.enable"),
+         )
+         .is_file();
+-        let tiled_atlas_requested = std::path::Path::new(
+-            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-tiled-atlas.enable",
+-        )
+-        .is_file();
++        let tiled_atlas_requested = !app_root_path("gx2-tiled-atlas.disable").is_file();
+         let rez_terrain_requested = unsafe { horizon_gx2_profile_rez_terrain() };
+         Ok(Self {
+             hud_shader,
+diff --git aa/wiiu/loading_host/opaque_tiles.rs bb/wiiu/loading_host/opaque_tiles.rs
+index 9cd5f21..b81b60d 100644
+--- aa/wiiu/loading_host/opaque_tiles.rs
++++ bb/wiiu/loading_host/opaque_tiles.rs
+@@ -5,13 +5,12 @@ use horizon_client::{
+     mesher::{TerrainVertex, OPAQUE_LAYER},
+ };
+ use horizon_wiiu_gx2_terrain::{TerrainBounds, TerrainClipRows};
+-use std::{collections::HashMap, fs::File, io::Read, path::Path, time::Instant};
++use std::{collections::HashMap, fs::File, io::Read, time::Instant};
+ 
+ unsafe extern "C" {
+     fn horizon_gx2_profile_process_history() -> bool;
+ }
+ 
+-const APP: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+ const SLOTS: usize = 48;
+ const AXES: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
+ const UPLOAD_QUADS: usize = 6_144;
+diff --git aa/wiiu/loading_host/worker_schedule.c bb/wiiu/loading_host/worker_schedule.c
+index f0f8589..4b93560 100644
+--- aa/wiiu/loading_host/worker_schedule.c
++++ bb/wiiu/loading_host/worker_schedule.c
+@@ -32,11 +32,9 @@ static int app_marker_exists(const char *name) {
+ #endif
+ 
+ #ifndef HORIZON_CORE_PIN_MARKER
+-#define HORIZON_CORE_PIN_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-core-pin.enable"
+ #endif
+ 
+ #ifndef HORIZON_WORKER_NICE_MARKER
+-#define HORIZON_WORKER_NICE_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-worker-nice.enable"
+ #endif
+ 
+ enum { HORIZON_BACKGROUND_PRIORITY = 20 };
+diff --git aa/wiiu/loading_app/memory.c bb/wiiu/loading_app/memory.c
+index 91d2462..cb4a40c 100644
+--- aa/wiiu/loading_app/memory.c
++++ bb/wiiu/loading_app/memory.c
+@@ -44,7 +44,8 @@ void horizon_wiiu_init_app_root(const char *argv0)
+    while (found[dir_len] && found[dir_len] != '/' && found[dir_len] != '\\') {
+       ++dir_len;
+    }
+-   if (dir_len == 0 || (dir_len == 1 && found[0] == '.') ||
++   if ((found[dir_len] != '/' && found[dir_len] != '\\') ||
++       dir_len == 0 || (dir_len == 1 && found[0] == '.') ||
+        (dir_len == 2 && found[0] == '.' && found[1] == '.')) {
+       return;
+    }
