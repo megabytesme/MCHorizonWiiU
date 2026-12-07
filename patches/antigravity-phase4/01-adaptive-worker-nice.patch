@@ -1,0 +1,231 @@
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index f377a2f..2de65d4 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -230,6 +230,7 @@ extern "C" {
+     fn horizon_gx2_profile_frame_laps_key(sequence: *mut u32, start_ticks: *mut u64) -> bool;
+     fn horizon_gx2_profile_gpu_pass_active() -> bool;
+     fn horizon_gx2_profile_gpu_pass_boundary(target: u32, boundary: u32);
++    fn horizon_worker_schedule_set_settled(settled: bool);
+     fn horizon_loading_host_last_wait_ns() -> u64;
+     fn horizon_loading_host_flip_count() -> u32;
+     fn horizon_loading_host_dimensions(dimensions: *mut u32) -> i32;
+@@ -1133,6 +1134,8 @@ pub struct Gx2LoadingPresenter<'shader> {
+     terrain_ranks: Option<std::collections::BTreeMap<terrain_residency::Priority, usize>>,
+     next_terrain_retry: Option<Instant>,
+     terrain_allocation_backoff: Option<Instant>,
++    settled_terrain_frames: u32,
++    worker_schedule_settled: bool,
+     terrain_evictions: u32,
+     translucent_terrain: TranslucentTerrain,
+     generation: Option<u64>,
+@@ -1250,6 +1253,8 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             terrain_ranks: None,
+             next_terrain_retry: None,
+             terrain_allocation_backoff: None,
++            settled_terrain_frames: 0,
++            worker_schedule_settled: false,
+             terrain_evictions: 0,
+             translucent_terrain: TranslucentTerrain::default(),
+             generation: None,
+@@ -1346,6 +1351,27 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+     }
+ 
+     /// A new foreground can recreate render targets at the same dimensions.
++    const SETTLED_TERRAIN_FRAMES: u32 = 120;
++
++    fn reset_worker_schedule_settled(&mut self) {
++        self.settled_terrain_frames = 0;
++        if self.worker_schedule_settled {
++            self.worker_schedule_settled = false;
++            unsafe { horizon_worker_schedule_set_settled(false) };
++        }
++    }
++
++    fn observe_worker_schedule_terrain_frame(&mut self, terrain_drawn: bool) {
++        if !terrain_drawn || self.worker_schedule_settled {
++            return;
++        }
++        self.settled_terrain_frames = self.settled_terrain_frames.saturating_add(1);
++        if self.settled_terrain_frames >= Self::SETTLED_TERRAIN_FRAMES {
++            self.worker_schedule_settled = true;
++            unsafe { horizon_worker_schedule_set_settled(true) };
++        }
++    }
++
+     pub fn invalidate_tv_terrain_wait_ticket(&mut self) {
+         self.reset_solid_list_surface();
+         if let Some(census) = &mut self.solid_list_census {
+@@ -1633,6 +1659,7 @@ impl CafeLoadingPresenter for Gx2LoadingPresenter<'_> {
+         tick: u64,
+         animated_textures: bool,
+     ) -> horizon_client::Result<bool> {
++        self.reset_worker_schedule_settled();
+         unsafe { horizon_loading_host_drain_overlap() };
+         self.retired_pair = 0;
+         let trace = !self.trace_first_present;
+@@ -2724,6 +2751,7 @@ impl Gx2LoadingPresenter<'_> {
+ 
+ impl Drop for Gx2LoadingPresenter<'_> {
+     fn drop(&mut self) {
++        self.reset_worker_schedule_settled();
+         self.clear_native_sections();
+     }
+ }
+@@ -3000,6 +3028,7 @@ impl TerrainBackend for Gx2LoadingPresenter<'_> {
+     }
+ 
+     fn clear_sections(&mut self, layout: ColumnLayout) {
++        self.reset_worker_schedule_settled();
+         self.terrain_min_y = Some(layout.min_y());
+         self.clear_native_sections();
+         self.cave_visibility.set_layout(layout);
+@@ -5270,6 +5299,15 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 unsafe { horizon_gx2_profile_record_solid_replay(&row) };
+             }
+         }
++        if frame.title {
++            self.reset_worker_schedule_settled();
++        } else {
++            let terrain_drawn = host == 0
++                && draw_result.is_ok()
++                && (self.frame_work.terrain_sections[0] > 0
++                    || self.frame_work.terrain_sections[1] > 0);
++            self.observe_worker_schedule_terrain_frame(terrain_drawn);
++        }
+         if self.last_frame_partial {
+             cafe_profile::count(Counter::Partial, 1);
+         }
+diff --git a/wiiu/loading_host/worker_schedule.c b/wiiu/loading_host/worker_schedule.c
+index 4b93560..a9a27f0 100644
+--- a/wiiu/loading_host/worker_schedule.c
++++ b/wiiu/loading_host/worker_schedule.c
+@@ -6,6 +6,7 @@
+ #include <coreinit/time.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ enum {
+    ROLES = 7,
+@@ -29,12 +30,22 @@ static int app_marker_exists(const char *name) {
+    fclose(f);
+    return 1;
+ }
+-#endif
+-
+-#ifndef HORIZON_CORE_PIN_MARKER
+-#endif
+-
+-#ifndef HORIZON_WORKER_NICE_MARKER
++#else
++static int app_marker_exists(const char *name) {
++   const char *path = NULL;
++   if (strcmp(name, "gx2-worker-observe.enable") == 0) {
++      path = HORIZON_WORKER_OBSERVE_MARKER;
++   } else if (strcmp(name, "gx2-core-pin.disable") == 0) {
++      path = HORIZON_CORE_PIN_MARKER;
++   } else if (strcmp(name, "gx2-worker-nice.enable") == 0) {
++      path = HORIZON_WORKER_NICE_MARKER;
++   }
++   if (!path) return 0;
++   FILE *f = fopen(path, "rb");
++   if (!f) return 0;
++   fclose(f);
++   return 1;
++}
+ #endif
+ 
+ enum { HORIZON_BACKGROUND_PRIORITY = 20 };
+@@ -59,6 +70,9 @@ static atomic_int marker_init_state;
+ static atomic_bool observe_enabled;
+ static atomic_bool pin_enabled;
+ static atomic_bool nice_enabled;
++static atomic_bool nice_settled;
++static _Thread_local bool tls_priority_demoted = false;
++static _Thread_local int32_t tls_saved_priority = -1;
+ static atomic_uint active_workers;
+ static atomic_uint max_active_workers;
+ static atomic_uint observe_completed;
+@@ -119,8 +133,9 @@ static void ensure_markers_initialized(void)
+          OSReport("Horizon Cafe core pinning enabled: main=core1 server=core0 workers=cores0+2\n");
+       }
+       if (nice_on) {
+-         OSReport("Horizon Cafe worker priority guard enabled: background_min_priority=%d protected={main,integrated-tick,region-write} demoted={stream,mesh,proto-save,chunk-decode}\n",
+-                  HORIZON_BACKGROUND_PRIORITY);
++         OSReport("Horizon Cafe worker priority guard enabled (adaptive): background_min_priority=%d settled=%d protected={main,integrated-tick,region-write} demoted={stream,mesh,proto-save,chunk-decode}\n",
++                  HORIZON_BACKGROUND_PRIORITY,
++                  (int)atomic_load_explicit(&nice_settled, memory_order_relaxed));
+       }
+       atomic_store_explicit(&marker_init_state, 2, memory_order_release);
+       return;
+@@ -162,11 +177,27 @@ static void apply_priority_if_enabled(uint32_t role)
+ {
+    if (!atomic_load_explicit(&nice_enabled, memory_order_acquire)) return;
+    if (!horizon_worker_schedule_should_demote_role(role)) return;
++   const bool want_demoted = atomic_load_explicit(&nice_settled, memory_order_acquire);
++   if (want_demoted == tls_priority_demoted) return;
+    OSThread *self = OSGetCurrentThread();
+    if (!self) return;
+-   const int32_t current = OSGetThreadPriority(self);
+-   if (current >= 0 && current < HORIZON_BACKGROUND_PRIORITY) {
+-      OSSetThreadPriority(self, HORIZON_BACKGROUND_PRIORITY);
++   if (want_demoted) {
++      const int32_t current = OSGetThreadPriority(self);
++      if (current >= 0 && current < HORIZON_BACKGROUND_PRIORITY) {
++         tls_saved_priority = current;
++         OSSetThreadPriority(self, HORIZON_BACKGROUND_PRIORITY);
++      } else {
++         tls_saved_priority = -1;
++      }
++      tls_priority_demoted = true;
++   } else {
++      if (tls_saved_priority >= 0 && tls_saved_priority < HORIZON_BACKGROUND_PRIORITY) {
++         if (OSGetThreadPriority(self) == HORIZON_BACKGROUND_PRIORITY) {
++            OSSetThreadPriority(self, tls_saved_priority);
++         }
++      }
++      tls_saved_priority = -1;
++      tls_priority_demoted = false;
+    }
+ }
+ 
+@@ -182,6 +213,20 @@ bool horizon_worker_schedule_nice_enabled(void)
+    return atomic_load_explicit(&nice_enabled, memory_order_relaxed);
+ }
+ 
++void horizon_worker_schedule_set_settled(bool settled)
++{
++   ensure_markers_initialized();
++   const bool previous = atomic_exchange_explicit(&nice_settled, settled, memory_order_acq_rel);
++   if (previous != settled && atomic_load_explicit(&nice_enabled, memory_order_acquire)) {
++      OSReport("Horizon Cafe worker priority guard settled=%d\n", settled ? 1 : 0);
++   }
++}
++
++bool horizon_worker_schedule_is_settled(void)
++{
++   return atomic_load_explicit(&nice_settled, memory_order_acquire);
++}
++
+ void horizon_worker_schedule_pin_role(uint32_t role)
+ {
+    ensure_markers_initialized();
+diff --git a/wiiu/loading_host/worker_schedule.h b/wiiu/loading_host/worker_schedule.h
+index 857699e..5249767 100644
+--- a/wiiu/loading_host/worker_schedule.h
++++ b/wiiu/loading_host/worker_schedule.h
+@@ -24,6 +24,13 @@ bool horizon_worker_schedule_nice_enabled(void);
+  * Deadline-critical roles (MAIN, INTEGRATED_TICK, REGION_WRITE) and invalid roles return false. */
+ bool horizon_worker_schedule_should_demote_role(uint32_t role);
+ 
++/* Signal whether gameplay terrain has settled (false during initial world loading
++ * and after world exit/reload; true once initial terrain has been steady).
++ * While unsettled, demotable worker roles stay at normal priority (16) so
++ * cold-spawn terrain streaming and meshing are not starved. */
++void horizon_worker_schedule_set_settled(bool settled);
++bool horizon_worker_schedule_is_settled(void);
++
+ /* Apply opt-in gx2-core-pin.enable affinity to the calling thread for `role`. */
+ void horizon_worker_schedule_pin_role(uint32_t role);
+ 

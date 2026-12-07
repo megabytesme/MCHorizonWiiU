@@ -88,6 +88,7 @@ int main(void)
 
    /* 3. Runtime behavior via pin_role() and begin()/end(). */
    CHECK(horizon_worker_schedule_nice_enabled() == true);
+   CHECK(horizon_worker_schedule_is_settled() == false);
    CHECK(strstr(g_report_buf, "protected={main,integrated-tick,region-write}") != NULL);
    CHECK(strstr(g_report_buf, "demoted={stream,mesh,proto-save,chunk-decode}") != NULL);
 
@@ -96,42 +97,102 @@ int main(void)
       HORIZON_SCHEDULE_ROLE_INTEGRATED_TICK,
       HORIZON_SCHEDULE_ROLE_REGION_WRITE,
    };
-   for (size_t i = 0; i < sizeof(protected_roles) / sizeof(protected_roles[0]); ++i) {
-      g_sim_thread.priority = 16;
-      uint32_t before_calls = g_set_priority_calls;
-      horizon_worker_schedule_pin_role(protected_roles[i]);
-      CHECK(g_sim_thread.priority == 16);
-      CHECK(g_set_priority_calls == before_calls);
-
-      uint32_t ticket = horizon_worker_schedule_begin(protected_roles[i], 0);
-      horizon_worker_schedule_end(ticket);
-      CHECK(g_sim_thread.priority == 16);
-      CHECK(g_set_priority_calls == before_calls);
-   }
-
    const uint32_t background_roles[] = {
       HORIZON_SCHEDULE_ROLE_STREAM,
       HORIZON_SCHEDULE_ROLE_MESH,
       HORIZON_SCHEDULE_ROLE_PROTO_SAVE,
       HORIZON_SCHEDULE_ROLE_CHUNK_DECODE,
    };
-   for (size_t i = 0; i < sizeof(background_roles) / sizeof(background_roles[0]); ++i) {
-      g_sim_thread.priority = 16;
-      uint32_t before_calls = g_set_priority_calls;
-      horizon_worker_schedule_pin_role(background_roles[i]);
-      CHECK(g_sim_thread.priority == HORIZON_BACKGROUND_PRIORITY);
-      CHECK(g_set_priority_calls == before_calls + 1);
 
-      /* Already at >= 20 (e.g. 24) must not be raised. */
-      g_sim_thread.priority = 24;
+   /* 3a. Initial loading (settled == false): all roles stay at 16, zero syscalls. */
+   g_sim_thread.priority = 16;
+   uint32_t calls_before_loading = g_set_priority_calls;
+   for (size_t i = 0; i < sizeof(protected_roles) / sizeof(protected_roles[0]); ++i) {
+      horizon_worker_schedule_pin_role(protected_roles[i]);
+      uint32_t ticket = horizon_worker_schedule_begin(protected_roles[i], 0);
+      horizon_worker_schedule_end(ticket);
+      CHECK(g_sim_thread.priority == 16);
+   }
+   for (size_t i = 0; i < sizeof(background_roles) / sizeof(background_roles[0]); ++i) {
+      horizon_worker_schedule_pin_role(background_roles[i]);
       uint32_t ticket = horizon_worker_schedule_begin(background_roles[i], 0);
       horizon_worker_schedule_end(ticket);
-      CHECK(g_sim_thread.priority == 24);
-      CHECK(g_set_priority_calls == before_calls + 1);
+      CHECK(g_sim_thread.priority == 16);
+   }
+   CHECK(g_set_priority_calls == calls_before_loading);
+
+   /* 3b. Settled gameplay (settled == true): protected stay 16, demotable drop 16 -> 20 once. */
+   horizon_worker_schedule_set_settled(true);
+   CHECK(horizon_worker_schedule_is_settled() == true);
+
+   for (size_t i = 0; i < sizeof(protected_roles) / sizeof(protected_roles[0]); ++i) {
+      uint32_t before_calls = g_set_priority_calls;
+      horizon_worker_schedule_pin_role(protected_roles[i]);
+      uint32_t ticket = horizon_worker_schedule_begin(protected_roles[i], 0);
+      horizon_worker_schedule_end(ticket);
+      CHECK(g_sim_thread.priority == 16);
+      CHECK(g_set_priority_calls == before_calls);
    }
 
+   uint32_t calls_before_demote = g_set_priority_calls;
+   {
+      uint32_t ticket = horizon_worker_schedule_begin(HORIZON_SCHEDULE_ROLE_STREAM, 0);
+      horizon_worker_schedule_end(ticket);
+   }
+   CHECK(g_sim_thread.priority == HORIZON_BACKGROUND_PRIORITY);
+   CHECK(g_set_priority_calls == calls_before_demote + 1);
+
+   /* Repeated begin() calls while settled must make zero priority syscalls (TLS fast path). */
+   for (size_t i = 0; i < sizeof(background_roles) / sizeof(background_roles[0]); ++i) {
+      uint32_t ticket = horizon_worker_schedule_begin(background_roles[i], 0);
+      horizon_worker_schedule_end(ticket);
+      CHECK(g_sim_thread.priority == HORIZON_BACKGROUND_PRIORITY);
+   }
+   CHECK(g_set_priority_calls == calls_before_demote + 1);
+
+   /* 3c. World exit / reload (settled == false): demoted thread restores 20 -> 16 once. */
+   horizon_worker_schedule_set_settled(false);
+   CHECK(horizon_worker_schedule_is_settled() == false);
+
+   uint32_t calls_before_restore = g_set_priority_calls;
+   {
+      uint32_t ticket = horizon_worker_schedule_begin(HORIZON_SCHEDULE_ROLE_MESH, 0);
+      horizon_worker_schedule_end(ticket);
+   }
+   CHECK(g_sim_thread.priority == 16);
+   CHECK(g_set_priority_calls == calls_before_restore + 1);
+
+   /* Subsequent loading calls stay at 16 with zero syscalls. */
+   for (size_t i = 0; i < sizeof(background_roles) / sizeof(background_roles[0]); ++i) {
+      uint32_t ticket = horizon_worker_schedule_begin(background_roles[i], 0);
+      horizon_worker_schedule_end(ticket);
+      CHECK(g_sim_thread.priority == 16);
+   }
+   CHECK(g_set_priority_calls == calls_before_restore + 1);
+
+   /* 3d. Re-settling (second world): pin_role demotes 16 -> 20, then steady-state is zero syscalls. */
+   horizon_worker_schedule_set_settled(true);
+   CHECK(horizon_worker_schedule_is_settled() == true);
+   uint32_t calls_before_resettled = g_set_priority_calls;
+   horizon_worker_schedule_pin_role(HORIZON_SCHEDULE_ROLE_CHUNK_DECODE);
+   CHECK(g_sim_thread.priority == HORIZON_BACKGROUND_PRIORITY);
+   CHECK(g_set_priority_calls == calls_before_resettled + 1);
+
+   {
+      uint32_t ticket = horizon_worker_schedule_begin(HORIZON_SCHEDULE_ROLE_CHUNK_DECODE, 0);
+      horizon_worker_schedule_end(ticket);
+   }
+   CHECK(g_set_priority_calls == calls_before_resettled + 1);
+
+   /* Reset back to unsettled and restore priority before invalid-role checks. */
+   horizon_worker_schedule_set_settled(false);
+   {
+      uint32_t ticket = horizon_worker_schedule_begin(HORIZON_SCHEDULE_ROLE_STREAM, 0);
+      horizon_worker_schedule_end(ticket);
+   }
+   CHECK(g_sim_thread.priority == 16);
+
    /* Invalid role runtime guard. */
-   g_sim_thread.priority = 16;
    uint32_t before_calls = g_set_priority_calls;
    horizon_worker_schedule_pin_role(ROLES);
    horizon_worker_schedule_pin_role(UINT32_MAX);
