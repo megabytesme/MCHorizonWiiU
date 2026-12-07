@@ -3,16 +3,20 @@
 # Phase 2, and (when present) Phase 3 patches in exact dependency order.
 set -euo pipefail
 
-if (( $# < 1 || $# > 2 )); then
-    echo "Usage: $0 <assembled-rc70-source-dir> [--phase 1|2|3]" >&2
+if (( $# < 1 || $# > 3 )); then
+    echo "Usage: $0 <assembled-rc70-source-dir> [--multiplayer]" >&2
     exit 2
 fi
 
 SRC=$1
-PHASE=3
+INCLUDE_MULTIPLAYER=0
 if (( $# == 2 )); then
-    echo "Pass --phase <1|2|3> as two arguments." >&2
-    exit 2
+    if [[ "$2" == "--multiplayer" ]]; then
+        INCLUDE_MULTIPLAYER=1
+    else
+        echo "Unknown option: $2 (supported: --multiplayer)" >&2
+        exit 2
+    fi
 fi
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -36,4 +40,8 @@ apply_series "$REPO_ROOT/patches/antigravity-phase1"
 apply_series "$REPO_ROOT/patches/antigravity-phase2"
 apply_series "$REPO_ROOT/patches/antigravity-phase3"
 apply_series "$REPO_ROOT/patches/antigravity-functional"
+apply_series "$REPO_ROOT/patches/antigravity-phase4"
+if (( INCLUDE_MULTIPLAYER == 1 )); then
+    apply_series "$REPO_ROOT/patches/antigravity-multiplayer"
+fi
 echo "Antigravity patches applied cleanly to $SRC."
