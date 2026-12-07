@@ -24,6 +24,9 @@ int32_t horizon_swkbd_draw(uint32_t target);
 int32_t horizon_swkbd_take_result(char *utf8, size_t capacity,
                                   size_t *length);
 void horizon_swkbd_close(void);
+void horizon_swkbd_shutdown(void);
+typedef void (*HorizonSwkbdGpuDrainFn)(void);
+void horizon_swkbd_set_gpu_drain(HorizonSwkbdGpuDrainFn fn);
 
 #ifdef __cplusplus
 }
