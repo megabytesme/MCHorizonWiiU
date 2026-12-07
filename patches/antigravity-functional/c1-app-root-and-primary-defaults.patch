@@ -296,7 +296,7 @@ index 85a42ac..97411a9 100644
      }
  
 diff --git aa/wiiu/loading_host/gx2_profile.c bb/wiiu/loading_host/gx2_profile.c
-index 45c7037..cfc62d9 100644
+index 45c7037..658b731 100644
 --- aa/wiiu/loading_host/gx2_profile.c
 +++ bb/wiiu/loading_host/gx2_profile.c
 @@ -44,8 +44,24 @@ enum {
@@ -335,7 +335,18 @@ index 45c7037..cfc62d9 100644
     if (!marker) return;
     const int mode = fgetc(marker), tail = fgetc(marker);
     if ((mode == '0' || mode == '1') && marker_end(marker, tail)) {
-@@ -709,8 +725,8 @@ static bool marker_file_exists(const char *path)
+@@ -699,18 +715,12 @@ bool horizon_gx2_profile_solid_list_census(void)
+    return solid_list_census && !atlas_cell_vertices && !mem1_tv_depth;
+ }
+ 
+-static bool marker_file_exists(const char *path)
+-{
+-   FILE *marker = fopen(path, "rb");
+-   if (!marker) return false;
+-   fclose(marker);
+-   return true;
+-}
++
  
  static void init_flush_experiments(void)
  {
@@ -346,7 +357,7 @@ index 45c7037..cfc62d9 100644
     if (world_setup_flush)
        OSReport("Horizon GX2 flush experiment: world_setup_flush=enabled\n");
     if (tv_post_submit_flush)
-@@ -719,16 +735,16 @@ static void init_flush_experiments(void)
+@@ -719,16 +729,16 @@ static void init_flush_experiments(void)
  
  static void init_phase2_experiments(void)
  {
@@ -367,7 +378,7 @@ index 45c7037..cfc62d9 100644
     if (overlap_screen_effects_enabled)
        OSReport("Horizon GX2 Phase 3: overlap_screen_effects=enabled\n");
  }
-@@ -736,29 +752,29 @@ static void init_phase2_experiments(void)
+@@ -736,29 +746,29 @@ static void init_phase2_experiments(void)
  static void init_mem1_placement(void)
  {
     uint32_t requested = HORIZON_MEM1_NONE;
@@ -410,7 +421,7 @@ index 45c7037..cfc62d9 100644
           OSReport("Horizon GX2 MEM1 placement: separate renderer trial is enabled (mask=0x%x)\n",
                    requested);
           return;
-@@ -835,34 +851,34 @@ static bool centered_light;
+@@ -835,34 +845,34 @@ static bool centered_light;
  
  static void init_centered_light(void)
  {
@@ -467,7 +478,7 @@ index 45c7037..cfc62d9 100644
     };
     for (size_t i = 0; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
        marker = fopen(incompatible[i], "rb");
-@@ -884,31 +900,31 @@ static bool compact_half;
+@@ -884,31 +894,31 @@ static bool compact_half;
  
  static void init_compact_half(void)
  {
@@ -521,7 +532,7 @@ index 45c7037..cfc62d9 100644
     };
     for (size_t i = 0; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
        marker = fopen(incompatible[i], "rb");
-@@ -928,16 +944,22 @@ bool horizon_gx2_profile_compact_half(void)
+@@ -928,16 +938,22 @@ bool horizon_gx2_profile_compact_half(void)
  
  void horizon_gx2_profile_init(void)
  {
@@ -546,7 +557,7 @@ index 45c7037..cfc62d9 100644
     if (!marker) return;
     marker_mode = fgetc(marker);
     marker_variant = marker_mode == '4' ? fgetc(marker) : EOF;
-@@ -946,7 +968,7 @@ void horizon_gx2_profile_init(void)
+@@ -946,7 +962,7 @@ void horizon_gx2_profile_init(void)
     fclose(marker);
     marker_enabled = true;
  #ifdef HORIZON_GX2_HUD_VIEW_LANES
@@ -555,7 +566,7 @@ index 45c7037..cfc62d9 100644
     if (marker) {
        hud_view_lanes_marker = true;
        fclose(marker);
-@@ -954,7 +976,7 @@ void horizon_gx2_profile_init(void)
+@@ -954,7 +970,7 @@ void horizon_gx2_profile_init(void)
  #endif
  #ifdef HORIZON_GX2_SCREEN_OVERLAYS
     if (plain_profile) {
@@ -564,7 +575,7 @@ index 45c7037..cfc62d9 100644
        if (marker) {
           screen_overlays_marker = true;
           fclose(marker);
-@@ -963,7 +985,7 @@ void horizon_gx2_profile_init(void)
+@@ -963,7 +979,7 @@ void horizon_gx2_profile_init(void)
  #endif
     select_mode(marker_mode, marker_variant);
     if (plain_profile) {
@@ -573,7 +584,7 @@ index 45c7037..cfc62d9 100644
        deadline_enabled = deadline_marker && read_deadline_sections(deadline_marker, &deadline_sections);
        if (deadline_marker) {
           fclose(deadline_marker);
-@@ -973,49 +995,49 @@ void horizon_gx2_profile_init(void)
+@@ -973,49 +989,49 @@ void horizon_gx2_profile_init(void)
              OSReport("Horizon GX2 present deadlines require %u sections on each output\n", deadline_sections);
        }
        if (deadline_enabled && deadline_sections == RENDER_TAIL_SECTIONS) {
@@ -632,7 +643,7 @@ index 45c7037..cfc62d9 100644
        worker_schedule_requested = schedule != NULL;
        if (schedule) {
           fclose(schedule);
-@@ -1023,7 +1045,7 @@ void horizon_gx2_profile_init(void)
+@@ -1023,7 +1039,7 @@ void horizon_gx2_profile_init(void)
        }
     }
     if (gpu_cycle_probe) {
@@ -641,7 +652,7 @@ index 45c7037..cfc62d9 100644
        if (passes) {
           gpu_pass_enabled = true;
           fclose(passes);
-@@ -1050,7 +1072,7 @@ void horizon_gx2_profile_init(void)
+@@ -1050,7 +1066,7 @@ void horizon_gx2_profile_init(void)
     OSReport("Horizon GX2 hosted HUD submission: %s\n", shared_hud_upload ? "shared" : "direct");
     if (hud_patch_mode) OSReport("Horizon GX2 HUD patch profile mode=%u\n", hud_patch_mode);
     horizon_worker_schedule_pin_role(HORIZON_SCHEDULE_ROLE_MAIN);
@@ -650,7 +661,7 @@ index 45c7037..cfc62d9 100644
     if (worker_marker) {
        fclose(worker_marker);
        worker_marker_enabled = true;
-@@ -1138,10 +1160,10 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
+@@ -1138,10 +1154,10 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
     static bool checked, requested;
     if (!checked) {
        checked = true;
@@ -663,7 +674,7 @@ index 45c7037..cfc62d9 100644
           if (file) {
              const int mode = fgetc(file), next = fgetc(file);
              requested = mode == '4' && (next == EOF ||
-@@ -1153,22 +1175,22 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
+@@ -1153,22 +1169,22 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
        }
        if (requested) {
           OSReport("Horizon GX2 grouped pair trial requested\n");
@@ -690,7 +701,7 @@ index 45c7037..cfc62d9 100644
                 if (file) {
                    grouped_drc_no_entry_drain_enabled = true;
                    fclose(file);
-@@ -1738,9 +1760,9 @@ void horizon_gx2_profile_finish(void)
+@@ -1738,9 +1754,9 @@ void horizon_gx2_profile_finish(void)
     if (history == &process_history && current.phase < 8 &&
         current.counters[GX2_PROFILE_PRESENTED] &&
         ++history->phase_frames[current.phase] == (current.phase == PLAYING_PHASE ? 30u : 300u)) {
@@ -703,7 +714,7 @@ index 45c7037..cfc62d9 100644
        flush_to(path, temporary);
        history->previous_phase = 0;
        history->previous_output.phase = 0;
-@@ -1865,14 +1887,20 @@ void horizon_gx2_profile_checkpoint_session(void)
+@@ -1865,14 +1881,20 @@ void horizon_gx2_profile_checkpoint_session(void)
     if (history == &process_history && solid_replay_count != 0) report_solid_replay();
     if (presents == history->session_presents) return;
     history->session_presents = presents;

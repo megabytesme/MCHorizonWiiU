@@ -6,6 +6,8 @@ use crate::session::{
     StartError, StartMode,
 };
 
+use core::ffi::CStr;
+
 const DEFAULT_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
 
 extern "C" {
@@ -21,25 +23,62 @@ extern "C" {
 }
 
 fn app_root() -> &'static str {
-    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| unsafe {
+    unsafe {
         let ptr = horizon_wiiu_app_root();
         if ptr.is_null() {
-            DEFAULT_ROOT.to_owned()
+            DEFAULT_ROOT
         } else {
-            std::ffi::CStr::from_ptr(ptr)
-                .to_str()
-                .unwrap_or(DEFAULT_ROOT)
-                .to_owned()
+            CStr::from_ptr(ptr).to_str().unwrap_or(DEFAULT_ROOT)
         }
-    })
-    .as_str()
+    }
 }
 
 fn resource_dir() -> &'static str {
-    static RES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    RES.get_or_init(|| format!("{}/.local/horizon-client/26.3", app_root()))
-        .as_str()
+    const SUFFIX: &[u8] = b"/.local/horizon-client/26.3";
+    static mut BUF: [u8; 320] = [0; 320];
+    static mut LEN: usize = 0;
+    static ONCE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    if ONCE.load(core::sync::atomic::Ordering::Acquire) != 2 {
+        if ONCE
+            .compare_exchange(
+                0,
+                1,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let root = app_root().as_bytes();
+            let total = root.len() + SUFFIX.len();
+            unsafe {
+                if total <= 320 {
+                    let dst = core::ptr::addr_of_mut!(BUF).cast::<u8>();
+                    core::ptr::copy_nonoverlapping(root.as_ptr(), dst, root.len());
+                    core::ptr::copy_nonoverlapping(
+                        SUFFIX.as_ptr(),
+                        dst.add(root.len()),
+                        SUFFIX.len(),
+                    );
+                    core::ptr::addr_of_mut!(LEN).write(total);
+                }
+            }
+            ONCE.store(2, core::sync::atomic::Ordering::Release);
+        } else {
+            while ONCE.load(core::sync::atomic::Ordering::Acquire) != 2 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    unsafe {
+        let len = core::ptr::addr_of!(LEN).read();
+        if len == 0 {
+            "/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3"
+        } else {
+            let slice = core::slice::from_raw_parts(core::ptr::addr_of!(BUF).cast::<u8>(), len);
+            core::str::from_utf8(slice)
+                .unwrap_or("/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3")
+        }
+    }
 }
 
 pub(crate) fn hosted_instance() -> Instance<'static> {
