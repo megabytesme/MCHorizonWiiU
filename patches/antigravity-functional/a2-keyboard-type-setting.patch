@@ -1,0 +1,183 @@
+diff --git a/crates/horizon-client-input/src/gamepad.rs b/crates/horizon-client-input/src/gamepad.rs
+index 0c35abb..19e5640 100644
+--- a/crates/horizon-client-input/src/gamepad.rs
++++ b/crates/horizon-client-input/src/gamepad.rs
+@@ -596,16 +596,38 @@ impl GuideDetail {
+ }
+ 
+ /// The on-screen keyboard A opens on a text field in focus mode.
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum TextKeyboard {
+     /// Steam's on a Steam Deck under Steam, else Horizon's.
+-    #[default]
+     Auto,
+     Horizon,
+     Steam,
++    /// Native platform system keyboard (e.g. Wii U swkbd).
++    System,
++}
++impl Default for TextKeyboard {
++    fn default() -> Self {
++        if cfg!(target_os = "cafe") {
++            TextKeyboard::System
++        } else {
++            TextKeyboard::Auto
++        }
++    }
+ }
+ impl TextKeyboard {
+-    pub const ALL: [TextKeyboard; 3] = [
++    pub const ALL: [TextKeyboard; 4] = [
++        TextKeyboard::Auto,
++        TextKeyboard::Horizon,
++        TextKeyboard::Steam,
++        TextKeyboard::System,
++    ];
++    #[cfg(target_os = "cafe")]
++    pub const AVAILABLE: &'static [TextKeyboard] = &[
++        TextKeyboard::System,
++        TextKeyboard::Horizon,
++    ];
++    #[cfg(not(target_os = "cafe"))]
++    pub const AVAILABLE: &'static [TextKeyboard] = &[
+         TextKeyboard::Auto,
+         TextKeyboard::Horizon,
+         TextKeyboard::Steam,
+@@ -615,13 +637,30 @@ impl TextKeyboard {
+             TextKeyboard::Auto => "auto",
+             TextKeyboard::Horizon => "horizon",
+             TextKeyboard::Steam => "steam",
++            TextKeyboard::System => "system",
+         }
+     }
+     pub fn parse(name: &str) -> Self {
++        Self::parse_for_platform(name, cfg!(target_os = "cafe"))
++    }
++    pub fn parse_for_platform(name: &str, is_cafe: bool) -> Self {
+         match name {
+             "horizon" => TextKeyboard::Horizon,
+-            "steam" => TextKeyboard::Steam,
+-            _ => TextKeyboard::Auto,
++            "system" => TextKeyboard::System,
++            "steam" => {
++                if is_cafe {
++                    TextKeyboard::System
++                } else {
++                    TextKeyboard::Steam
++                }
++            }
++            _ => {
++                if is_cafe {
++                    TextKeyboard::System
++                } else {
++                    TextKeyboard::Auto
++                }
++            }
+         }
+     }
+ }
+@@ -630,13 +669,26 @@ impl TextKeyboard {
+ /// (`steam://open/keyboard`) instead of opening Horizon's: chosen, or `Auto`
+ /// on a Steam Deck (Steam sets `SteamDeck=1` for the games it starts).
+ pub fn steam_keyboard(choice: TextKeyboard) -> bool {
++    if cfg!(target_os = "cafe") {
++        return false;
++    }
+     match choice {
+         TextKeyboard::Steam => true,
+-        TextKeyboard::Horizon => false,
++        TextKeyboard::Horizon | TextKeyboard::System => false,
+         TextKeyboard::Auto => std::env::var("SteamDeck").is_ok_and(|v| v == "1"),
+     }
+ }
+ 
++/// Whether A / touch on a text field opens the native platform system keyboard
++/// (Nintendo Wii U `swkbd` on Cafe).
++pub fn system_keyboard(choice: TextKeyboard) -> bool {
++    system_keyboard_for_platform(choice, cfg!(target_os = "cafe"))
++}
++
++pub fn system_keyboard_for_platform(choice: TextKeyboard, is_cafe: bool) -> bool {
++    is_cafe && matches!(choice, TextKeyboard::System | TextKeyboard::Auto)
++}
++
+ /// The controller settings (`horizon-controller.txt`).
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct PadSettings {
+@@ -723,7 +775,7 @@ impl Default for PadSettings {
+             craft_on_servers: false,
+             glyphs: GlyphStyle::Auto,
+             nintendo_letters: cfg!(target_os = "horizon"),
+-            keyboard: TextKeyboard::Auto,
++            keyboard: TextKeyboard::default(),
+             guide_detail: GuideDetail::Full,
+             pointer_speed: 1.0,
+             scroll_speed: 12.0,
+@@ -2532,6 +2584,15 @@ bind_key.hotbar.2:north
+             TextKeyboard::Horizon
+         );
+         assert!(steam_keyboard(TextKeyboard::Steam) && !steam_keyboard(TextKeyboard::Horizon));
++        assert!(!steam_keyboard(TextKeyboard::System));
++        assert_eq!(TextKeyboard::parse_for_platform("steam", true), TextKeyboard::System);
++        assert_eq!(TextKeyboard::parse_for_platform("auto", true), TextKeyboard::System);
++        assert_eq!(TextKeyboard::parse_for_platform("horizon", true), TextKeyboard::Horizon);
++        assert_eq!(TextKeyboard::parse_for_platform("steam", false), TextKeyboard::Steam);
++        assert!(system_keyboard_for_platform(TextKeyboard::System, true));
++        assert!(system_keyboard_for_platform(TextKeyboard::Auto, true));
++        assert!(!system_keyboard_for_platform(TextKeyboard::Horizon, true));
++        assert!(!system_keyboard_for_platform(TextKeyboard::System, false));
+     }
+ 
+     #[test]
+diff --git a/crates/horizon-client-render/src/controller_ui.rs b/crates/horizon-client-render/src/controller_ui.rs
+index 9cbe8c0..64c2f3b 100644
+--- a/crates/horizon-client-render/src/controller_ui.rs
++++ b/crates/horizon-client-render/src/controller_ui.rs
+@@ -138,6 +138,7 @@ fn choice_description(opt: Opt, pad: &PadSettings) -> Option<&'static str> {
+             }
+             gamepad::TextKeyboard::Horizon => "Always opens Horizon's keyboard.",
+             gamepad::TextKeyboard::Steam => "Always opens Steam's keyboard.",
++            gamepad::TextKeyboard::System => "Opens the Nintendo Wii U system keyboard.",
+         },
+         Opt::PadLightbar => match pad.lightbar {
+             gamepad::Lightbar::Health => {
+diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
+index 2d77a9f..7551e62 100644
+--- a/crates/horizon-client-render/src/options_ui.rs
++++ b/crates/horizon-client-render/src/options_ui.rs
+@@ -928,6 +928,7 @@ impl Opt {
+                 gamepad::TextKeyboard::Auto => "horizon.options.keyboard.auto",
+                 gamepad::TextKeyboard::Horizon => "horizon.options.keyboard.horizon",
+                 gamepad::TextKeyboard::Steam => "horizon.options.keyboard.steam",
++                gamepad::TextKeyboard::System => "horizon.options.keyboard.system",
+             }),
+             Opt::PadRadialMode | Opt::PadRadialStick => self.radial_text(s),
+             Opt::Page(page, row) => pages::slider_text(page, row),
+@@ -1257,12 +1258,12 @@ impl Opt {
+                 s.controller.guide_detail = all[usize::from(next(i, 3))];
+             }
+             Opt::PadKeyboard => {
+-                let all = gamepad::TextKeyboard::ALL;
++                let all = gamepad::TextKeyboard::AVAILABLE;
+                 let i = all
+                     .iter()
+                     .position(|k| *k == s.controller.keyboard)
+                     .unwrap_or(0) as u8;
+-                s.controller.keyboard = all[usize::from(next(i, 3))];
++                s.controller.keyboard = all[usize::from(next(i, all.len() as u8))];
+             }
+             Opt::PadRadialMode | Opt::PadRadialStick => self.radial_step(s, back),
+             _ => {}
+diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
+index a73ff93..22920d7 100644
+--- a/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -120,6 +120,7 @@
+   "horizon.options.keyboard.auto": "Auto",
+   "horizon.options.keyboard.horizon": "Horizon",
+   "horizon.options.keyboard.steam": "Steam",
++  "horizon.options.keyboard.system": "Wii U System",
+   "horizon.options.unavailable": "This feature is not yet available in Horizon.",
+   "horizon.options.search": "Search settings...",
+   "horizon.studio.record.usage": "Usage: /studio record <start [name]|stop|status>",

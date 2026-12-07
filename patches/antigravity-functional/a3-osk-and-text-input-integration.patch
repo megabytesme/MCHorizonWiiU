@@ -1,0 +1,553 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2a368bf..6cc04eb 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -9406,6 +9406,19 @@ impl Game<'_> {
+         // The Post a mouse input owes once the screen's arms below have handled
+         // it (`ScreenEvent.MouseButtonPressed.Post` and its siblings): set where
+         // the Pre lets the input through, fired after the arms ran.
++        if !self.pad_synthetic_input()
++            && matches!(
++                event,
++                WindowEvent::MouseInput {
++                    state: ElementState::Pressed,
++                    button: MouseButton::Left,
++                    ..
++                }
++            )
++            && self.pad_osk_click(self.cursor)
++        {
++            return;
++        }
+         let mut mouse_post: Option<native_hooks::ScreenMousePost> = None;
+         let result: Result<()> = (|| {
+             if let WindowEvent::MouseInput { state, button, .. } = &event
+@@ -9492,6 +9505,7 @@ impl Game<'_> {
+                     self.ime_preedit(&text, cursor)
+                 }
+                 WindowEvent::Ime(winit::event::Ime::Disabled) => {
++                    self.pad.menu.system_keyboard_pending = false;
+                     horizon_client::preedit::set_preedit(None)
+                 }
+                 WindowEvent::Resized(size) => {
+@@ -9812,7 +9826,16 @@ impl Game<'_> {
+                         .renderer
+                         .as_ref()
+                         .map(|r| [r.config.width, r.config.height])
+-                        .unwrap_or([1, 1]);
++                        .unwrap_or_else(|| {
++                        #[cfg(target_os = "cafe")]
++                        {
++                            self.cafe_viewport
++                        }
++                        #[cfg(not(target_os = "cafe"))]
++                        {
++                            [1, 1]
++                        }
++                    });
+                     let b = HudBatch::new(size, self.settings.gui_scale_inputs());
+                     let atlas = &self.gui.atlas;
+                     let shift = self.has_shift_down();
+@@ -9842,7 +9865,16 @@ impl Game<'_> {
+                         .renderer
+                         .as_ref()
+                         .map(|r| [r.config.width, r.config.height])
+-                        .unwrap_or([1, 1]);
++                        .unwrap_or_else(|| {
++                        #[cfg(target_os = "cafe")]
++                        {
++                            self.cafe_viewport
++                        }
++                        #[cfg(not(target_os = "cafe"))]
++                        {
++                            [1, 1]
++                        }
++                    });
+                     let b = HudBatch::new(size, self.settings.gui_scale_inputs());
+                     if let Some(title) = self.title.as_mut() {
+                         title.select_world_at(self.cursor.0, self.cursor.1, (b.width, b.height));
+@@ -9855,7 +9887,16 @@ impl Game<'_> {
+                             .renderer
+                             .as_ref()
+                             .map(|r| [r.config.width, r.config.height])
+-                            .unwrap_or([1, 1]);
++                            .unwrap_or_else(|| {
++                        #[cfg(target_os = "cafe")]
++                        {
++                            self.cafe_viewport
++                        }
++                        #[cfg(not(target_os = "cafe"))]
++                        {
++                            [1, 1]
++                        }
++                    });
+                         self.book_click(size);
+                     }
+                 }
+@@ -9865,7 +9906,16 @@ impl Game<'_> {
+                             .renderer
+                             .as_ref()
+                             .map(|r| [r.config.width, r.config.height])
+-                            .unwrap_or([1, 1]);
++                            .unwrap_or_else(|| {
++                        #[cfg(target_os = "cafe")]
++                        {
++                            self.cafe_viewport
++                        }
++                        #[cfg(not(target_os = "cafe"))]
++                        {
++                            [1, 1]
++                        }
++                    });
+                         self.sign_edit_click(size);
+                     }
+                 }
+@@ -10647,6 +10697,24 @@ impl Game<'_> {
+         {
+             self.screen_mouse_post(post);
+         }
++        if cfg!(target_os = "cafe")
++            && result.is_ok()
++            && !self.pad_synthetic_input()
++            && matches!(
++                event,
++                WindowEvent::MouseInput {
++                    state: ElementState::Pressed,
++                    button: MouseButton::Left,
++                    ..
++                }
++            )
++            && self.pad_in_menu()
++            && self.text_field_focused()
++            && self.pad.menu.osk.is_none()
++            && !self.pad.menu.system_keyboard_pending
++        {
++            self.pad_open_keyboard(event_loop);
++        }
+         // ScreenEvent.CharacterTyped.Pre: GLFW's char callback comes after its
+         // key callback, so a key's characters reach the screen the key left
+         // open, after the key's own effects (`KeyboardHandler.charTyped`).
+diff --git a/crates/horizon-client/src/game/interface/focused_text_field.rs b/crates/horizon-client/src/game/interface/focused_text_field.rs
+index 4ba3fa3..1d54a08 100644
+--- a/crates/horizon-client/src/game/interface/focused_text_field.rs
++++ b/crates/horizon-client/src/game/interface/focused_text_field.rs
+@@ -43,7 +43,7 @@ fn visit_box(field: &mut EditBox, edited: Option<&TextEdit>) -> TextEdit {
+ impl Game<'_> {
+     /// The box a typed character goes to (`type_chars_into_screen`'s choice), as it stands
+     /// after `edited` when there is one, whose responders then run.
+-    fn focused_text_edit(&mut self, edited: Option<&TextEdit>) -> Option<TextEdit> {
++    pub(super) fn focused_text_edit(&mut self, edited: Option<&TextEdit>) -> Option<TextEdit> {
+         if control::title_owns_text(&self.screen, self.title.is_some()) {
+             let mut state = None;
+             self.title
+diff --git a/crates/horizon-client/src/game/interface/ime.rs b/crates/horizon-client/src/game/interface/ime.rs
+index 22e0915..5fd49ea 100644
+--- a/crates/horizon-client/src/game/interface/ime.rs
++++ b/crates/horizon-client/src/game/interface/ime.rs
+@@ -141,9 +141,46 @@ impl Game<'_> {
+         }
+     }
+ 
++    /// Initial text and max UTF-16 unit limit for the currently focused field.
++    pub(super) fn focused_field_initial_and_limit(&mut self) -> (String, usize) {
++        if let Some(edit) = self.focused_text_edit(None) {
++            return (edit.value, edit.max_length.clamp(1, 1024));
++        }
++        (String::new(), 256)
++    }
++
++    /// Replace the focused field's text (used when a system software keyboard
++    /// edits the whole field and commits the final string).
++    pub(super) fn replace_focused_field_text(&mut self, text: &str) {
++        if !self.text_field_focused() {
++            return;
++        }
++        if let Some(mut edit) = self.focused_text_edit(None) {
++            edit.value = text.to_owned();
++            edit.cursor = edit.value.len();
++            edit.highlight = edit.cursor;
++            self.focused_text_edit(Some(&edit));
++            return;
++        }
++        // Fallback for fields with custom validators (Options, WorldOptions, Sign, Book, Dialog).
++        self.screen_text_each(text, |game, c| game.ime_type(c));
++    }
++
+     /// Text the input method committed (`WindowEvent::Ime(Commit)`).
+     pub(super) fn ime_commit(&mut self, text: &str) {
+         preedit::mark_committed();
++        if std::mem::take(&mut self.pad.menu.system_keyboard_pending) {
++            if self.prompt_open() && !self.dialog_open() {
++                return;
++            }
++            let keep_newlines = self.pad_enter_keeps_typing();
++            let clean: String = text
++                .chars()
++                .filter(|c| !c.is_control() || (keep_newlines && *c == '\n'))
++                .collect();
++            self.replace_focused_field_text(&clean);
++            return;
++        }
+         if text.is_empty() {
+             return;
+         }
+diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
+index bfdc7d7..b546755 100644
+--- a/crates/horizon-client/src/game/interface/pad_menu.rs
++++ b/crates/horizon-client/src/game/interface/pad_menu.rs
+@@ -166,6 +166,8 @@ pub(super) struct MenuCursor {
+     pub(super) trigger: Option<HeldTrigger>,
+     /// The keyboard was closed on this screen (it doesn't open by itself again).
+     osk_dismissed: bool,
++    /// A system software keyboard request is awaiting `Ime::Commit` or `Ime::Disabled`.
++    pub(super) system_keyboard_pending: bool,
+     /// The keyboard drives the focus (`key_focus`: Tab, the arrows, Enter):
+     /// focus mode whatever the screen, the OS pointer shown.
+     pub(super) keyboard: bool,
+@@ -956,7 +958,7 @@ impl Game<'_> {
+                     }
+                     Kind::Field => {
+                         self.pad_click_at(event_loop, focus.center(), false);
+-                        self.pad_open_keyboard();
++                        self.pad_open_keyboard(event_loop);
+                     }
+                     Kind::Button | Kind::Tab(_) => {
+                         self.pad_pointer_to(event_loop, focus.center());
+@@ -969,7 +971,7 @@ impl Game<'_> {
+                 }
+             }
+             // A sign has no field to press, so A opens its keyboard from anywhere on it.
+-            Button::South if !prompt && self.sign_edit.is_some() => self.pad_open_keyboard(),
++            Button::South if !prompt && self.sign_edit.is_some() => self.pad_open_keyboard(event_loop),
+             Button::South | Button::West => {
+                 self.pad_take_pointer(event_loop);
+                 self.pad_pointer_button(event_loop, button == Button::West, true);
+@@ -979,7 +981,7 @@ impl Game<'_> {
+                     && !self.pad_focusing()
+                     && field_at(&self.pad_targets(), self.cursor)
+                 {
+-                    self.pad_open_keyboard();
++                    self.pad_open_keyboard(event_loop);
+                 }
+             }
+             // Y in an inventory: a shift-click (quick move).
+@@ -1535,7 +1537,7 @@ impl Game<'_> {
+         if self.pad.in_use && self.pad.menu.pos.is_none() && self.pad.menu.open_polls == 3 {
+             self.pad_take_pointer(event_loop);
+         }
+-        if !self.pad.in_use && !self.pad.menu.keyboard {
++        if !self.pad.in_use && !self.pad.menu.keyboard && self.pad.menu.osk.is_none() {
+             self.pad_show_os_pointer(true);
+             return;
+         }
+@@ -1650,7 +1652,7 @@ impl Game<'_> {
+                 self.pad_step(event_loop, button);
+             }
+         }
+-        self.pad_auto_keyboard();
++        self.pad_auto_keyboard(event_loop);
+         // Vanilla's keyboard focus leaves the mouse pointer alone.
+         self.pad_show_os_pointer(self.pad.menu.pos.is_none() || self.pad.menu.keyboard);
+     }
+@@ -2086,7 +2088,7 @@ impl Game<'_> {
+     }
+ 
+     /// Enter on these goes on to a new line: a dialog's, a sign's or a book's page.
+-    fn pad_enter_keeps_typing(&self) -> bool {
++    pub(super) fn pad_enter_keeps_typing(&self) -> bool {
+         self.dialog_typing_lines()
+             || self.sign_edit.is_some()
+             || matches!(
+@@ -2095,10 +2097,19 @@ impl Game<'_> {
+             )
+     }
+ 
+-    /// Open the on-screen keyboard over the focused field: Horizon's, or
+-    /// Steam's on a Steam Deck (`steam://open/keyboard`, which types into
+-    /// the window like a real keyboard).
+-    fn pad_open_keyboard(&mut self) {
++    /// Open the on-screen keyboard over the focused field: Nintendo Wii U's
++    /// system keyboard on Cafe when selected, Steam's on a Steam Deck, or
++    /// Horizon's native OSK.
++    pub(super) fn pad_open_keyboard(&mut self, event_loop: &dyn EventLoopCtl) {
++        if gamepad::system_keyboard(self.settings.controller.keyboard) {
++            let (initial, max_units) = self.focused_field_initial_and_limit();
++            if event_loop.open_text_input(&initial, max_units) {
++                self.pad.menu.system_keyboard_pending = true;
++            } else {
++                log::warn!("Horizon: Nintendo Wii U system keyboard failed to open");
++            }
++            return;
++        }
+         // Without xdg-open (macOS, Windows), Horizon's keyboard instead.
+         if gamepad::steam_keyboard(self.settings.controller.keyboard)
+             && std::process::Command::new("xdg-open")
+@@ -2115,14 +2126,39 @@ impl Game<'_> {
+         self.pad.menu.osk = Some(Keyboard::new(self.pad_enter_keeps_typing(), suggests));
+     }
+ 
++    pub(super) fn pad_osk_at_top(&self, height: f32) -> bool {
++        self.pad
++            .menu
++            .focus
++            .is_some_and(|f| f.center().1 > height / 2.0)
++            || self.screen == Screen::Chat
++    }
++
++    /// Handle a pointer/touch click on Horizon's native OSK. Returns `true` if
++    /// the click landed inside the OSK panel (handled or swallowed).
++    pub(super) fn pad_osk_click(&mut self, cursor: (f32, f32)) -> bool {
++        let (w, h) = self.gui_size();
++        let at_top = self.pad_osk_at_top(h);
++        let Some(keyboard) = self.pad.menu.osk.as_mut() else {
++            return false;
++        };
++        let Some(hit) = keyboard.click(w, h, at_top, cursor) else {
++            return false;
++        };
++        if let Some(out) = hit {
++            self.pad_osk_output(out);
++        }
++        true
++    }
++
+     /// Chat or a sign opened by the pad (either menu mode): the keyboard
+     /// opens with it (once per screen; B closes it for good). Not the chat a
+     /// sleeper gets (`InBedChatScreen`): the game opens that one, not the
+     /// player, so the keyboard waits for A on its chat box.
+-    fn pad_auto_keyboard(&mut self) {
++    fn pad_auto_keyboard(&mut self, event_loop: &dyn EventLoopCtl) {
+         let menu = &self.pad.menu;
+         if osk_auto_opens(
+-            menu.osk.is_some(),
++            menu.osk.is_some() || menu.system_keyboard_pending,
+             menu.osk_dismissed,
+             self.pad.in_use,
+             menu.open_polls,
+@@ -2131,7 +2167,7 @@ impl Game<'_> {
+                     || self.sign_edit.is_some()),
+         ) {
+             self.pad.menu.osk_dismissed = true;
+-            self.pad_open_keyboard();
++            self.pad_open_keyboard(event_loop);
+         }
+     }
+ 
+@@ -2148,6 +2184,8 @@ impl Game<'_> {
+                 return;
+             }
+             Output::Done => (Some(KeyCode::Enter), None),
++            Output::CursorLeft => (Some(KeyCode::ArrowLeft), None),
++            Output::CursorRight => (Some(KeyCode::ArrowRight), None),
+             // Chat's suggestions (CommandSuggestions.keyPressed): Tab, Up and Down.
+             Output::Complete | Output::Previous | Output::Next => {
+                 if self.screen == Screen::Chat && !self.dialog_open() {
+@@ -2296,12 +2334,7 @@ impl Game<'_> {
+             return;
+         }
+         if let Some(keyboard) = &self.pad.menu.osk {
+-            let at_top = self
+-                .pad
+-                .menu
+-                .focus
+-                .is_some_and(|f| f.center().1 > batch.height / 2.0)
+-                || self.screen == Screen::Chat;
++            let at_top = self.pad_osk_at_top(batch.height);
+             let mut ui = horizon_client::ui_theme::Ui::new(&self.gui.atlas, batch, self.cursor);
+             let options = &self.ui.options;
+             keyboard.draw(&mut ui, at_top, options.pad_glyphs);
+diff --git a/crates/horizon-client/src/game/runtime/event_loop.rs b/crates/horizon-client/src/game/runtime/event_loop.rs
+index 0323997..19223bd 100644
+--- a/crates/horizon-client/src/game/runtime/event_loop.rs
++++ b/crates/horizon-client/src/game/runtime/event_loop.rs
+@@ -25,6 +25,10 @@ pub(super) trait EventLoopCtl {
+     fn exit(&self);
+     /// When the loop wakes next (`ActiveEventLoop::set_control_flow`).
+     fn set_control_flow(&self, flow: ControlFlow);
++    /// Open the platform system software keyboard if supported.
++    fn open_text_input(&self, _initial_text: &str, _max_utf16_units: usize) -> bool {
++        false
++    }
+ }
+ 
+ impl EventLoopCtl for ActiveEventLoop {
+diff --git a/crates/horizon-client/src/osk.rs b/crates/horizon-client/src/osk.rs
+index 4af9c1a..0166994 100644
+--- a/crates/horizon-client/src/osk.rs
++++ b/crates/horizon-client/src/osk.rs
+@@ -32,6 +32,9 @@ pub enum Output {
+     /// Up and Down: the suggestion before or after (or chat's history, as the arrow keys).
+     Previous,
+     Next,
++    /// Move the text cursor left or right inside the focused field.
++    CursorLeft,
++    CursorRight,
+     /// The keyboard closes; the field keeps its text.
+     Close,
+ }
+@@ -42,6 +45,8 @@ enum Key {
+     Shift,
+     Layer,
+     Space,
++    Left,
++    Right,
+     Backspace,
+     NewLine,
+     Done,
+@@ -57,17 +62,21 @@ const BOTTOM: Row = &[
+     (Key::Shift, 1.5),
+     (Key::Layer, 1.5),
+     (Key::Space, 4.0),
+-    (Key::Backspace, 1.5),
+-    (Key::Done, 1.5),
++    (Key::Left, 0.5),
++    (Key::Right, 0.5),
++    (Key::Backspace, 1.0),
++    (Key::Done, 1.0),
+ ];
+ /// The bottom row on a field of many lines: New Line beside Done.
+ const BOTTOM_LINES: Row = &[
+     (Key::Shift, 1.5),
+     (Key::Layer, 1.5),
+     (Key::Space, 2.5),
++    (Key::Left, 0.5),
++    (Key::Right, 0.5),
+     (Key::NewLine, 1.5),
+-    (Key::Backspace, 1.5),
+-    (Key::Done, 1.5),
++    (Key::Backspace, 1.0),
++    (Key::Done, 1.0),
+ ];
+ const LETTERS: [Row; 5] = [
+     &[
+@@ -250,6 +259,8 @@ pub struct Keyboard {
+     suggests: bool,
+     /// The right stick has picked and not come back to rest.
+     stick_out: bool,
++    /// Number of hint lines computed during the last draw pass (for touch hit-testing).
++    hint_lines: std::cell::Cell<usize>,
+ }
+ impl Default for Keyboard {
+     fn default() -> Self {
+@@ -263,6 +274,7 @@ impl Default for Keyboard {
+             lines: false,
+             suggests: false,
+             stick_out: false,
++            hint_lines: std::cell::Cell::new(1),
+         }
+     }
+ }
+@@ -369,6 +381,8 @@ impl Keyboard {
+                 self.col = self.col.min(self.rows()[self.row].len() - 1);
+                 None
+             }
++            Key::Left => Some(Output::CursorLeft),
++            Key::Right => Some(Output::CursorRight),
+             Key::Space => Some(Output::Text(" ".into())),
+             Key::Backspace => Some(Output::Backspace),
+             Key::NewLine => Some(Output::Enter),
+@@ -442,6 +456,7 @@ impl Keyboard {
+         const LABEL_PAD: f32 = 4.0;
+         let width = 10.0 * UNIT + 9.0 * GAP;
+         let hints = self.hint_lines(ui, glyphs, width);
++        self.hint_lines.set(hints.len().max(1));
+         let line_h = HINT_LINE * ui_theme::small();
+         let keys_h = 5.0 * KEY_H + 4.0 * GAP;
+         let height = PANEL_PAD + keys_h + HINT_GAP + hints.len() as f32 * line_h + PANEL_PAD;
+@@ -486,6 +501,8 @@ impl Keyboard {
+                     Key::Shift => tr("horizon.osk.shift", "Shift"),
+                     Key::Layer if self.symbols => "abc".into(),
+                     Key::Layer => "&123".into(),
++                    Key::Left => "<".into(),
++                    Key::Right => ">".into(),
+                     Key::Space => tr("horizon.osk.space", "Space"),
+                     Key::Backspace => tr("horizon.osk.delete", "Delete"),
+                     Key::NewLine => tr("horizon.osk.new_line", "New Line"),
+@@ -520,12 +537,72 @@ impl Keyboard {
+             );
+         }
+     }
++
++    /// Hit-test a pointer/touch click in GUI coordinates against the OSK panel and keys.
++    /// Returns `Some(None)` if inside the panel background (swallows click),
++    /// `Some(Some(out))` if a key was activated, or `None` if outside the panel.
++    pub fn click(&mut self, ui_w: f32, ui_h: f32, at_top: bool, pos: (f32, f32)) -> Option<Option<Output>> {
++        const UNIT: f32 = 50.0;
++        const GAP: f32 = 6.0;
++        const KEY_H: f32 = 38.0;
++        let width = 10.0 * UNIT + 9.0 * GAP;
++        let line_h = HINT_LINE * ui_theme::small();
++        let keys_h = 5.0 * KEY_H + 4.0 * GAP;
++        let hint_count = self.hint_lines.get().max(1);
++        let height = PANEL_PAD + keys_h + HINT_GAP + hint_count as f32 * line_h + PANEL_PAD;
++        let x0 = ((ui_w - width) / 2.0).round();
++        let y0 = if at_top { 16.0 } else { ui_h - height - 16.0 };
++        let (px, py) = pos;
++        let panel_x = x0 - PANEL_PAD;
++        let panel_y = y0 - PANEL_PAD;
++        let panel_w = width + 2.0 * PANEL_PAD;
++        if px < panel_x || px >= panel_x + panel_w || py < panel_y || py >= panel_y + height {
++            return None;
++        }
++        for (r, row) in self.rows().iter().enumerate() {
++            let y = y0 + r as f32 * (KEY_H + GAP);
++            if py < y || py >= y + KEY_H {
++                continue;
++            }
++            for (i, (_, units)) in row.iter().enumerate() {
++                let (left, _) = Self::span(row, i);
++                let x = x0 + left * (UNIT + GAP);
++                let w = units * UNIT + (units - 1.0) * GAP;
++                if px >= x && px < x + w {
++                    self.row = r;
++                    self.col = i;
++                    return Some(self.press());
++                }
++            }
++        }
++        Some(None)
++    }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn touch_click_hits_keys_and_swallows_panel_background() {
++        let mut kb = Keyboard::new(false, false);
++        // Outside the panel returns None.
++        assert_eq!(kb.click(854.0, 480.0, false, (5.0, 5.0)), None);
++        // Inside the panel hits a key (e.g. '1' at top-left of panel when at_top=true).
++        let width = 10.0 * 50.0 + 9.0 * 6.0;
++        let x0 = ((854.0_f32 - width) / 2.0_f32).round();
++        assert_eq!(
++            kb.click(854.0, 480.0, true, (x0 + 10.0, 16.0 + 10.0)),
++            Some(Some(Output::Text("1".into())))
++        );
++        // Cursor left/right keys in bottom row.
++        kb.row = 4;
++        kb.col = 3;
++        assert_eq!(kb.press(), Some(Output::CursorLeft));
++        kb.col = 4;
++        assert_eq!(kb.press(), Some(Output::CursorRight));
++    }
++
+     #[test]
+     fn rows_are_ten_units_wide() {
+         for rows in [&LETTERS, &SYMBOLS] {
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index 839db94..ab60237 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -1613,6 +1613,10 @@ impl EventLoopCtl for Loop<'_> {
+             ControlFlow::WaitUntil(when) => EventLoopControl::WaitUntil(when),
+         });
+     }
++
++    fn open_text_input(&self, initial_text: &str, max_utf16_units: usize) -> bool {
++        self.0.open_text_input(initial_text, max_utf16_units)
++    }
+ }
+ 
+ #[path = "cafe/input.rs"]
