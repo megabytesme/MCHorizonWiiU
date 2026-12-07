@@ -1,0 +1,279 @@
+diff --git a/crates/horizon-client-platform/src/cafe_memory.rs b/crates/horizon-client-platform/src/cafe_memory.rs
+index d80a5a2..9823e7a 100644
+--- a/crates/horizon-client-platform/src/cafe_memory.rs
++++ b/crates/horizon-client-platform/src/cafe_memory.rs
+@@ -26,6 +26,49 @@ unsafe extern "C" {
+         peak: usize,
+         blocks: usize,
+     );
++    fn horizon_wiiu_memory_snapshot(
++        heap_span: *mut u32,
++        heap_free: *mut u32,
++        heap_largest64: *mut u32,
++        mem1_free: *mut u32,
++    );
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct CafeMemorySnapshot {
++    pub heap_span: u32,
++    pub heap_free: u32,
++    pub heap_largest64: u32,
++    pub mem1_free: u32,
++    pub rust_live: usize,
++    pub rust_peak: usize,
++    pub rust_blocks: usize,
++}
++
++/// Read the current Rust allocator counters and Cafe OS MEM1/MEM2 heap stats.
++pub fn snapshot() -> CafeMemorySnapshot {
++    let mut heap_span = 0u32;
++    let mut heap_free = 0u32;
++    let mut heap_largest64 = 0u32;
++    let mut mem1_free = 0u32;
++    // SAFETY: all four out-pointers are valid stack integers.
++    unsafe {
++        horizon_wiiu_memory_snapshot(
++            &mut heap_span,
++            &mut heap_free,
++            &mut heap_largest64,
++            &mut mem1_free,
++        );
++    }
++    CafeMemorySnapshot {
++        heap_span,
++        heap_free,
++        heap_largest64,
++        mem1_free,
++        rust_live: LIVE.load(Relaxed),
++        rust_peak: PEAK.load(Relaxed),
++        rust_blocks: BLOCKS.load(Relaxed),
++    }
+ }
+ 
+ /// Report both Rust allocation counters and the native backing heap snapshot.
+diff --git a/crates/horizon-client-render/src/crash.rs b/crates/horizon-client-render/src/crash.rs
+index fc3816c..c344ae4 100644
+--- a/crates/horizon-client-render/src/crash.rs
++++ b/crates/horizon-client-render/src/crash.rs
+@@ -253,6 +253,9 @@ pub(crate) fn operating_system() -> String {
+ 
+ /// Logical processors and the CPU's name (`12x AMD Ryzen 5 5600X ...`).
+ pub fn cpu() -> String {
++    if cfg!(target_os = "cafe") {
++        return "3x IBM PowerPC 750CL \"Espresso\" @ 1.24 GHz".into();
++    }
+     let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
+     let name = if cfg!(target_os = "linux") {
+         read("/proc/cpuinfo").and_then(|t| horizon_system::linux_cpu_name(&t))
+diff --git a/crates/horizon-client/src/debug_overlay.rs b/crates/horizon-client/src/debug_overlay.rs
+index dd9ccf6..617fa26 100644
+--- a/crates/horizon-client/src/debug_overlay.rs
++++ b/crates/horizon-client/src/debug_overlay.rs
+@@ -542,6 +542,20 @@ impl ProcessMemory {
+     /// From `/proc/self/status` and `/proc/meminfo` on Linux, the process's
+     /// counters on Windows; `None` elsewhere.
+     pub fn read() -> Option<Self> {
++        #[cfg(target_os = "cafe")]
++        {
++            let snap = horizon_client_platform::cafe_memory::snapshot();
++            if snap.heap_span == 0 && snap.rust_live == 0 {
++                return None;
++            }
++            let max = u64::from(snap.heap_span).max(snap.rust_live as u64).max(1);
++            let allocated = u64::from(snap.heap_span.saturating_sub(snap.heap_free));
++            return Some(Self {
++                used: snap.rust_live as u64,
++                allocated,
++                max,
++            });
++        }
+         if cfg!(target_os = "linux") {
+             let status = std::fs::read_to_string("/proc/self/status").ok()?;
+             let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+@@ -596,6 +610,30 @@ impl MemoryMeter {
+     }
+ }
+ 
++/// Wii U Cafe OS heap and Rust allocator lines for F3's memory group.
++pub fn cafe_memory_detail_lines(
++    rust_live: usize,
++    rust_peak: usize,
++    rust_blocks: usize,
++    mem1_free: u32,
++    largest64: u32,
++) -> [String; 2] {
++    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
++    [
++        format!(
++            "Rust heap: {:.1} MiB live ({:.1} MiB peak, {} blocks)",
++            mib(rust_live as u64),
++            mib(rust_peak as u64),
++            rust_blocks,
++        ),
++        format!(
++            "Cafe heaps: MEM1 {:.1} MiB free, MEM2 max block {:.1} MiB",
++            mib(u64::from(mem1_free)),
++            mib(u64::from(largest64)),
++        ),
++    ]
++}
++
+ /// `DebugEntryMemory`'s three lines.
+ pub fn memory_lines(m: ProcessMemory, rate: i64) -> [String; 3] {
+     let mib = |bytes: u64| bytes / 1024 / 1024;
+@@ -656,6 +694,19 @@ mod tests {
+         assert_eq!(cache.fresh(start, layout).map(<[_]>::len), Some(0));
+     }
+ 
++    #[test]
++    fn cafe_memory_detail_lines_format_mib_and_blocks() {
++        let lines = cafe_memory_detail_lines(
++            128 * 1024 * 1024,
++            256 * 1024 * 1024,
++            4200,
++            16 * 1024 * 1024,
++            512 * 1024 * 1024,
++        );
++        assert_eq!(lines[0], "Rust heap: 128.0 MiB live (256.0 MiB peak, 4200 blocks)");
++        assert_eq!(lines[1], "Cafe heaps: MEM1 16.0 MiB free, MEM2 max block 512.0 MiB");
++    }
++
+     #[test]
+     fn counts_read_in_three_digits_with_an_si_suffix() {
+         for (n, want) in [
+diff --git a/crates/horizon-client/src/game/interface/debug_keys.rs b/crates/horizon-client/src/game/interface/debug_keys.rs
+index 8a758b8..fbc7f13 100644
+--- a/crates/horizon-client/src/game/interface/debug_keys.rs
++++ b/crates/horizon-client/src/game/interface/debug_keys.rs
+@@ -418,19 +418,27 @@ impl Game<'_> {
+     /// `DebugEntryFps`.
+     pub(super) fn debug_fps_line(&self, d: &mut debug_overlay::Displayer) {
+         let limit = self.framerate_limit();
+-        let present = self
+-            .renderer
+-            .as_ref()
+-            .map_or("", |r| match r.config.present_mode {
++        let present = self.renderer.as_ref().map_or(
++            if cfg!(target_os = "cafe") {
++                " (fifo)"
++            } else {
++                ""
++            },
++            |r| match r.config.present_mode {
+                 wgpu::PresentMode::Immediate => " (immediate)",
+                 wgpu::PresentMode::Mailbox => " (mailbox)",
+                 wgpu::PresentMode::Fifo => " (fifo)",
+                 wgpu::PresentMode::FifoRelaxed => " (fifo relaxed)",
+                 _ => "",
+-            });
+-        let refresh = self.debug_refresh_rate().map_or("0".into(), |mhz| {
+-            debug_overlay::refresh_rate_label(f64::from(mhz) / 1000.0)
+-        });
++            },
++        );
++        let refresh = if cfg!(target_os = "cafe") {
++            debug_overlay::refresh_rate_label(59.94)
++        } else {
++            self.debug_refresh_rate().map_or("0".into(), |mhz| {
++                debug_overlay::refresh_rate_label(f64::from(mhz) / 1000.0)
++            })
++        };
+         // Horizon: with frame generation running, the frames reaching the screen too.
+         let generated = self
+             .renderer
+@@ -551,6 +559,37 @@ impl Game<'_> {
+                 ],
+             );
+         }
++        #[cfg(target_os = "cafe")]
++        if self.renderer.is_none() {
++            d.group(
++                "system",
++                [format!(
++                    "CPU: {}",
++                    DEBUG_CPU.get_or_init(horizon_client::crash::cpu)
++                )],
++            );
++            d.group(
++                "system",
++                [format!(
++                    "Display: {}x{} (Nintendo)",
++                    framebuffer[0], framebuffer[1]
++                )],
++            );
++            if self.settings.horizon.dynamic_resolution {
++                let scale = super::frame_autotune::world_scale(
++                    &self.settings.horizon,
++                    &self.dynamic_resolution,
++                );
++                d.group("system", [format!("Resolution Scale: {scale}% (dynamic)")]);
++            }
++            d.group(
++                "system",
++                [
++                    "AMD Radeon \"Latte\" (GX2)".to_owned(),
++                    "GX2 Cafe OS".to_owned(),
++                ],
++            );
++        }
+         // Horizon's own: HDR's output while the setting is on, under the GPU (a group of its
+         // own would move others to the other column).
+         if let Some(r) = self.renderer.as_ref()
+diff --git a/crates/horizon-client/src/game/interface/debug_lines.rs b/crates/horizon-client/src/game/interface/debug_lines.rs
+index 7787112..1449063 100644
+--- a/crates/horizon-client/src/game/interface/debug_lines.rs
++++ b/crates/horizon-client/src/game/interface/debug_lines.rs
+@@ -106,6 +106,20 @@ impl Game<'_> {
+                     if let Some(lines) = self.memory_meter.borrow_mut().lines() {
+                         d.group("memory", lines);
+                     }
++                    #[cfg(target_os = "cafe")]
++                    {
++                        let snap = horizon_client_platform::cafe_memory::snapshot();
++                        d.group(
++                            "memory",
++                            overlay::cafe_memory_detail_lines(
++                                snap.rust_live,
++                                snap.rust_peak,
++                                snap.rust_blocks,
++                                snap.mem1_free,
++                                snap.heap_largest64,
++                            ),
++                        );
++                    }
+                 }
+                 "particle_render_stats" => d.line(format!("P: {}", self.particles.len())),
+                 "player_position" | "player_section_position" => {
+diff --git a/wiiu/loading_app/memory.c b/wiiu/loading_app/memory.c
+index 6f38420..b97b562 100644
+--- a/wiiu/loading_app/memory.c
++++ b/wiiu/loading_app/memory.c
+@@ -164,3 +164,27 @@ void horizon_wiiu_memory_report_display_surfaces(void)
+             tv ? tv->surface.imageSize : 0, tv_depth ? tv_depth->surface.imageSize : 0,
+             drc ? drc->surface.imageSize : 0, drc_depth ? drc_depth->surface.imageSize : 0);
+ }
++
++void horizon_wiiu_memory_snapshot(uint32_t *heap_span, uint32_t *heap_free,
++                                  uint32_t *heap_largest64, uint32_t *mem1_free)
++{
++   if (heap_span) *heap_span = 0;
++   if (heap_free) *heap_free = 0;
++   if (heap_largest64) *heap_largest64 = 0;
++   if (mem1_free) *mem1_free = 0;
++   if (default_heap) {
++      if (heap_span) {
++         *heap_span = (uint32_t)((uintptr_t)default_heap->dataEnd - (uintptr_t)default_heap->dataStart);
++      }
++      if (heap_free) {
++         *heap_free = MEMGetTotalFreeSizeForExpHeap(default_heap);
++      }
++      if (heap_largest64) {
++         *heap_largest64 = MEMGetAllocatableSizeForExpHeapEx(default_heap, 64);
++      }
++   }
++   MEMHeapHandle mem1 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1);
++   if (mem1 && mem1_free) {
++      *mem1_free = MEMGetTotalFreeSizeForExpHeap(mem1);
++   }
++}

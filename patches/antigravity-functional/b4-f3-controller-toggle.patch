@@ -1,0 +1,241 @@
+diff --git a/crates/horizon-client-input/src/radial.rs b/crates/horizon-client-input/src/radial.rs
+index 861443d..27cc80d 100644
+--- a/crates/horizon-client-input/src/radial.rs
++++ b/crates/horizon-client-input/src/radial.rs
+@@ -322,20 +322,29 @@ impl Preset {
+     /// straight directions, the easiest to flick. `RadialAction::ALL` has the rest.
+     fn page(self) -> Page {
+         use RadialAction as A;
+-        let (name, [up, right, down]) = match self {
++        let (name, up, right, down, left) = match self {
+             Self::General => (
+                 GENERAL_PAGE_NAME,
+-                [A::Advancements, A::Command, A::SocialInteractions],
++                A::Advancements,
++                A::Command,
++                A::SocialInteractions,
++                None,
+             ),
+             Self::Camera => (
+                 CAMERA_PAGE_NAME,
+-                [A::Screenshot, A::ToggleGui, A::SmoothCamera],
++                A::Screenshot,
++                A::ToggleGui,
++                A::SmoothCamera,
++                Some(A::DebugOverlay),
+             ),
+         };
+         let mut slots: [Slot; SLOTS] = Default::default();
+         for (at, action) in [(0, up), (2, right), (4, down)] {
+             slots[at] = Slot::Action(action);
+         }
++        if let Some(action) = left {
++            slots[6] = Slot::Action(action);
++        }
+         Page {
+             name: PageName::Builtin(name),
+             kind: PageKind::Fixed(slots),
+diff --git a/crates/horizon-client-render/src/options_file.rs b/crates/horizon-client-render/src/options_file.rs
+index 1d93f6d..f5ca396 100644
+--- a/crates/horizon-client-render/src/options_file.rs
++++ b/crates/horizon-client-render/src/options_file.rs
+@@ -160,6 +160,7 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
+         id("narrator", 4, 0),
+         id("particles", 3, 0),
+         b("reducedDebugInfo", false),
++        b("debugOverlay", false),
+         def("renderClouds", O(Clouds), V::Int(2)),
+         i("cloudRange", 2, 128, 128),
+         i("renderDistance", 2, MAX_RENDER_DISTANCE, 12),
+diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
+index 2d77a9f..11e81b8 100644
+--- a/crates/horizon-client-render/src/options_ui.rs
++++ b/crates/horizon-client-render/src/options_ui.rs
+@@ -301,6 +301,7 @@ impl Opt {
+             Opt::OnlySecureChat => "options.onlyShowSecureChat",
+             Opt::SaveChatDrafts => "options.chat.drafts",
+             Opt::ReducedDebugInfo => "options.reducedDebugInfo",
++            Opt::DebugOverlay => "horizon.options.debug_overlay",
+             Opt::HighContrast => "options.accessibility.high_contrast",
+             Opt::ShowSubtitles => "options.showSubtitles",
+             Opt::MusicFrequency => "options.music_frequency",
+@@ -875,6 +876,7 @@ impl Opt {
+             Opt::ChatLinksPrompt => on_off(s.chat_links_prompt),
+             Opt::AutoSuggestions => on_off(s.auto_suggestions),
+             Opt::ReducedDebugInfo => on_off(s.reduced_debug_info),
++            Opt::DebugOverlay => on_off(s.debug_overlay),
+             Opt::HighContrast => on_off(s.high_contrast),
+             Opt::ShowSubtitles => on_off(s.show_subtitles),
+             Opt::SoundDevice => {
+@@ -1179,6 +1181,7 @@ impl Opt {
+             Opt::ChatLinksPrompt => s.chat_links_prompt = !s.chat_links_prompt,
+             Opt::AutoSuggestions => s.auto_suggestions = !s.auto_suggestions,
+             Opt::ReducedDebugInfo => s.reduced_debug_info = !s.reduced_debug_info,
++            Opt::DebugOverlay => s.debug_overlay = !s.debug_overlay,
+             Opt::HighContrast => s.high_contrast = !s.high_contrast,
+             Opt::ShowSubtitles => s.show_subtitles = !s.show_subtitles,
+             Opt::SoundDevice => {
+@@ -2871,6 +2874,7 @@ impl OptionsUi {
+                     Opt::Vignette,
+                     Opt::AttackIndicator,
+                     Opt::ChunkFade,
++                    Opt::DebugOverlay,
+                 ]));
+                 self.filter_option_rows(rows)
+             }
+@@ -3603,7 +3607,7 @@ impl OptionsUi {
+     ) -> Vec<Event> {
+         let mut events = Vec::new();
+         opt.cycle(s, back, framebuffer);
+-        if opt == Opt::ReducedDebugInfo {
++        if matches!(opt, Opt::ReducedDebugInfo | Opt::DebugOverlay) {
+             events.push(Event::DebugEntriesChanged);
+         }
+         if opt == Opt::Preset {
+diff --git a/crates/horizon-client-render/src/radial_overlay.rs b/crates/horizon-client-render/src/radial_overlay.rs
+index e46d161..5180689 100644
+--- a/crates/horizon-client-render/src/radial_overlay.rs
++++ b/crates/horizon-client-render/src/radial_overlay.rs
+@@ -107,6 +107,8 @@ pub struct Toggles {
+     pub hud_hidden: bool,
+     /// The cinematic camera (`Options.smoothCamera`) is on.
+     pub cinematic: bool,
++    /// F3: the debug overlay is visible.
++    pub debug_overlay: bool,
+ }
+ 
+ /// A toggle's state now and after a press, as language keys; `None` for an action that isn't a
+diff --git a/crates/horizon-client-render/src/settings.rs b/crates/horizon-client-render/src/settings.rs
+index a64bdaf..16370cd 100644
+--- a/crates/horizon-client-render/src/settings.rs
++++ b/crates/horizon-client-render/src/settings.rs
+@@ -173,6 +173,7 @@ pub struct Settings {
+     pub chat_line_spacing: f32,
+     pub auto_suggestions: bool,
+     pub reduced_debug_info: bool,
++    pub debug_overlay: bool,
+     pub high_contrast: bool,
+     /// `showSubtitles`: the closed-caption overlay.
+     pub show_subtitles: bool,
+@@ -282,6 +283,7 @@ impl Default for Settings {
+             chat_line_spacing: 0.0,
+             auto_suggestions: true,
+             reduced_debug_info: false,
++            debug_overlay: false,
+             high_contrast: false,
+             show_subtitles: false,
+             notification_display_time: 1.0,
+@@ -564,6 +566,7 @@ impl Settings {
+             chat_line_spacing: f.double("chatLineSpacing") as f32,
+             auto_suggestions: f.bool("autoSuggestions"),
+             reduced_debug_info: f.bool("reducedDebugInfo"),
++            debug_overlay: f.bool("debugOverlay"),
+             high_contrast: f.bool("highContrast"),
+             show_subtitles: f.bool("showSubtitles"),
+             notification_display_time: f.double("notificationDisplayTime") as f32,
+@@ -686,6 +689,7 @@ impl Settings {
+         put_f(&mut f, "chatLineSpacing", self.chat_line_spacing);
+         put_b(&mut f, "autoSuggestions", self.auto_suggestions);
+         put_b(&mut f, "reducedDebugInfo", self.reduced_debug_info);
++        put_b(&mut f, "debugOverlay", self.debug_overlay);
+         put_b(&mut f, "highContrast", self.high_contrast);
+         put_b(&mut f, "showSubtitles", self.show_subtitles);
+         put_f(
+@@ -866,6 +870,7 @@ pub enum Opt {
+     AutoSuggestions,
+     HideMatchedNames,
+     ReducedDebugInfo,
++    DebugOverlay,
+     OnlySecureChat,
+     SaveChatDrafts,
+     HighContrast,
+diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
+index a73ff93..e60edae 100644
+--- a/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -186,6 +186,7 @@
+   "horizon.radial.action.pad_hotbarNext": "Next Slot",
+   "horizon.radial.action.key_fullscreen": "Fullscreen",
+   "horizon.radial.action.key_quickActions": "Quick Actions",
++  "horizon.options.debug_overlay": "Debug Screen (F3)",
+   "horizon.radial.action.key_debug_overlay": "Debug Screen",
+   "horizon.radial.missing": "Missing",
+   "horizon.radial.why.missing": "Unknown action",
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2a368bf..6e85bfb 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -10901,7 +10901,7 @@ impl<'a> Game<'a> {
+             toggles: Default::default(),
+             was_playing: false,
+             pause: false,
+-            debug: false,
++            debug: settings.debug_overlay,
+             gpu_passes: false,
+             gpu_pass_detail: false,
+             screen: Screen::Playing,
+diff --git a/crates/horizon-client/src/game/interface/debug_keys.rs b/crates/horizon-client/src/game/interface/debug_keys.rs
+index b120002..8a758b8 100644
+--- a/crates/horizon-client/src/game/interface/debug_keys.rs
++++ b/crates/horizon-client/src/game/interface/debug_keys.rs
+@@ -67,12 +67,21 @@ impl DebugHost for Host<'_, '_> {
+ }
+ 
+ impl Game<'_> {
+-    /// `DebugScreenEntryList.setOverlayVisible`: rebuild on each visibility transition.
+-    fn set_debug_overlay(&mut self, visible: bool) {
++    /// `DebugScreenEntryList.setOverlayVisible`: rebuild on each visibility transition
++    /// and persist the choice so controller-only sessions retain it.
++    pub(in crate::game) fn set_debug_overlay(&mut self, visible: bool) {
+         if self.debug != visible {
+             self.debug = visible;
+             self.debug_entries.invalidate();
+         }
++        if self.settings.debug_overlay != visible {
++            self.settings.debug_overlay = visible;
++            self.settings.file.set(
++                "debugOverlay",
++                horizon_client::options_file::V::Bool(visible),
++            );
++            self.settings.save(&Game::options_path());
++        }
+     }
+ 
+     fn open_screen(&self) -> OpenScreen {
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 1b01934..c00eb33 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -728,7 +728,7 @@ impl Game<'_> {
+             // KeyboardHandler: F3 alone, let go, shows or hides the debug screen.
+             Route::DebugOverlay => {
+                 if down {
+-                    self.debug = !self.debug;
++                    self.set_debug_overlay(!self.debug);
+                 }
+                 Ok(())
+             }
+diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+index 3d4e512..8be06bb 100644
+--- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
++++ b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+@@ -530,6 +530,7 @@ impl Game<'_> {
+             },
+             hud_hidden: self.ui.hide_gui,
+             cinematic: self.smooth_camera,
++            debug_overlay: self.debug,
+         }
+     }
+ 
+diff --git a/crates/horizon-client/src/game/interface/render_settings.rs b/crates/horizon-client/src/game/interface/render_settings.rs
+index 8d520a7..0025471 100644
+--- a/crates/horizon-client/src/game/interface/render_settings.rs
++++ b/crates/horizon-client/src/game/interface/render_settings.rs
+@@ -189,6 +189,7 @@ impl Game<'_> {
+         if self.settings.sound_device != self.audio.device() {
+             let _ = self.audio.set_device(&self.settings.sound_device);
+         }
++        self.set_debug_overlay(self.settings.debug_overlay);
+         self.apply_ui_settings();
+     }
+ 

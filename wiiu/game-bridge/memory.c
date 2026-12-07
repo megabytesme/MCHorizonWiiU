@@ -82,3 +82,27 @@ void horizon_wiiu_memory_report_display_surfaces(void)
             tv ? tv->surface.imageSize : 0, tv_depth ? tv_depth->surface.imageSize : 0,
             drc ? drc->surface.imageSize : 0, drc_depth ? drc_depth->surface.imageSize : 0);
 }
+
+void horizon_wiiu_memory_snapshot(uint32_t *heap_span, uint32_t *heap_free,
+                                  uint32_t *heap_largest64, uint32_t *mem1_free)
+{
+   if (heap_span) *heap_span = 0;
+   if (heap_free) *heap_free = 0;
+   if (heap_largest64) *heap_largest64 = 0;
+   if (mem1_free) *mem1_free = 0;
+   if (default_heap) {
+      if (heap_span) {
+         *heap_span = (uint32_t)((uintptr_t)default_heap->dataEnd - (uintptr_t)default_heap->dataStart);
+      }
+      if (heap_free) {
+         *heap_free = MEMGetTotalFreeSizeForExpHeap(default_heap);
+      }
+      if (heap_largest64) {
+         *heap_largest64 = MEMGetAllocatableSizeForExpHeapEx(default_heap, 64);
+      }
+   }
+   MEMHeapHandle mem1 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1);
+   if (mem1 && mem1_free) {
+      *mem1_free = MEMGetTotalFreeSizeForExpHeap(mem1);
+   }
+}
