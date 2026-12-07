@@ -258,7 +258,10 @@ impl<G: GameFiles> LocalService<G> {
         game: G,
         about: &'static [(&'static str, &'static str)],
     ) -> Self {
-        let (store, preferences) = Store::open(base.join("launcher"));
+        let (mut store, mut preferences) = Store::open(base.join("launcher"));
+        if store.ensure_default_servers(&mut preferences) && store.has_saved() {
+            let _ = store.commit(&preferences);
+        }
         let message = store.notice;
         let target = preferences
             .server

@@ -1,0 +1,26 @@
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index f570901..88c34ad 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -111,6 +111,7 @@ mod-points = { package = "horizon-mod-points", path = "../horizon-mod-points" }
+ horizon-wiiu-entropy = { path = "../../wiiu/entropy" }
+ cafe_winit = { package = "winit", path = "../../wiiu/winit" }
+ horizon-wiiu-fs = { path = "../../wiiu/fs" }
++horizon-official-servers = { path = "../horizon-official-servers" }
+ 
+ [target.'cfg(unix)'.dependencies]
+ # The server thread's CPU time per tick (`HORIZON_SPIKES`, spans.rs).
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index 839db94..ea353e5 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -1553,6 +1553,9 @@ impl CafeLoadingResult {
+ }
+ 
+ pub(crate) fn run_hosted_cafe(options: Options, host: &mut dyn CafeLoadingHost) -> Result<CafeRunOutcome> {
++    if !options.offscreen && options.benchmark.is_none() {
++        horizon_official_servers::update(&horizon_client::logging::player_dir());
++    }
+     let mut outcome = CafeRunOutcome::Finished;
+     let result = run_with_loading(options, Default::default(), true, |options, settings, root, pack_error, started| {
+         let resources = std::cell::OnceCell::new();

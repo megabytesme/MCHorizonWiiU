@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 const SCHEMA: u32 = 2;
 const LIMIT: u64 = 64 * 1024;
 pub const ENTRIES: usize = 48;
+pub const OFFICIAL_SERVER_NAME: &str = "Horizon Official";
+pub const OFFICIAL_SERVER_ADDRESS: &str = "play.playhorizon.dev";
+const OFFICIAL_SERVER_PREVIOUS: &[&str] = &["horizon.bunchy7s.dev"];
+const OFFICIAL_MARKER: &str = "horizon_official_server.txt";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -285,6 +289,92 @@ impl Store {
         )
     }
 
+    /// Whether settings have already been persisted on disk.
+    pub fn has_saved(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Seed or migrate the default Horizon server in Night's saved server list
+    /// idempotently, matching desktop Horizon's `horizon_official_servers` rules.
+    pub fn ensure_default_servers(&self, preferences: &mut Preferences) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let key = |raw: &str| {
+            endpoint(raw).map(|value| {
+                let lower = value.to_ascii_lowercase();
+                lower.strip_suffix(":25565").unwrap_or(&lower).to_owned()
+            })
+        };
+        let target_key = key(OFFICIAL_SERVER_ADDRESS);
+        let marker = self.directory.join(OFFICIAL_MARKER);
+        let offered = match fs::read_to_string(&marker) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => Some(String::new()),
+        };
+        if offered
+            .as_deref()
+            .is_some_and(|addr| key(addr.trim_end_matches(['\r', '\n'])) == target_key)
+        {
+            return false;
+        }
+        let mut changed = false;
+        let has_target = preferences
+            .servers
+            .iter()
+            .any(|server| key(&server.address) == target_key);
+        let mut index = 0;
+        while index < preferences.servers.len() {
+            let entry_key = key(&preferences.servers[index].address);
+            let is_previous = OFFICIAL_SERVER_PREVIOUS
+                .iter()
+                .any(|prev| key(prev) == entry_key);
+            if is_previous {
+                if !has_target {
+                    preferences.servers[index].address = OFFICIAL_SERVER_ADDRESS.into();
+                    changed = true;
+                    break;
+                }
+                preferences.servers.remove(index);
+                if let Some(selected) = preferences.server {
+                    preferences.server = match selected.cmp(&index) {
+                        std::cmp::Ordering::Equal => None,
+                        std::cmp::Ordering::Greater => Some(selected - 1),
+                        std::cmp::Ordering::Less => Some(selected),
+                    };
+                }
+                changed = true;
+                continue;
+            }
+            index += 1;
+        }
+        if offered.is_none()
+            && !preferences
+                .servers
+                .iter()
+                .any(|server| key(&server.address) == target_key)
+            && preferences.servers.len() < ENTRIES
+        {
+            preferences.servers.insert(
+                0,
+                Server {
+                    name: OFFICIAL_SERVER_NAME.into(),
+                    address: OFFICIAL_SERVER_ADDRESS.into(),
+                },
+            );
+            if let Some(selected) = &mut preferences.server {
+                *selected += 1;
+            }
+            changed = true;
+        }
+        if self.active.is_some() {
+            let _ = fs::create_dir_all(&self.directory);
+            let _ = fs::write(&marker, format!("{OFFICIAL_SERVER_ADDRESS}\n"));
+        }
+        changed
+    }
+
     pub fn commit(&mut self, preferences: &Preferences) -> io::Result<()> {
         if self.read_only || !preferences.validate() {
             return Err(invalid("settings cannot be saved"));
@@ -320,6 +410,10 @@ impl Store {
         self.active = Some(inactive);
         self.generation = generation;
         self.notice = "";
+        let marker = self.directory.join(OFFICIAL_MARKER);
+        if !marker.exists() {
+            let _ = fs::write(&marker, format!("{OFFICIAL_SERVER_ADDRESS}\n"));
+        }
         Ok(())
     }
 }

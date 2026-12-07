@@ -377,3 +377,78 @@ fn reports_read_existing_metrics_without_mutating_files() {
     assert_eq!(service.model().rows[0].detail.as_str(), "11.7");
     assert_eq!(fs::read(file).unwrap(), report);
 }
+
+#[test]
+fn default_official_server_seeds_migrates_and_respects_user_edits() {
+    let root = Scratch::new();
+    let service = open(&root);
+    assert_eq!(service.preferences.servers.len(), 1);
+    assert_eq!(service.preferences.servers[0].name, "Horizon Official");
+    assert_eq!(
+        service.preferences.servers[0].address,
+        "play.playhorizon.dev"
+    );
+
+    // Reopening is idempotent and preserves user-added servers.
+    let mut service = open(&root);
+    service.command(OPEN_LIBRARY, 0, "");
+    action(&mut service, "Saved servers");
+    action(&mut service, "Add server");
+    service.command(TEXT_ACCEPTED, 0, "Custom");
+    service.command(TEXT_ACCEPTED, 0, "custom.example:25570");
+    let reopened = open(&root);
+    assert_eq!(reopened.preferences.servers.len(), 2);
+    assert_eq!(
+        reopened.preferences.servers[0].address,
+        "play.playhorizon.dev"
+    );
+    assert_eq!(reopened.preferences.servers[1].address, "custom.example:25570");
+
+    // Removing the default server is respected on future launches.
+    let mut service = open(&root);
+    service.command(OPEN_LIBRARY, 0, "");
+    action(&mut service, "Saved servers");
+    action(&mut service, "Horizon Official");
+    action(&mut service, "Remove server");
+    action(&mut service, "Confirm removal");
+    let after_delete = open(&root);
+    assert_eq!(after_delete.preferences.servers.len(), 1);
+    assert_eq!(
+        after_delete.preferences.servers[0].address,
+        "custom.example:25570"
+    );
+
+    // Existing entry with port variation is not duplicated; old address moves once.
+    let dup_root = Scratch::new();
+    let (mut store, mut prefs) = Store::open(dup_root.0.join("launcher"));
+    prefs.servers.push(night_store::Server {
+        name: "My SMP".into(),
+        address: "play.playhorizon.dev:25565".into(),
+    });
+    store.commit(&prefs).unwrap();
+    let dup_service = open(&dup_root);
+    assert_eq!(dup_service.preferences.servers.len(), 1);
+    assert_eq!(dup_service.preferences.servers[0].name, "My SMP");
+
+    let moved_root = Scratch::new();
+    let launcher_dir = moved_root.0.join("launcher");
+    fs::create_dir_all(&launcher_dir).unwrap();
+    let (mut store, mut prefs) = Store::open(launcher_dir.clone());
+    prefs.servers.push(night_store::Server {
+        name: "Old SMP".into(),
+        address: "horizon.bunchy7s.dev:25565".into(),
+    });
+    store.commit(&prefs).unwrap();
+    fs::write(
+        launcher_dir.join("horizon_official_server.txt"),
+        "horizon.bunchy7s.dev\n",
+    )
+    .unwrap();
+    let moved_service = open(&moved_root);
+    assert_eq!(moved_service.preferences.servers.len(), 1);
+    assert_eq!(moved_service.preferences.servers[0].name, "Old SMP");
+    assert_eq!(
+        moved_service.preferences.servers[0].address,
+        "play.playhorizon.dev"
+    );
+}
