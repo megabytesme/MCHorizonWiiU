@@ -53,7 +53,7 @@ index ff78ec3..6b39c58 100644
                  }
              }
 diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
-index 49424da..2039a4b 100644
+index 49424da..37cbee7 100644
 --- a/wiiu/loading_host/lib.rs
 +++ b/wiiu/loading_host/lib.rs
 @@ -23,6 +23,7 @@ mod hud_views;
@@ -89,7 +89,7 @@ index 49424da..2039a4b 100644
              _thread: PhantomData,
          })
      }
-@@ -1315,6 +1320,298 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+@@ -1315,6 +1320,313 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
      }
  
      /// Admit standalone renderer diagnostics only on the ordinary hosted entry.
@@ -214,13 +214,22 @@ index 49424da..2039a4b 100644
 +                        let Some(solid) = entry.solid.as_ref() else {
 +                            continue;
 +                        };
-+                        if !solid
-+                            .bounds
-+                            .is_none_or(|b| prepared_cull.intersects_bounds(b))
-+                        {
++                        let params = match solid.bounds {
++                            Some(bounds) => solid_draw_plan::SolidDraw::project_prepared(
++                                key,
++                                bounds,
++                                &projection,
++                                &prepared_cull,
++                            ),
++                            None => solid_draw_plan::SolidDraw::project(
++                                key,
++                                None,
++                                &projection,
++                            ),
++                        };
++                        let Some(prepared) = params else {
 +                            continue;
-+                        }
-+                        let prepared = projection.section(key);
++                        };
 +                        let [ox, oy, oz] = prepared.origin.map(|v| v as f32);
 +                        let origin = [ox, oy, oz, 0.0];
 +                        if unsafe {
@@ -238,7 +247,7 @@ index 49424da..2039a4b 100644
 +            }
 +
 +            if let Some(hud) = presenter.hud.as_mut() {
-+                let atlas_updates = AtlasUpdates {
++                let make_atlas_updates = || AtlasUpdates {
 +                    animated: true,
 +                    frame_patches_prepared: atlas_patches_prepared,
 +                };
@@ -253,7 +262,7 @@ index 49424da..2039a4b 100644
 +                            desc.rect,
 +                            target,
 +                            frame.ticks,
-+                            atlas_updates,
++                            make_atlas_updates(),
 +                            Some((lanes.as_ptr(), desc.hud_lane)),
 +                        )
 +                    } {
@@ -272,7 +281,7 @@ index 49424da..2039a4b 100644
 +                            desc.rect,
 +                            target,
 +                            frame.ticks,
-+                            atlas_updates,
++                            make_atlas_updates(),
 +                        )
 +                    }
 +                    .map_err(|_| "GX2 multi-view direct HUD draw failed")?;
@@ -368,18 +377,24 @@ index 49424da..2039a4b 100644
 +                std::ptr::null(),
 +            )
 +        };
-+        let draw_result = state.result;
++        let MultiDraw {
++            result: draw_result,
++            tv_drawn,
++            drc_drawn,
++            per_view_sections,
++            used_direct_hud,
++            ..
++        } = state;
 +        let report = multi_view::MultiViewBudgetReport {
 +            used_direct_whb_targets: true,
 +            extra_mem1_bytes: 0,
 +            hud_lane_count: plan.required_hud_lanes,
 +            hud_lane_bytes: plan.required_hud_lanes * multi_view::HUD_LANE_BYTES_PER_VIEW,
 +            shared_terrain_resident_bytes: self.terrain_resident_bytes,
-+            tv_views_drawn: state.tv_drawn,
-+            drc_views_drawn: state.drc_drawn,
-+            per_view_sections: state.per_view_sections,
++            tv_views_drawn: tv_drawn,
++            drc_views_drawn: drc_drawn,
++            per_view_sections,
 +        };
-+        let used_direct_hud = state.used_direct_hud;
 +        self.multi_view.record_frame(report, used_direct_hud);
 +        draw_result?;
 +        Ok(status == 0)

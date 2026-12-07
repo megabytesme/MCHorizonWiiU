@@ -1,0 +1,891 @@
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index d6e678f..5e3b53c 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -137,6 +137,8 @@ pub(super) use performance::CafePerformance;
+ 
+ #[path = "cafe_terrain_admission.rs"]
+ mod terrain_admission;
++#[path = "cafe_multiplayer.rs"]
++pub mod cafe_multiplayer;
+ pub use terrain_admission::{CafeTerrainAdmission, CafeTerrainUpload};
+ 
+ impl Game<'_> {
+@@ -783,9 +785,11 @@ impl<'resources> CafeLoadingSession<'resources> {
+             benchmark_status: None,
+             #[cfg(target_os = "cafe")]
+             next_benchmark_status: Instant::now(),
++            res,
+             game,
+             entry_kind,
+             screenshot_worker: None,
++            multiplayer: None,
+             #[cfg(target_os = "cafe")]
+             next_memory_sample: None,
+         }))
+@@ -848,9 +852,11 @@ pub struct CafeGameSession<'resources> {
+     benchmark_status: Option<horizon_client::benchmark::Progress>,
+     #[cfg(target_os = "cafe")]
+     next_benchmark_status: Instant,
++    res: &'resources Arc<Resources>,
+     game: Game<'resources>,
+     entry_kind: CafeGameEntryKind,
+     screenshot_worker: Option<std::thread::JoinHandle<()>>,
++    multiplayer: Option<cafe_multiplayer::CafeMultiplayerSession<'resources>>,
+     #[cfg(target_os = "cafe")]
+     next_memory_sample: Option<Instant>,
+ }
+@@ -949,6 +955,7 @@ impl CafeGameSession<'_> {
+ 
+     #[cfg(target_os = "cafe")]
+     pub fn shutdown_hosted(&mut self) -> Result<()> {
++        self.remove_all_local_guests();
+         self.cancel_benchmark();
+         self.game.pad_close_output();
+         let saved = self.game.save_for_exit();
+@@ -987,6 +994,120 @@ impl CafeGameSession<'_> {
+         )
+     }
+ 
++    /// Default-off Wii U local multiplayer setting (`horizon-extras.txt`).
++    pub fn local_multiplayer_setting(&self) -> bool {
++        self.game.settings.extras.local_multiplayer
++    }
++
++    /// Optional GamePad-player TV view toggle (automatically unavailable at 5 players).
++    pub fn local_multiplayer_gamepad_on_tv(&self) -> bool {
++        self.game.settings.extras.local_multiplayer_gamepad_on_tv
++    }
++
++    /// Splitscreen 2-player and 3-player layout preferences (`splitscreenTwo`, `splitscreenThree`).
++    pub fn splitscreen_layout_prefs(&self) -> (u8, u8) {
++        (
++            self.game.settings.extras.splitscreen_two,
++            self.game.settings.extras.splitscreen_three,
++        )
++    }
++
++    /// Current requested render distance (for memory budget fallback checks).
++    pub fn render_distance(&self) -> u32 {
++        self.game.settings.render_distance.max(2) as u32
++    }
++
++    /// True once Player 1 is actively playing inside a local integrated world.
++    pub fn in_playable_local_world(&self) -> bool {
++        self.game.title.is_none()
++            && self.game.player.is_some()
++            && self.game.integrated.is_some()
++    }
++
++    /// True when at least one local guest player is active alongside Player 1.
++    pub fn has_local_guests(&self) -> bool {
++        self.multiplayer
++            .as_ref()
++            .is_some_and(|mp| !mp.is_empty())
++    }
++
++    /// Admit a local guest player (`seat` 1..=4, KPAD `channel` 0..3) into P1's integrated world.
++    pub fn admit_local_guest(
++        &mut self,
++        seat: u8,
++        channel: u8,
++        profile_name: &str,
++        viewport: [u32; 2],
++    ) -> Result<()> {
++        let mp = self.multiplayer.get_or_insert_with(Default::default);
++        mp.admit_guest(self.res, &mut self.game, seat, channel, profile_name, viewport)
++    }
++
++    /// Remove one local guest cleanly without disturbing P1 or remaining guests.
++    pub fn remove_local_guest(&mut self, seat: u8) -> Option<String> {
++        let removed = self
++            .multiplayer
++            .as_mut()?
++            .remove_guest(&mut self.game, seat);
++        if self.multiplayer.as_ref().is_some_and(|mp| mp.is_empty()) {
++            self.multiplayer = None;
++        }
++        removed
++    }
++
++    /// Disconnect all local guests cleanly before P1 exits or saves the world.
++    pub fn remove_all_local_guests(&mut self) {
++        if let Some(mut mp) = self.multiplayer.take() {
++            mp.remove_all(&mut self.game);
++        }
++    }
++
++    /// Sync each guest's logical UI/HUD viewport to the active TV layout plan.
++    pub fn sync_multiplayer_layout(
++        &mut self,
++        plan: &horizon_client::wiiu_multiplayer::WiiuLayoutPlan,
++    ) {
++        if let Some(mp) = self.multiplayer.as_mut() {
++            mp.sync_viewports(plan);
++        }
++    }
++
++    /// Feed an independent KPAD `PadState` to a local guest seat.
++    pub fn feed_guest_pad_state(
++        &mut self,
++        seat: u8,
++        state: horizon_client::gamepad::PadState,
++    ) {
++        if let Some(mp) = self.multiplayer.as_mut() {
++            mp.feed_pad_state(seat, state);
++        }
++    }
++
++    /// Route a window/IME event (`swkbd` commit/cancel) exclusively to one seat (`0` = P1, `1..=4` = guest).
++    pub fn dispatch_seat_event(
++        &mut self,
++        seat: u8,
++        event_loop: &dyn horizon_client_platform::EventLoopCtl,
++        event: ClientWindowEvent,
++    ) {
++        if seat == horizon_client::wiiu_multiplayer::P1_SEAT {
++            self.dispatch_event(event_loop, event);
++        } else if let Some(mp) = self.multiplayer.as_mut() {
++            mp.dispatch_event(seat, event_loop, event);
++        }
++    }
++
++    /// Step all active local guests; returns any guest seats that left or errored.
++    pub fn step_local_guests<'ctl>(
++        &mut self,
++        event_loop_for_seat: &mut dyn FnMut(u8) -> &'ctl dyn horizon_client_platform::EventLoopCtl,
++    ) -> Vec<u8> {
++        let Some(mp) = self.multiplayer.as_mut() else {
++            return Vec::new();
++        };
++        mp.step_all(&self.game, event_loop_for_seat)
++    }
++
+     /// Feed the host's canonical Cafe controller sample into the normal game
+     /// pad poll. `step` consumes it through `Game::poll_pads`, preserving the
+     /// game's bindings, edge detection, and controller settings.
+@@ -1503,6 +1624,7 @@ impl CafeGameSession<'_> {
+     }
+ 
+     pub fn shutdown(&mut self) {
++        self.remove_all_local_guests();
+         self.game.shut_down();
+         self.game.native_client_stopped();
+         self.game.native_game_shutting_down();
+diff --git a/crates/horizon-client/src/platform/cafe_multiplayer.rs b/crates/horizon-client/src/platform/cafe_multiplayer.rs
+new file mode 100644
+index 0000000..a32a8f8
+--- /dev/null
++++ b/crates/horizon-client/src/platform/cafe_multiplayer.rs
+@@ -0,0 +1,326 @@
++//! Cafe (Wii U) independent local multiplayer session coordinator (1-5 players).
++//!
++//! Architecture:
++//! - Dormant (`Option::None`) when local multiplayer is disabled (default off):
++//!   zero guest allocations, zero KPAD work, 100% single-player performance preserved.
++//! - Player 1 (seat 0) is the host `Game<'resources>`, permanently bound to the Wii U GamePad.
++//! - Players 2-5 (seats 1..=4) are boxed `Game<'resources>` guests sharing:
++//!   - `host.res` (`&'resources Resources`, zero-copy)
++//!   - `host.pack` (`PackResources`, shared immutable textures/models/shaders)
++//!   - `host.audio.share(seat + 1)` (single Cafe AX mixer; P1 owns background music)
++//!   - `host.integrated` (in-memory `join_split`/`leave_split`, single save barrier)
++//! - Each guest keeps independent camera, input, controller identity, rumble slot,
++//!   inventory, HUD, menus, per-player `options.txt`, F3 debug overlay, and native OSK
++//!   (with global `swkbd` lock coordination handled by the host).
++
++use std::path::PathBuf;
++use std::sync::Arc;
++use std::time::Instant;
++
++use horizon_client::wiiu_multiplayer::{
++    MAX_KPAD_CHANNELS, P1_SEAT, WiiuLayoutPlan,
++};
++use horizon_client::Result;
++use horizon_client_platform::{ClientWindowEvent, EventLoopCtl};
++
++use super::super::{Game, Resources, Screen, UiResources, start_game};
++use super::{Loop, input, input_trace};
++use winit::window::WindowId;
++
++/// One active local guest player (`seat` in `1..=4`, bound to KPAD `channel` in `0..3`).
++pub struct CafeLocalGuest<'resources> {
++    pub seat: u8,
++    pub channel: u8,
++    pub profile_name: String,
++    pub options_path: PathBuf,
++    pub game: Box<Game<'resources>>,
++}
++
++/// Manages 0..=4 local guest `Game` instances alongside Player 1's host `Game`.
++pub struct CafeMultiplayerSession<'resources> {
++    guests: Vec<CafeLocalGuest<'resources>>,
++}
++
++impl<'resources> Default for CafeMultiplayerSession<'resources> {
++    fn default() -> Self {
++        Self { guests: Vec::new() }
++    }
++}
++
++impl<'resources> CafeMultiplayerSession<'resources> {
++    pub fn is_empty(&self) -> bool {
++        self.guests.is_empty()
++    }
++
++    pub fn guest_count(&self) -> usize {
++        self.guests.len()
++    }
++
++    pub fn guest(&self, seat: u8) -> Option<&CafeLocalGuest<'resources>> {
++        self.guests.iter().find(|g| g.seat == seat)
++    }
++
++    pub fn guest_mut(&mut self, seat: u8) -> Option<&mut CafeLocalGuest<'resources>> {
++        self.guests.iter_mut().find(|g| g.seat == seat)
++    }
++
++    /// Spawn a boxed guest `Game` for `seat` (`1..=4`) sharing P1's immutable resources,
++    /// audio output, and integrated server through memory.
++    ///
++    /// Never inlined so `Game`'s stack frame does not inflate the Cafe main stack.
++    #[inline(never)]
++    pub fn admit_guest(
++        &mut self,
++        res: &'resources Arc<Resources>,
++        host: &mut Game<'resources>,
++        seat: u8,
++        channel: u8,
++        profile_name: &str,
++        viewport: [u32; 2],
++    ) -> Result<()> {
++        if seat == P1_SEAT || usize::from(seat) > MAX_KPAD_CHANNELS {
++            return Err("invalid Wii U local multiplayer guest seat".into());
++        }
++        if self.guests.iter().any(|g| g.seat == seat || g.channel == channel) {
++            return Err("seat or KPAD channel is already occupied".into());
++        }
++        let server = host
++            .integrated
++            .as_ref()
++            .ok_or("Player 1 must be in a local integrated world before guests can join")?;
++        let pipe = server
++            .join_split(profile_name)
++            .ok_or("integrated server rejected local multiplayer guest")?;
++
++        let profile_dir = std::env::current_dir()?
++            .join("splitscreen")
++            .join("profiles")
++            .join(profile_name);
++        let options_path = profile_dir.join("options.txt");
++        let _ = std::fs::create_dir_all(&profile_dir);
++
++        let mut settings = if options_path.exists() {
++            horizon_client::settings::Settings::load(&options_path)
++        } else {
++            let mut cloned = host.settings.clone();
++            cloned.controller.enabled = true;
++            cloned.save(&options_path);
++            cloned
++        };
++        settings.controller.enabled = true;
++
++        let mut options = host.options.clone();
++        options.world = None;
++        options.server = None;
++        options.frames = None;
++        options.world_frames = None;
++        options.split_guest = true;
++        options.paced_by_split = true;
++        options.player_name = Some(profile_name.to_owned());
++
++        let mut gui = UiResources::load(&host.pack.source)?;
++        gui.splashes = host.gui.splashes.clone();
++
++        // Share P1's single Cafe AX output; `split_guest = true` prevents duplicate music.
++        let audio = host.audio.share(seat.saturating_add(1));
++        let pack = host.pack.clone();
++        let vanilla_root = host.vanilla_root();
++
++        let created = start_game(
++            res,
++            pack,
++            gui,
++            options,
++            None,
++            audio,
++            vanilla_root,
++            Instant::now(),
++            None,
++            Some(settings),
++            None,
++            Vec::new(),
++            None,
++        );
++        let Some(game) = created? else {
++            if let Some(srv) = &host.integrated {
++                srv.leave_split(profile_name);
++            }
++            return Err("failed to create local multiplayer guest Game".into());
++        };
++        let mut guest_game = Box::new(game);
++        guest_game.cafe_hosted = true;
++        guest_game.world_renderer_ready = true;
++        if !viewport.contains(&0) {
++            guest_game.cafe_viewport = viewport;
++        }
++        guest_game.set_screen(Screen::Playing);
++        guest_game.apply_settings();
++
++        if let Err(err) = guest_game.connect_local(pipe, profile_name) {
++            if let Some(srv) = &host.integrated {
++                srv.leave_split(profile_name);
++            }
++            return Err(err);
++        }
++
++        self.guests.push(CafeLocalGuest {
++            seat,
++            channel,
++            profile_name: profile_name.to_owned(),
++            options_path,
++            game: guest_game,
++        });
++        Ok(())
++    }
++
++    /// Remove a single guest cleanly without disturbing Player 1 or other guests.
++    pub fn remove_guest(&mut self, host: &mut Game<'resources>, seat: u8) -> Option<String> {
++        let idx = self.guests.iter().position(|g| g.seat == seat)?;
++        let mut guest = self.guests.remove(idx);
++        guest.game.settings.save(&guest.options_path);
++        guest.game.shut_down();
++        if let Some(server) = &host.integrated {
++            server.leave_split(&guest.profile_name);
++        }
++        Some(guest.profile_name)
++    }
++
++    /// Tear down all local guests cleanly before Player 1 closes or saves the world.
++    pub fn remove_all(&mut self, host: &mut Game<'resources>) {
++        let seats: Vec<u8> = self.guests.iter().map(|g| g.seat).collect();
++        for seat in seats {
++            let _ = self.remove_guest(host, seat);
++        }
++    }
++
++    /// Keep each guest's logical viewport aligned with its TV viewport rectangle.
++    pub fn sync_viewports(&mut self, plan: &WiiuLayoutPlan) {
++        for guest in &mut self.guests {
++            if let Some(size) = plan.ui_viewport_for_seat(guest.seat) {
++                if !size.contains(&0) {
++                    guest.game.cafe_viewport = size;
++                }
++            }
++        }
++    }
++
++    /// Feed an independent KPAD `PadState` into one guest's pad pipeline.
++    pub fn feed_pad_state(&mut self, seat: u8, state: horizon_client::gamepad::PadState) {
++        if let Some(guest) = self.guest_mut(seat) {
++            guest.game.pad.feed = Some(state);
++        }
++    }
++
++    /// Dispatch a window/IME event (such as `swkbd` commit) strictly to one guest seat.
++    pub fn dispatch_event(
++        &mut self,
++        seat: u8,
++        event_loop: &dyn EventLoopCtl,
++        event: ClientWindowEvent,
++    ) {
++        if let Some(guest) = self.guest_mut(seat) {
++            guest.game.handle_window_event(
++                &Loop(event_loop),
++                WindowId::dummy(),
++                input::window_event(event),
++                input_trace::InputOrigin::User,
++            );
++        }
++    }
++
++    /// Mirror P1's master audio gain and step every guest; returns seats that
++    /// left or errored (isolated so P1 and healthy guests continue playing).
++    pub fn step_all<'ctl>(
++        &mut self,
++        host: &Game<'resources>,
++        event_loop_for_seat: &mut dyn FnMut(u8) -> &'ctl dyn EventLoopCtl,
++    ) -> Vec<u8> {
++        let master = host.audio.master;
++        let mut dropped = Vec::new();
++        for guest in &mut self.guests {
++            guest.game.audio.master = master;
++            let ctl = event_loop_for_seat(guest.seat);
++            guest.game.idle(&Loop(ctl));
++            let still_in_world = guest.game.remote.is_some() && guest.game.title.is_none();
++            if guest.game.error.is_some() || !still_in_world {
++                dropped.push(guest.seat);
++            }
++        }
++        dropped
++    }
++}
++
++/// Pure host-testable summary of per-seat isolation guarantees for unit testing
++/// without requiring a full live `Game` world.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct SeatRoutingSnapshot {
++    pub seat: u8,
++    pub controller_slot: u8,
++    pub is_split_guest: bool,
++    pub owns_music: bool,
++    pub viewport: [u32; 2],
++}
++
++/// Derive per-seat routing metadata for all active players from a `WiiuLayoutPlan`.
++pub fn build_seat_routing(
++    plan: &WiiuLayoutPlan,
++    slot_lookup: impl Fn(u8) -> Option<u8>,
++) -> Vec<SeatRoutingSnapshot> {
++    let mut out = Vec::with_capacity(1 + plan.tv_views.len());
++    out.push(SeatRoutingSnapshot {
++        seat: P1_SEAT,
++        controller_slot: slot_lookup(P1_SEAT).unwrap_or(0),
++        is_split_guest: false,
++        owns_music: true,
++        viewport: [plan.drc_view.rect[2], plan.drc_view.rect[3]],
++    });
++    for view in &plan.tv_views {
++        if view.seat == P1_SEAT {
++            continue;
++        }
++        if let Some(slot) = slot_lookup(view.seat) {
++            out.push(SeatRoutingSnapshot {
++                seat: view.seat,
++                controller_slot: slot,
++                is_split_guest: true,
++                owns_music: false,
++                viewport: [view.rect[2], view.rect[3]],
++            });
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use horizon_client::wiiu_multiplayer::{SeatManager, compute_layout};
++
++    #[test]
++    fn seat_routing_keeps_p1_on_gamepad_music_owner_and_guests_isolated() {
++        let mut seats = SeatManager::new();
++        for ch in 0..4u8 {
++            seats.handle_unbound_kpad_input(ch, "Wii U Pro Controller", 2, 1, true, false, true, true, true);
++            seats.handle_unbound_kpad_input(ch, "Wii U Pro Controller", 2, 1, true, false, true, true, true);
++        }
++        let ext = seats.occupied_external_seats();
++        let plan = compute_layout([1920, 1080], [854, 480], &ext, true, 0, 0, 0);
++        assert!(!plan.gamepad_on_tv_available);
++
++        let routing = build_seat_routing(&plan, |seat| seats.slot_for_seat(seat));
++        assert_eq!(routing.len(), 5);
++        assert_eq!(routing[0].seat, 0);
++        assert_eq!(routing[0].controller_slot, 0);
++        assert!(!routing[0].is_split_guest);
++        assert!(routing[0].owns_music);
++        assert_eq!(routing[0].viewport, [854, 480]);
++
++        for idx in 1..5 {
++            assert_eq!(routing[idx].seat, idx as u8);
++            assert_eq!(routing[idx].controller_slot, idx as u8);
++            assert!(routing[idx].is_split_guest);
++            assert!(!routing[idx].owns_music);
++            assert_eq!(routing[idx].viewport, [960, 540]);
++        }
++    }
++}
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index 42defd9..a6132ea 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -18,7 +18,7 @@ use horizon_wiiu_platform::{
+     mouse::{MouseAdapter, MouseOutput},
+     touch::TouchMapper,
+ };
+-use std::cell::Cell;
++use std::cell::{Cell, RefCell};
+ use std::ffi::CString;
+ use std::net::{TcpStream, ToSocketAddrs};
+ use std::sync::Arc;
+@@ -476,6 +476,12 @@ struct LoadingHost<'a> {
+     mouse_initialized: bool,
+     focused: bool,
+     controllers: horizon_wiiu_platform::ControllerSnapshot,
++    kpad_bank: horizon_wiiu_platform::KpadBank,
++    seat_manager: horizon_client::wiiu_multiplayer::SeatManager,
++    swkbd_lock: RefCell<horizon_client::wiiu_multiplayer::SwkbdCoordinator>,
++    last_kpad_connected: [bool; horizon_wiiu_platform::KPAD_CHANNELS],
++    last_kpad_join_held: [bool; horizon_wiiu_platform::KPAD_CHANNELS],
++    last_kpad_decline_held: [bool; horizon_wiiu_platform::KPAD_CHANNELS],
+     touch_blocked_until_release: bool,
+     pad_blocked_until_neutral: bool,
+     touch_trace_remaining: u8,
+@@ -517,6 +523,12 @@ impl<'a> LoadingHost<'a> {
+             mouse_initialized: false,
+             focused: true,
+             controllers: horizon_wiiu_platform::ControllerSnapshot::default(),
++            kpad_bank: horizon_wiiu_platform::KpadBank::default(),
++            seat_manager: horizon_client::wiiu_multiplayer::SeatManager::new(),
++            swkbd_lock: RefCell::new(horizon_client::wiiu_multiplayer::SwkbdCoordinator::new()),
++            last_kpad_connected: [false; horizon_wiiu_platform::KPAD_CHANNELS],
++            last_kpad_join_held: [false; horizon_wiiu_platform::KPAD_CHANNELS],
++            last_kpad_decline_held: [false; horizon_wiiu_platform::KPAD_CHANNELS],
+             touch_blocked_until_release: false,
+             pad_blocked_until_neutral: false,
+             // Keep the serial trace finite even if a finger is held on the
+@@ -679,6 +691,8 @@ impl<'a> LoadingHost<'a> {
+             horizon_client_platform::ClientWindowEvent::Focused(false),
+         );
+         horizon_wiiu_platform::rumble_stop_all();
++        self.kpad_bank.reset_all();
++        self.swkbd_lock.borrow_mut().force_release_all();
+         unsafe { horizon_swkbd_close() };
+         if self.keyboard_initialized {
+             let result = horizon_wiiu_platform::keyboard::shutdown();
+@@ -809,17 +823,67 @@ impl<'a> LoadingHost<'a> {
+                 let text =
+                     String::from_utf8_lossy(&self.native_keyboard_result[..length]).into_owned();
+                 log::info!("Horizon Cafe keyboard result phase=commit_dispatch.begin");
+-                self.dispatch_event(
+-                    session,
+-                    game,
+-                    ClientWindowEvent::Ime(ImeEvent::Commit(text)),
+-                );
++                let owner = self
++                    .swkbd_lock
++                    .borrow_mut()
++                    .complete_result(horizon_client::wiiu_multiplayer::SwkbdOutcome::Accepted(
++                        text.clone(),
++                    ))
++                    .map(|(seat, _)| seat)
++                    .unwrap_or(horizon_client::wiiu_multiplayer::P1_SEAT);
++                if owner != horizon_client::wiiu_multiplayer::P1_SEAT {
++                    if let Some(game) = game {
++                        let slot = self.seat_manager.slot_for_seat(owner).unwrap_or(horizon_wiiu_platform::SLOT_NONE);
++                        let ctl = SeatEventLoop {
++                            control: &self.control,
++                            controllers: self.controllers,
++                            seat: owner,
++                            slot,
++                            swkbd_lock: &self.swkbd_lock,
++                        };
++                        game.dispatch_seat_event(
++                            owner,
++                            &ctl,
++                            ClientWindowEvent::Ime(ImeEvent::Commit(text)),
++                        );
++                    }
++                } else {
++                    self.dispatch_event(
++                        session,
++                        game,
++                        ClientWindowEvent::Ime(ImeEvent::Commit(text)),
++                    );
++                }
+                 log::info!("Horizon Cafe keyboard result phase=commit_dispatch.end");
+                 true
+             }
+             2 => {
+                 startup_report!("CafeOS keyboard canceled text input");
+-                self.dispatch_event(session, game, ClientWindowEvent::Ime(ImeEvent::Disabled));
++                let owner = self
++                    .swkbd_lock
++                    .borrow_mut()
++                    .complete_result(horizon_client::wiiu_multiplayer::SwkbdOutcome::Cancelled)
++                    .map(|(seat, _)| seat)
++                    .unwrap_or(horizon_client::wiiu_multiplayer::P1_SEAT);
++                if owner != horizon_client::wiiu_multiplayer::P1_SEAT {
++                    if let Some(game) = game {
++                        let slot = self.seat_manager.slot_for_seat(owner).unwrap_or(horizon_wiiu_platform::SLOT_NONE);
++                        let ctl = SeatEventLoop {
++                            control: &self.control,
++                            controllers: self.controllers,
++                            seat: owner,
++                            slot,
++                            swkbd_lock: &self.swkbd_lock,
++                        };
++                        game.dispatch_seat_event(
++                            owner,
++                            &ctl,
++                            ClientWindowEvent::Ime(ImeEvent::Disabled),
++                        );
++                    }
++                } else {
++                    self.dispatch_event(session, game, ClientWindowEvent::Ime(ImeEvent::Disabled));
++                }
+                 true
+             }
+             error => {
+@@ -960,6 +1024,254 @@ impl EventLoopCtl for LoadingFrameEventLoop<'_> {
+     }
+ }
+ 
++/// Per-seat `EventLoopCtl` used ONLY when Wii U local multiplayer is enabled.
++/// Pins each seat to its own physical controller/rumble slot and coordinates
++/// global CafeOS `nn::swkbd` ownership (non-owners fall back to Horizon OSK).
++struct SeatEventLoop<'a> {
++    control: &'a Cell<EventLoopControl>,
++    controllers: horizon_wiiu_platform::ControllerSnapshot,
++    seat: u8,
++    slot: u8,
++    swkbd_lock: &'a RefCell<horizon_client::wiiu_multiplayer::SwkbdCoordinator>,
++}
++
++impl EventLoopCtl for SeatEventLoop<'_> {
++    fn set_control_flow(&self, control: EventLoopControl) {
++        self.control.set(control);
++    }
++
++    fn open_text_input(&self, initial_text: &str, max_utf16_units: usize) -> bool {
++        use horizon_client::wiiu_multiplayer::SwkbdAcquire;
++        match self.swkbd_lock.borrow_mut().try_acquire(self.seat) {
++            SwkbdAcquire::Acquired => {
++                if request_text_input(initial_text, max_utf16_units) {
++                    true
++                } else {
++                    self.swkbd_lock.borrow_mut().release_if_owner(self.seat);
++                    false
++                }
++            }
++            SwkbdAcquire::AlreadyOwnedBySelf => true,
++            SwkbdAcquire::BusyFallbackToOsk { .. } => false,
++        }
++    }
++
++    fn controller_device(&self) -> Option<horizon_client_platform::ControllerDeviceInfo> {
++        self.controllers.info_for_slot(self.slot).map(|info| {
++            horizon_client_platform::ControllerDeviceInfo {
++                name: info.label().to_owned(),
++                slot: self.slot,
++                supports_rumble: info.supports_rumble != 0,
++            }
++        })
++    }
++
++    fn vibrate_controller(&self, strong: f32, weak: f32, duration_ms: u32) {
++        if self.slot != horizon_wiiu_platform::SLOT_NONE {
++            horizon_wiiu_platform::rumble_play(self.slot, strong, weak, duration_ms);
++        }
++    }
++
++    fn stop_controller_vibration(&self) {
++        if self.slot != horizon_wiiu_platform::SLOT_NONE {
++            horizon_wiiu_platform::rumble_stop_slot(self.slot);
++        }
++    }
++}
++
++fn local_multiplayer_enabled(setting: bool) -> bool {
++    let env_val = std::env::var("HORIZON_WIIU_LOCAL_MULTIPLAYER").ok();
++    let marker = std::path::Path::new(cafe_app_root())
++        .join("local-multiplayer.enable")
++        .is_file();
++    horizon_client::wiiu_multiplayer::LocalMultiplayerSwitch::resolve(
++        setting,
++        env_val.as_deref(),
++        marker,
++    )
++}
++
++impl LoadingHost<'_> {
++    /// Advance Wii U local multiplayer (KPAD polling, join/leave/reconnect, memory gate,
++    /// viewport layout, and guest stepping). Completely skipped when feature is off.
++    fn tick_local_multiplayer(&mut self, game: &mut CafeGameSession) {
++        use horizon_client::wiiu_multiplayer::{
++            SeatEvent, compute_layout, evaluate_memory_budget,
++        };
++        use horizon_wiiu_platform::{KPAD_BTN_EAST, KPAD_BTN_SOUTH, KPAD_BTN_START};
++
++        let enabled = !self.hosted_benchmark
++            && local_multiplayer_enabled(game.local_multiplayer_setting());
++        if !enabled {
++            if game.has_local_guests() {
++                game.remove_all_local_guests();
++                self.seat_manager.on_p1_left_world();
++            }
++            return;
++        }
++
++        let in_world = game.in_playable_local_world();
++        if !in_world {
++            if game.has_local_guests() {
++                game.remove_all_local_guests();
++                for evt in self.seat_manager.on_p1_left_world() {
++                    if let SeatEvent::PlayerLeft { seat, channel, .. } = evt {
++                        horizon_wiiu_platform::rumble_stop_slot(channel + 1);
++                        if self.swkbd_lock.borrow_mut().release_if_owner(seat) {
++                            unsafe { horizon_swkbd_close() };
++                        }
++                    }
++                }
++            }
++            return;
++        }
++
++        let _ = self.seat_manager.tick_offers(16);
++        let polls = self.kpad_bank.poll_all();
++        let mem = horizon_client_platform::cafe_memory::snapshot();
++        let mut dims = [1920u32, 1080, 854, 480];
++        let _ = unsafe { horizon_loading_host_dimensions(dims.as_mut_ptr()) };
++        let (two_split, three_split) = game.splitscreen_layout_prefs();
++
++        for ch in 0..horizon_wiiu_platform::KPAD_CHANNELS {
++            let info = self.controllers.kpad[ch];
++            let connected = info.connected != 0;
++            let was_connected = self.last_kpad_connected[ch];
++            self.last_kpad_connected[ch] = connected;
++
++            if was_connected && !connected {
++                self.kpad_bank.channels[ch].reset();
++                horizon_wiiu_platform::rumble_stop_slot((ch + 1) as u8);
++                if let Some(SeatEvent::PlayerDisconnected { seat, .. }) =
++                    self.seat_manager.on_kpad_disconnected(ch as u8)
++                {
++                    if self.swkbd_lock.borrow_mut().release_if_owner(seat) {
++                        unsafe { horizon_swkbd_close() };
++                    }
++                }
++                continue;
++            }
++            if !was_connected && connected {
++                self.kpad_bank.channels[ch].block_until_neutral();
++                let _ = self.seat_manager.on_kpad_reconnected(
++                    ch as u8,
++                    info.label(),
++                    info.kind,
++                    info.generation,
++                );
++            }
++            if !connected {
++                continue;
++            }
++
++            let poll = polls[ch];
++            if let Some(seat) = self.seat_manager.seat_for_kpad_channel(ch as u8) {
++                game.feed_guest_pad_state(seat, poll.pad);
++                continue;
++            }
++
++            let join_held = (poll.latest.buttons & (KPAD_BTN_EAST | KPAD_BTN_START)) != 0;
++            let decline_held = (poll.latest.buttons & KPAD_BTN_SOUTH) != 0;
++            let join_edge = join_held && !self.last_kpad_join_held[ch];
++            let decline_edge = decline_held && !self.last_kpad_decline_held[ch];
++            self.last_kpad_join_held[ch] = join_held;
++            self.last_kpad_decline_held[ch] = decline_held;
++
++            if join_edge || decline_edge {
++                let budget = evaluate_memory_budget(
++                    self.seat_manager.total_players(),
++                    self.seat_manager.total_players(),
++                    u64::from(mem.heap_free),
++                    game.render_distance(),
++                );
++                let events = self.seat_manager.handle_unbound_kpad_input(
++                    ch as u8,
++                    info.label(),
++                    info.kind,
++                    info.generation,
++                    join_edge,
++                    decline_edge,
++                    true,
++                    true,
++                    budget.can_admit_additional_player,
++                );
++                for evt in events {
++                    if let SeatEvent::PlayerJoined {
++                        seat,
++                        channel,
++                        profile_name,
++                    } = evt
++                    {
++                        self.kpad_bank.channels[usize::from(channel)].block_until_neutral();
++                        let occupied = self.seat_manager.occupied_external_seats();
++                        let plan = compute_layout(
++                            [dims[0], dims[1]],
++                            [dims[2], dims[3]],
++                            &occupied,
++                            game.local_multiplayer_gamepad_on_tv(),
++                            two_split,
++                            three_split,
++                            0,
++                        );
++                        let vp = plan.ui_viewport_for_seat(seat).unwrap_or([dims[0], dims[1]]);
++                        if let Err(err) =
++                            game.admit_local_guest(seat, channel, &profile_name, vp)
++                        {
++                            log::warn!(
++                                "Horizon Wii U local multiplayer: guest P{} join failed: {err}",
++                                seat + 1
++                            );
++                            let _ = self.seat_manager.leave_seat(seat);
++                        }
++                    }
++                }
++            }
++        }
++
++        let occupied = self.seat_manager.occupied_external_seats();
++        if occupied.is_empty() {
++            return;
++        }
++        let plan = compute_layout(
++            [dims[0], dims[1]],
++            [dims[2], dims[3]],
++            &occupied,
++            game.local_multiplayer_gamepad_on_tv(),
++            two_split,
++            three_split,
++            0,
++        );
++        game.sync_multiplayer_layout(&plan);
++
++        // Step active guests using their own per-seat EventLoopCtl (isolated rumble & swkbd).
++        let seat_loops: Vec<SeatEventLoop<'_>> = (0..5u8)
++            .map(|seat| SeatEventLoop {
++                control: &self.control,
++                controllers: self.controllers,
++                seat,
++                slot: self
++                    .seat_manager
++                    .slot_for_seat(seat)
++                    .unwrap_or(horizon_wiiu_platform::SLOT_NONE),
++                swkbd_lock: &self.swkbd_lock,
++            })
++            .collect();
++        let dropped = game.step_local_guests(&mut |seat| {
++            &seat_loops[usize::from(seat).min(seat_loops.len() - 1)]
++        });
++        for seat in dropped {
++            if let Some(slot) = self.seat_manager.slot_for_seat(seat) {
++                horizon_wiiu_platform::rumble_stop_slot(slot);
++            }
++            if self.swkbd_lock.borrow_mut().release_if_owner(seat) {
++                unsafe { horizon_swkbd_close() };
++            }
++            let _ = game.remove_local_guest(seat);
++            let _ = self.seat_manager.leave_seat(seat);
++        }
++    }
++}
++
+ fn request_text_input(initial_text: &str, max_utf16_units: usize) -> bool {
+     if unsafe { horizon_swkbd_is_open() != 0 } {
+         return false;
+@@ -1775,6 +2087,7 @@ impl CafeLoadingHost for LoadingHost<'_> {
+             let previous_present = unsafe { horizon_loading_host_completed_presents() };
+             let draw_result = if let Some(game) = &mut game_session {
+                 self.sync_game_viewport(game);
++                self.tick_local_multiplayer(game);
+                 // Game can consume the pending entry while reporting an error.
+                 let starting_entry = game.starting_entry_kind();
+                 let event_loop = LoadingFrameEventLoop {
