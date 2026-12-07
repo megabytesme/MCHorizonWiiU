@@ -74,10 +74,17 @@ void horizon_hud_texture_destroy(GX2Texture *texture)
    if (texture->surface.image) GX2RDestroySurfaceEx(&texture->surface, texture_flags);
 }
 
+static int s_gx2_active = 1;
+
+void horizon_gx2_hud_set_gx2_active(int active)
+{
+   s_gx2_active = active ? 1 : 0;
+}
+
 void horizon_gx2_hud_destroy(HorizonGx2Hud *hud)
 {
    if (!hud) return;
-   GX2DrawDone();
+   if (s_gx2_active) GX2DrawDone();
    if (GX2RBufferExists(&hud->buffer)) GX2RDestroyBufferEx(&hud->buffer, 0);
    horizon_hud_cit_destroy(hud->cit);
    horizon_hud_texture_destroy(&hud->glint);

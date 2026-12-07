@@ -1,0 +1,240 @@
+diff --git a/wiiu/gx2_hud/hud.c b/wiiu/gx2_hud/hud.c
+index aa98c40..97e2f63 100644
+--- a/wiiu/gx2_hud/hud.c
++++ b/wiiu/gx2_hud/hud.c
+@@ -121,10 +121,17 @@ void horizon_gx2_hud_set_patch_mode(HorizonGx2Hud *hud, uint32_t mode)
+    hud->patch_mode = mode;
+ }
+ 
++static int s_gx2_active = 1;
++
++void horizon_gx2_hud_set_gx2_active(int active)
++{
++   s_gx2_active = active ? 1 : 0;
++}
++
+ void horizon_gx2_hud_destroy(HorizonGx2Hud *hud)
+ {
+    if (!hud) return;
+-   GX2DrawDone();
++   if (s_gx2_active) GX2DrawDone();
+    report_patch_window(hud);
+    if (GX2RBufferExists(&hud->buffer)) GX2RDestroyBufferEx(&hud->buffer, 0);
+    horizon_hud_cit_destroy(hud->cit);
+diff --git a/wiiu/gx2_hud/hud.h b/wiiu/gx2_hud/hud.h
+index 118b6ce..24c4c1e 100644
+--- a/wiiu/gx2_hud/hud.h
++++ b/wiiu/gx2_hud/hud.h
+@@ -120,6 +120,7 @@ enum {
+    HORIZON_HUD_PATCH_MEASURE_DIRTY = 2,
+ };
+ void horizon_gx2_hud_set_patch_mode(HorizonGx2Hud *hud, uint32_t mode);
++void horizon_gx2_hud_set_gx2_active(int active);
+ void horizon_gx2_hud_destroy(HorizonGx2Hud *hud);
+ 
+ #ifdef HORIZON_GX2_HUD_VIEW_LANES
+diff --git a/wiiu/gx2_panorama/panorama.c b/wiiu/gx2_panorama/panorama.c
+index e5cf6e4..7440ff4 100644
+--- a/wiiu/gx2_panorama/panorama.c
++++ b/wiiu/gx2_panorama/panorama.c
+@@ -31,10 +31,17 @@ struct HorizonGx2Panorama {
+ static const GX2RResourceFlags texture_flags = GX2R_RESOURCE_BIND_TEXTURE |
+    GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
+ 
++static int s_gx2_active = 1;
++
++void horizon_gx2_panorama_set_gx2_active(int active)
++{
++   s_gx2_active = active ? 1 : 0;
++}
++
+ void horizon_gx2_panorama_destroy(HorizonGx2Panorama *p)
+ {
+    if (!p) return;
+-   GX2DrawDone();
++   if (s_gx2_active) GX2DrawDone();
+    if (GX2RBufferExists(&p->buffer)) GX2RDestroyBufferEx(&p->buffer, 0);
+    if (p->cube.surface.image) GX2RDestroySurfaceEx(&p->cube.surface, texture_flags);
+    if (p->texture_storage) MEMFreeToDefaultHeap(p->texture_storage);
+diff --git a/wiiu/gx2_panorama/panorama.h b/wiiu/gx2_panorama/panorama.h
+index e8779e0..664a076 100644
+--- a/wiiu/gx2_panorama/panorama.h
++++ b/wiiu/gx2_panorama/panorama.h
+@@ -25,4 +25,5 @@ int horizon_gx2_panorama_draw_to(HorizonGx2Panorama *panorama,
+                                  uint32_t target_width, uint32_t target_height,
+                                  uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                                  const HorizonPanoramaVertex vertices[36]);
++void horizon_gx2_panorama_set_gx2_active(int active);
+ void horizon_gx2_panorama_destroy(HorizonGx2Panorama *panorama);
+diff --git a/wiiu/gx2_terrain/terrain.c b/wiiu/gx2_terrain/terrain.c
+index 20d1f45..b28e7a5 100644
+--- a/wiiu/gx2_terrain/terrain.c
++++ b/wiiu/gx2_terrain/terrain.c
+@@ -645,10 +645,15 @@ static int create_texture(GX2Texture *texture, uint32_t width, uint32_t height,
+    return 0;
+ }
+ 
++void horizon_gx2_terrain_set_gx2_active(int active)
++{
++   s_terrain_gx2_active = active ? 1 : 0;
++}
++
+ void horizon_gx2_terrain_destroy(HorizonGx2Terrain *terrain)
+ {
+    if (!terrain) return;
+-   GX2DrawDone();
++   if (s_terrain_gx2_active) GX2DrawDone();
+    terrain_buffer_release(&terrain->quad_indices);
+    if (terrain->texture.surface.image) GX2RDestroySurfaceEx(&terrain->texture.surface, texture_flags);
+    if (terrain->atlas_storage) MEMFreeToDefaultHeap(terrain->atlas_storage);
+@@ -939,7 +944,7 @@ void horizon_gx2_terrain_draw_quads(HorizonGx2Terrain *terrain, uint32_t vertex_
+    terrain_draw_indexed(&terrain->quad_indices, vertex_count);
+ }
+ 
+-void horizon_gx2_terrain_wait_idle(void) { GX2DrawDone(); }
++void horizon_gx2_terrain_wait_idle(void) { if (s_terrain_gx2_active) GX2DrawDone(); }
+ int horizon_gx2_terrain_bind_variant(HorizonGx2Terrain *t, uint32_t target_width, uint32_t target_height,
+                                     uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                                     const float fog_color[4], const float fog_ranges[4],
+diff --git a/wiiu/gx2_terrain/terrain.h b/wiiu/gx2_terrain/terrain.h
+index 5d676ac..9db3fb3 100644
+--- a/wiiu/gx2_terrain/terrain.h
++++ b/wiiu/gx2_terrain/terrain.h
+@@ -81,6 +81,7 @@ int horizon_gx2_terrain_create(HorizonGx2Terrain **out, const void *gfd,
+  * A plain RGBA fixture leaves layout unset and submits direct atlas UVs. */
+ int horizon_gx2_terrain_set_sprite_grid(HorizonGx2Terrain *terrain,
+                                         uint32_t columns, uint32_t cell_size);
++void horizon_gx2_terrain_set_gx2_active(int active);
+ void horizon_gx2_terrain_destroy(HorizonGx2Terrain *terrain);
+ uint32_t horizon_gx2_terrain_index_allocation_bytes(const HorizonGx2Terrain *terrain);
+ /* Count is the canonical four vertices per quad. On error the output handle
+diff --git a/wiiu/gx2_terrain/terrain_buffers.h b/wiiu/gx2_terrain/terrain_buffers.h
+index 1637692..83ac24f 100644
+--- a/wiiu/gx2_terrain/terrain_buffers.h
++++ b/wiiu/gx2_terrain/terrain_buffers.h
+@@ -275,10 +275,12 @@ void horizon_gx2_terrain_section_destroy_after_wait(HorizonGx2TerrainSection *se
+    free(section);
+ }
+ 
++static int s_terrain_gx2_active = 1;
++
+ void horizon_gx2_terrain_section_destroy(HorizonGx2TerrainSection *section)
+ {
+    if (!section) return;
+-   if (GX2RBufferExists(&section->buffer)) GX2DrawDone();
++   if (s_terrain_gx2_active && GX2RBufferExists(&section->buffer)) GX2DrawDone();
+    horizon_gx2_terrain_section_destroy_after_wait(section);
+ }
+ 
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index 41a182a..f1c8695 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -2,9 +2,8 @@
+ #include "swkbd_bridge.h"
+ #include "gx2_profile.h"
+ #include "terrain.h"
+-#ifdef HORIZON_GX2_HUD_VIEW_LANES
+ #include "hud.h"
+-#endif
++#include "panorama.h"
+ 
+ #include <whb/gfx.h>
+ #include <gx2/clear.h>
+@@ -287,12 +286,35 @@ typedef struct {
+ } HorizonOverlapState;
+ 
+ static HorizonOverlapState overlap_state;
++static volatile bool gx2_foreground_active = true;
++
++extern void horizon_gx2_world_scale_foreground_released(void);
++
++void horizon_loading_host_set_gx2_active(bool active)
++{
++   gx2_foreground_active = active;
++   horizon_gx2_hud_set_gx2_active(active ? 1 : 0);
++   horizon_gx2_panorama_set_gx2_active(active ? 1 : 0);
++   horizon_gx2_terrain_set_gx2_active(active ? 1 : 0);
++}
++
++bool horizon_loading_host_gx2_active(void)
++{
++   return gx2_foreground_active;
++}
+ 
+ static bool overlap_retire_internal(uint64_t *retired_pair, uint64_t *wait_ns, bool force_draw_done)
+ {
+    if (retired_pair) *retired_pair = 0;
+    if (wait_ns) *wait_ns = 0;
+    if (!overlap_state.pending) return true;
++   if (!gx2_foreground_active) {
++      overlap_state.pending = false;
++      overlap_state.submitted = 0;
++      overlap_state.gpu_sample = false;
++      overlap_state.outputs = 0;
++      return false;
++   }
+ 
+    const OSTime target = overlap_state.submitted;
+    const bool gpu_sample = overlap_state.gpu_sample;
+@@ -359,22 +381,42 @@ bool horizon_loading_host_overlap_pending(void)
+    return overlap_state.pending;
+ }
+ 
+-static uint32_t overlap_release_callback(void *context)
++static uint32_t gx2_acquire_callback(void *context)
++{
++   (void)context;
++   horizon_loading_host_set_gx2_active(true);
++   return 0;
++}
++
++static uint32_t overlap_release_before_whb(void *context)
++{
++   (void)context;
++   horizon_loading_host_drain_overlap();
++   horizon_gx2_world_scale_foreground_released();
++   return 0;
++}
++
++static uint32_t overlap_release_after_whb(void *context)
+ {
+    (void)context;
+    horizon_loading_host_drain_overlap();
++   horizon_gx2_world_scale_foreground_released();
++   horizon_loading_host_set_gx2_active(false);
+    return 0;
+ }
+ 
+ void horizon_loading_host_register_foreground_callbacks(void)
+ {
+    static bool registered;
++   horizon_loading_host_set_gx2_active(true);
+    if (registered) return;
+    registered = true;
+-   /* Flanking WHBGfx's priority-100 release callback ensures pending overlapped
+-    * commands retire before WHB frees scan/MEM1 targets in either order. */
+-   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_callback, NULL, 150);
+-   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_callback, NULL, 50);
++   /* Flanking WHBGfx's priority-100 callbacks ensures pending overlapped
++    * commands and MEM1 surfaces retire before WHB frees targets, and marks
++    * GX2 inactive after WHBGfxShutdown/GfxProcCallbackReleased runs. */
++   ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, gx2_acquire_callback, NULL, 50);
++   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_before_whb, NULL, 150);
++   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, overlap_release_after_whb, NULL, 50);
+ }
+ 
+ static void report_overlap_receipt(bool grouped, bool defer_flip)
+diff --git a/wiiu/loading_host/loading_host.h b/wiiu/loading_host/loading_host.h
+index 7a01928..278e1fa 100644
+--- a/wiiu/loading_host/loading_host.h
++++ b/wiiu/loading_host/loading_host.h
+@@ -55,6 +55,8 @@ bool horizon_loading_host_retire_overlap(uint64_t *retired_pair, uint64_t *wait_
+ void horizon_loading_host_drain_overlap(void);
+ bool horizon_loading_host_overlap_pending(void);
+ void horizon_loading_host_register_foreground_callbacks(void);
++void horizon_loading_host_set_gx2_active(bool active);
++bool horizon_loading_host_gx2_active(void);
+ int horizon_loading_host_present_overlap(
+    HorizonLoadingDrawTarget draw, void *context, const float rgba[4],
+    const uint32_t opaque_viewports[8], bool grouped, bool defer_flip,

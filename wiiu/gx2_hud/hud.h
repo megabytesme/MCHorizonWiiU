@@ -87,4 +87,5 @@ HorizonHudResult horizon_gx2_hud_draw_to_output(HorizonGx2Hud *hud, const Horizo
                                                 uint32_t x, uint32_t y,
                                                 uint32_t width, uint32_t height,
                                                 uint32_t output);
+void horizon_gx2_hud_set_gx2_active(int active);
 void horizon_gx2_hud_destroy(HorizonGx2Hud *hud);

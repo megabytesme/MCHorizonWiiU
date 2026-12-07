@@ -18,6 +18,7 @@ typedef int (*HorizonTerrainFillVertices)(void *context, HorizonTerrainVertex *v
 int horizon_gx2_terrain_create(HorizonGx2Terrain **out, const void *gfd,
                                uint32_t width, uint32_t height,
                                const uint8_t *rgba, size_t length);
+void horizon_gx2_terrain_set_gx2_active(int active);
 void horizon_gx2_terrain_destroy(HorizonGx2Terrain *terrain);
 uint32_t horizon_gx2_terrain_index_allocation_bytes(const HorizonGx2Terrain *terrain);
 /* Count is the canonical four vertices per quad. On error the output handle

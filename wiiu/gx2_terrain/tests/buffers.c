@@ -196,10 +196,26 @@ static void check_upload_lifetimes(void)
    assert(!sections && !buffers && waits == 2);
 }
 
+static void check_destroy_skips_draw_done_when_gx2_inactive(void)
+{
+   HorizonGx2TerrainSection *section = NULL;
+   uint32_t bytes = 0;
+   const float x = 7.0f;
+   waits = 0;
+   s_terrain_gx2_active = 1;
+   assert(horizon_gx2_terrain_section_create(&section, 4, fill, (void *)&x, &bytes) == 0);
+   assert(sections == 1 && buffers == 1);
+   s_terrain_gx2_active = 0;
+   horizon_gx2_terrain_section_destroy(section);
+   assert(!sections && !buffers && waits == 0);
+   s_terrain_gx2_active = 1;
+}
+
 int main(void)
 {
    check_index_groups();
    check_upload_lifetimes();
+   check_destroy_skips_draw_done_when_gx2_inactive();
    puts("Indexed terrain buffer tests passed");
    return 0;
 }

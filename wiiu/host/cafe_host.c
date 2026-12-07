@@ -35,6 +35,10 @@ extern int32_t horizon_swkbd_draw(uint32_t target);
 extern void horizon_swkbd_shutdown(void);
 extern void horizon_wiiu_audio_claim(void);
 extern void horizon_wiiu_audio_shutdown(void);
+extern void horizon_loading_host_register_foreground_callbacks(void);
+extern void horizon_loading_host_set_gx2_active(bool active);
+extern void horizon_loading_host_drain_overlap(void);
+extern void horizon_gx2_world_scale_foreground_released(void);
 #endif
 extern const unsigned char _binary_pregame_gsh_start[];
 extern int32_t horizon_pregame_run(void);
@@ -142,6 +146,8 @@ void horizon_wiiu_hosted_ack_release(void)
 {
    if (game_release_pending) {
       game_release_pending = false;
+      horizon_loading_host_drain_overlap();
+      horizon_gx2_world_scale_foreground_released();
       shell_release();
    }
 }
@@ -330,6 +336,7 @@ int main(int argc, char **argv)
    }
 
 #ifdef HORIZON_WIIU_HOSTED
+   horizon_loading_host_register_foreground_callbacks();
    WHBMountSdCard();
    horizon_wiiu_memory_report_display_surfaces();
    horizon_gx2_profile_init();
@@ -345,6 +352,7 @@ int main(int argc, char **argv)
 #ifdef HORIZON_WIIU_HOSTED
    horizon_swkbd_shutdown();
    horizon_wiiu_audio_shutdown();
+   horizon_loading_host_set_gx2_active(false);
 #endif
    WHBGfxShutdown();
    shell_trace("gx2.closed");

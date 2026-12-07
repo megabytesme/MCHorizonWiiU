@@ -23,4 +23,5 @@ int horizon_gx2_panorama_draw_to(HorizonGx2Panorama *panorama,
                                  uint32_t target_width, uint32_t target_height,
                                  uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                                  const HorizonPanoramaVertex vertices[36]);
+void horizon_gx2_panorama_set_gx2_active(int active);
 void horizon_gx2_panorama_destroy(HorizonGx2Panorama *panorama);

@@ -29,10 +29,17 @@ struct HorizonGx2Panorama {
 static const GX2RResourceFlags texture_flags = GX2R_RESOURCE_BIND_TEXTURE |
    GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
 
+static int s_gx2_active = 1;
+
+void horizon_gx2_panorama_set_gx2_active(int active)
+{
+   s_gx2_active = active ? 1 : 0;
+}
+
 void horizon_gx2_panorama_destroy(HorizonGx2Panorama *p)
 {
    if (!p) return;
-   GX2DrawDone();
+   if (s_gx2_active) GX2DrawDone();
    if (GX2RBufferExists(&p->buffer)) GX2RDestroyBufferEx(&p->buffer, 0);
    if (p->cube.surface.image) GX2RDestroySurfaceEx(&p->cube.surface, texture_flags);
    if (p->shader_loaded) WHBGfxFreeShaderGroup(&p->shader);

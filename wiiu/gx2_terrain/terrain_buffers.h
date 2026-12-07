@@ -86,10 +86,12 @@ fail:
    return result;
 }
 
+static int s_terrain_gx2_active = 1;
+
 void horizon_gx2_terrain_section_destroy(HorizonGx2TerrainSection *section)
 {
    if (!section) return;
-   if (GX2RBufferExists(&section->buffer)) GX2DrawDone();
+   if (s_terrain_gx2_active && GX2RBufferExists(&section->buffer)) GX2DrawDone();
    terrain_buffer_release(&section->buffer);
    free(section);
 }

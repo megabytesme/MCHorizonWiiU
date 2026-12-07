@@ -41,10 +41,15 @@ static int uniform_offset(const GX2UniformVar *var, uint32_t *offset)
    return 1;
 }
 
+void horizon_gx2_terrain_set_gx2_active(int active)
+{
+   s_terrain_gx2_active = active ? 1 : 0;
+}
+
 void horizon_gx2_terrain_destroy(HorizonGx2Terrain *terrain)
 {
    if (!terrain) return;
-   GX2DrawDone();
+   if (s_terrain_gx2_active) GX2DrawDone();
    terrain_buffer_release(&terrain->quad_indices);
    if (terrain->texture.surface.image) GX2RDestroySurfaceEx(&terrain->texture.surface, texture_flags);
    if (terrain->shader_loaded) WHBGfxFreeShaderGroup(&terrain->shader);
@@ -122,7 +127,7 @@ int horizon_gx2_terrain_create(HorizonGx2Terrain **out, const void *gfd,
 fail:
    horizon_gx2_terrain_destroy(t); return result;
 }
-void horizon_gx2_terrain_wait_idle(void) { GX2DrawDone(); }
+void horizon_gx2_terrain_wait_idle(void) { if (s_terrain_gx2_active) GX2DrawDone(); }
 int horizon_gx2_terrain_draw(HorizonGx2Terrain *t, HorizonGx2TerrainSection *s,
                             uint32_t target_width, uint32_t target_height,
                             uint32_t x, uint32_t y, uint32_t width, uint32_t height,
