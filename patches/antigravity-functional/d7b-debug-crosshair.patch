@@ -1,0 +1,230 @@
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 518e128..1639f6a 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -2065,8 +2065,7 @@ fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'s
+         (outline::exceeds_budget(frame), 1 << 23, "outline budget"),
+         (
+             !frame.debug_lines.is_empty()
+-                || !frame.debug_lines_on_top.is_empty()
+-                || !frame.debug_crosshair.is_empty(),
++                || !frame.debug_lines_on_top.is_empty(),
+             1 << 8,
+             "debug lines",
+         ),
+@@ -4537,6 +4536,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                         draw.frame, projection, world_rect, hud, terrain,
+                     )?;
+                     draw.presenter.world_border.draw(world_rect, &projection.clip)?;
++                    draw.presenter.outline.draw_debug_crosshair(
++                        draw.frame, projection, target, world_rect, rect[2],
++                    )?;
+                     let _span = Span::new([Stage::FirstPersonTv, Stage::FirstPersonDrc][index]);
+                     draw.presenter
+                         .models
+diff --git a/wiiu/loading_host/outline.c b/wiiu/loading_host/outline.c
+index 4007263..debb276 100644
+--- a/wiiu/loading_host/outline.c
++++ b/wiiu/loading_host/outline.c
+@@ -90,9 +90,9 @@ void horizon_gx2_outline_destroy(HorizonGx2Outline *outline)
+    release(outline);
+ }
+ 
+-int horizon_gx2_outline_draw(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
+-                             const OutlineVertex *vertices, uint32_t count, uint32_t secondary_count,
+-                             const float fog_color[4], const float fog_ranges[4])
++static int draw_outline_ex(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
++                           const OutlineVertex *vertices, uint32_t count, uint32_t secondary_count,
++                           const float fog_color[4], const float fog_ranges[4], bool depth_test)
+ {
+    if (!outline || target > 1 || !rect || !rect[2] || !rect[3] || !vertices ||
+        !count || count % 6 || secondary_count % 6 || secondary_count > count ||
+@@ -125,12 +125,30 @@ int horizon_gx2_outline_draw(HorizonGx2Outline *outline, uint32_t target, const
+                       GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_ONE,
+                       GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD);
+    if (secondary_count) {
+-      GX2SetDepthOnlyControl(TRUE, FALSE, GX2_COMPARE_FUNC_LEQUAL);
++      GX2SetDepthOnlyControl(depth_test ? TRUE : FALSE, FALSE,
++                             depth_test ? GX2_COMPARE_FUNC_LEQUAL : GX2_COMPARE_FUNC_ALWAYS);
+       GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, secondary_count, 0, 1);
+    }
+    if (count > secondary_count) {
+-      GX2SetDepthOnlyControl(TRUE, TRUE, GX2_COMPARE_FUNC_LEQUAL);
++      GX2SetDepthOnlyControl(depth_test ? TRUE : FALSE, depth_test ? TRUE : FALSE,
++                             depth_test ? GX2_COMPARE_FUNC_LEQUAL : GX2_COMPARE_FUNC_ALWAYS);
+       GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, count - secondary_count, secondary_count, 1);
+    }
+    return 0;
+ }
++
++int horizon_gx2_outline_draw(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
++                             const OutlineVertex *vertices, uint32_t count, uint32_t secondary_count,
++                             const float fog_color[4], const float fog_ranges[4])
++{
++   return draw_outline_ex(outline, target, rect, vertices, count, secondary_count,
++                          fog_color, fog_ranges, true);
++}
++
++int horizon_gx2_outline_draw_on_top(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
++                                    const OutlineVertex *vertices, uint32_t count,
++                                    const float fog_color[4], const float fog_ranges[4])
++{
++   return draw_outline_ex(outline, target, rect, vertices, count, 0,
++                          fog_color, fog_ranges, false);
++}
+diff --git a/wiiu/loading_host/outline.rs b/wiiu/loading_host/outline.rs
+index 6095123..c95d5f0 100644
+--- a/wiiu/loading_host/outline.rs
++++ b/wiiu/loading_host/outline.rs
+@@ -21,6 +21,15 @@ unsafe extern "C" {
+         fog_color: *const f32,
+         fog_ranges: *const f32,
+     ) -> i32;
++    fn horizon_gx2_outline_draw_on_top(
++        outline: *mut c_void,
++        target: u32,
++        rect: *const u32,
++        vertices: *const geometry::Vertex,
++        count: u32,
++        fog_color: *const f32,
++        fog_ranges: *const f32,
++    ) -> i32;
+ }
+ 
+ pub(crate) fn exceeds_budget(frame: &Frame<'_>) -> bool {
+@@ -114,6 +123,64 @@ impl Outline {
+         }
+         Ok(())
+     }
++
++    pub(crate) fn draw_debug_crosshair(
++        &mut self,
++        frame: &Frame<'_>,
++        projection: &TerrainProjection,
++        target: u32,
++        rect: [u32; 4],
++        output_width: u32,
++    ) -> Result<(), &'static str> {
++        if frame.debug_crosshair.is_empty() {
++            return Ok(());
++        }
++        let [_, _, width, height] = rect;
++        let raster_scale = width as f32 / output_width.max(1) as f32;
++        self.vertices.clear();
++        for &line in frame.debug_crosshair.iter().take(geometry::MAX_EDGES) {
++            geometry::append_camera_relative_line(
++                &mut self.vertices,
++                line,
++                |position| projection.clip.transform(position),
++                [width, height],
++                raster_scale,
++            );
++        }
++        let count = self.vertices.len() as u32;
++        if count == 0 {
++            return Ok(());
++        }
++        let native = match self.native {
++            Some(native) => native,
++            None => {
++                let mut resource = std::ptr::null_mut();
++                let capacity = 2 * geometry::MAX_EDGES * geometry::VERTICES_PER_EDGE;
++                if unsafe { horizon_gx2_outline_create(&mut resource, capacity as u32) } != 0 {
++                    return Err("could not allocate the GX2 debug crosshair");
++                }
++                let native = NonNull::new(resource).ok_or("missing GX2 debug crosshair")?;
++                self.native = Some(native);
++                native
++            }
++        };
++        let (fog_color, fog_ranges) = fog_uniform(frame);
++        if unsafe {
++            horizon_gx2_outline_draw_on_top(
++                native.as_ptr(),
++                target,
++                rect.as_ptr(),
++                self.vertices.as_ptr(),
++                count,
++                fog_color.as_ptr(),
++                fog_ranges.as_ptr(),
++            )
++        } != 0
++        {
++            return Err("GX2 debug crosshair draw failed");
++        }
++        Ok(())
++    }
+ }
+ 
+ impl Drop for Outline {
+diff --git a/wiiu/loading_host/outline_vertices.rs b/wiiu/loading_host/outline_vertices.rs
+index acb30d9..e13bccf 100644
+--- a/wiiu/loading_host/outline_vertices.rs
++++ b/wiiu/loading_host/outline_vertices.rs
+@@ -21,22 +21,14 @@ fn fog_distance([x, y, z]: [f32; 3]) -> [f32; 2] {
+     [(x * x + y * y + z * z).sqrt(), x.hypot(z).max(y.abs())]
+ }
+ 
+-pub fn append_edge(
++fn push_clip_segment(
+     vertices: &mut Vec<Vertex>,
+-    edge: [f64; 6],
+-    camera: [f64; 3],
+-    project: impl Fn([f32; 3]) -> [f32; 4],
++    mut clip: [[f32; 4]; 2],
++    mut fog: [[f32; 2]; 2],
+     [width, height]: [u32; 2],
+     stroke_width: f32,
+     argb: u32,
+ ) {
+-    // Keep the reference line shader's perspective layering and view shrink.
+-    let shrink = (1.0 - 1.0 / 4096.0) * (1.0 - 1.0 / 256.0);
+-    let relative: [[f32; 3]; 2] = std::array::from_fn(|end| {
+-        std::array::from_fn(|axis| (edge[end * 3 + axis] - camera[axis]) as f32)
+-    });
+-    let mut clip = relative.map(|position| project(position.map(|value| value * shrink)));
+-    let mut fog = relative.map(fog_distance);
+     if !clip.iter().flatten().all(|value| value.is_finite()) {
+         return;
+     }
+@@ -90,6 +82,40 @@ pub fn append_edge(
+     vertices.extend([0, 1, 2, 2, 1, 3].map(|i| corners[i]));
+ }
+ 
++pub fn append_edge(
++    vertices: &mut Vec<Vertex>,
++    edge: [f64; 6],
++    camera: [f64; 3],
++    project: impl Fn([f32; 3]) -> [f32; 4],
++    viewport: [u32; 2],
++    stroke_width: f32,
++    argb: u32,
++) {
++    // Keep the reference line shader's perspective layering and view shrink.
++    let shrink = (1.0 - 1.0 / 4096.0) * (1.0 - 1.0 / 256.0);
++    let relative: [[f32; 3]; 2] = std::array::from_fn(|end| {
++        std::array::from_fn(|axis| (edge[end * 3 + axis] - camera[axis]) as f32)
++    });
++    let clip = relative.map(|position| project(position.map(|value| value * shrink)));
++    let fog = relative.map(fog_distance);
++    push_clip_segment(vertices, clip, fog, viewport, stroke_width, argb);
++}
++
++pub fn append_camera_relative_line(
++    vertices: &mut Vec<Vertex>,
++    line: [f32; 8],
++    project: impl Fn([f32; 3]) -> [f32; 4],
++    viewport: [u32; 2],
++    raster_scale: f32,
++) {
++    let relative = [[line[0], line[1], line[2]], [line[3], line[4], line[5]]];
++    let clip = relative.map(project);
++    let fog = relative.map(fog_distance);
++    let argb = line[6].to_bits();
++    let stroke_width = (line[7].max(1.0)) * raster_scale;
++    push_clip_segment(vertices, clip, fog, viewport, stroke_width, argb);
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
