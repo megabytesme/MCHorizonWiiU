@@ -142,8 +142,6 @@ index 4b93560..a9a27f0 100644
  static atomic_bool pin_enabled;
  static atomic_bool nice_enabled;
 +static atomic_bool nice_settled;
-+static _Thread_local bool tls_priority_demoted = false;
-+static _Thread_local int32_t tls_saved_priority = -1;
  static atomic_uint active_workers;
  static atomic_uint max_active_workers;
  static atomic_uint observe_completed;
@@ -163,30 +161,18 @@ index 4b93560..a9a27f0 100644
  {
     if (!atomic_load_explicit(&nice_enabled, memory_order_acquire)) return;
     if (!horizon_worker_schedule_should_demote_role(role)) return;
-+   const bool want_demoted = atomic_load_explicit(&nice_settled, memory_order_acquire);
-+   if (want_demoted == tls_priority_demoted) return;
     OSThread *self = OSGetCurrentThread();
     if (!self) return;
--   const int32_t current = OSGetThreadPriority(self);
++   const bool want_demoted = atomic_load_explicit(&nice_settled, memory_order_acquire);
+    const int32_t current = OSGetThreadPriority(self);
 -   if (current >= 0 && current < HORIZON_BACKGROUND_PRIORITY) {
 -      OSSetThreadPriority(self, HORIZON_BACKGROUND_PRIORITY);
 +   if (want_demoted) {
-+      const int32_t current = OSGetThreadPriority(self);
 +      if (current >= 0 && current < HORIZON_BACKGROUND_PRIORITY) {
-+         tls_saved_priority = current;
 +         OSSetThreadPriority(self, HORIZON_BACKGROUND_PRIORITY);
-+      } else {
-+         tls_saved_priority = -1;
 +      }
-+      tls_priority_demoted = true;
-+   } else {
-+      if (tls_saved_priority >= 0 && tls_saved_priority < HORIZON_BACKGROUND_PRIORITY) {
-+         if (OSGetThreadPriority(self) == HORIZON_BACKGROUND_PRIORITY) {
-+            OSSetThreadPriority(self, tls_saved_priority);
-+         }
-+      }
-+      tls_saved_priority = -1;
-+      tls_priority_demoted = false;
++   } else if (current == HORIZON_BACKGROUND_PRIORITY) {
++      OSSetThreadPriority(self, 16);
     }
  }
  
