@@ -1,0 +1,730 @@
+diff --git a/wiiu/loading_host/hud_views.rs b/wiiu/loading_host/hud_views.rs
+index ff78ec3..6b39c58 100644
+--- a/wiiu/loading_host/hud_views.rs
++++ b/wiiu/loading_host/hud_views.rs
+@@ -99,6 +99,7 @@ impl Drop for Arena {
+ #[derive(Default)]
+ pub(super) struct Trial {
+     arena: Option<Arena>,
++    allocated_views: u32,
+     allocation_failed: bool,
+     reasons: u16,
+     accepted: [u32; 2],
+@@ -131,20 +132,39 @@ impl Trial {
+ 
+     pub(super) fn release_surface(&mut self) {
+         self.arena = None;
++        self.allocated_views = 0;
+         self.allocation_failed = false;
+     }
+ 
+     pub(super) fn activate(&mut self, prior: u64, capacity: u32) -> Option<NonNull<c_void>> {
++        self.activate_views(prior, 2, capacity)
++    }
++
++    pub(super) fn activate_views(
++        &mut self,
++        prior: u64,
++        views: u32,
++        capacity: u32,
++    ) -> Option<NonNull<c_void>> {
++        let views = views.clamp(2, 5);
++        if self.arena.is_some() && self.allocated_views < views {
++            // Drain must already be verified before recreating for wider view counts.
++            self.arena = None;
++            self.allocated_views = 0;
++            self.allocation_failed = false;
++        }
+         if self.arena.is_none() && !self.allocation_failed {
+-            let ptr = unsafe { horizon_gx2_hud_view_lanes_create(2, capacity.min(16_384)) };
++            let ptr = unsafe { horizon_gx2_hud_view_lanes_create(views, capacity.min(16_384)) };
+             self.arena = NonNull::new(ptr).map(Arena);
+             if self.arena.is_none() {
+                 self.allocation_failed = true;
+             } else {
++                self.allocated_views = views;
+                 unsafe {
+                     OSReport(
+-                        c"Horizon GX2 HUD lanes allocated bytes=%u views=2\n".as_ptr(),
++                        c"Horizon GX2 HUD lanes allocated bytes=%u views=%u\n".as_ptr(),
+                         horizon_gx2_hud_view_lanes_bytes(ptr),
++                        views,
+                     );
+                 }
+             }
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 49424da..2039a4b 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -23,6 +23,7 @@ mod hud_views;
+ #[cfg(feature = "gx2-hud-view-lanes")]
+ use hud_views::{Reason as HudViewReason, Trial as HudViewTrial};
+ mod lightning;
++pub mod multi_view;
+ mod world_border;
+ mod outline;
+ mod precipitation;
+@@ -234,6 +235,8 @@ extern "C" {
+     fn horizon_loading_host_last_wait_ns() -> u64;
+     fn horizon_loading_host_flip_count() -> u32;
+     fn horizon_loading_host_dimensions(dimensions: *mut u32) -> i32;
++    fn horizon_loading_host_set_viewport_scissor(x: u32, y: u32, width: u32, height: u32);
++    fn horizon_loading_host_clear_target_depth(target: u32);
+     fn horizon_loading_host_read_rgba(target: u32, out: *mut u8, length: usize) -> i32;
+     fn horizon_loading_host_hud_gfd(length: *mut usize) -> *const u8;
+     fn horizon_loading_host_panorama_gfd(length: *mut usize) -> *const u8;
+@@ -1159,6 +1162,7 @@ pub struct Gx2LoadingPresenter<'shader> {
+     profile: Gx2ProfileWindow,
+     gamma: f32,
+     lightmap: Option<[u8; 16 * 16 * 4]>,
++    multi_view: multi_view::MultiViewState,
+     _thread: PhantomData<*mut ()>,
+ }
+ 
+@@ -1279,6 +1283,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             profile: Gx2ProfileWindow::default(),
+             gamma: 0.0,
+             lightmap: None,
++            multi_view: multi_view::MultiViewState::default(),
+             _thread: PhantomData,
+         })
+     }
+@@ -1315,6 +1320,298 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+     }
+ 
+     /// Admit standalone renderer diagnostics only on the ordinary hosted entry.
++    /// Last measured multi-view GX2 presentation report (empty in single-player).
++    pub fn multi_view_budget_report(&self) -> multi_view::MultiViewBudgetReport {
++        self.multi_view.last_report
++    }
++
++    /// Present 1-5 independent views (1 GamePad + 1-4 TV viewports) sharing
++    /// immutable terrain meshes, terrain atlas, and HUD atlas.
++    ///
++    /// When `views` degenerates to solo Player 1, delegates directly to the
++    /// unmodified single-player `present_frame` fast path with zero overhead.
++    pub fn present_multi_view(
++        &mut self,
++        views: &[(multi_view::MultiViewDescriptor, &Frame<'_>)],
++    ) -> horizon_client::Result<bool> {
++        let descriptors: Vec<multi_view::MultiViewDescriptor> =
++            views.iter().map(|(d, _)| *d).collect();
++        let plan = multi_view::MultiViewPassPlan::build(self.outputs, &descriptors)
++            .map_err(|e| format!("GX2 multi-view plan rejected: {e}"))?;
++
++        if plan.bypass_to_single_player {
++            let solo_idx = plan.drc_index.or_else(|| plan.tv_indices.first().copied()).unwrap_or(0);
++            return self.present_frame(views[solo_idx].1);
++        }
++
++        // Drain any prior overlapped single-player frame before direct WHB multi-view draws.
++        unsafe { horizon_loading_host_drain_overlap() };
++        self.retired_pair = 0;
++
++        // Flush shared HUD atlas patches and terrain lightmap once before target callbacks.
++        let mut atlas_patches_prepared = false;
++        if let Some(hud) = self.hud.as_mut() {
++            for (_, frame) in views {
++                if !frame.hud.patches.is_empty() {
++                    unsafe { hud.apply_atlas_patches_after_wait(frame.hud) }
++                        .map_err(hud_error_message)?;
++                    atlas_patches_prepared = true;
++                }
++            }
++        }
++        if let Some(terrain) = self.terrain.as_ref() {
++            if let Some((_, first_world)) = views.iter().find(|(_, f)| !f.title) {
++                let pixels = horizon_client::gfx::stock_lightmap_pixels(
++                    &first_world.sky,
++                    first_world.darkness.1,
++                    (self.gamma - first_world.darkness.0).max(0.0),
++                    first_world.night_vision,
++                    first_world.block_flicker,
++                    first_world.boss_darken,
++                );
++                if self.lightmap.as_ref() != Some(&pixels) {
++                    let rc = unsafe {
++                        horizon_gx2_terrain_lightmap(terrain.native.as_ptr(), pixels.as_ptr())
++                    };
++                    if rc != 0 {
++                        return Err(format!("GX2 multi-view lightmap upload failed ({rc})").into());
++                    }
++                    self.lightmap = Some(pixels);
++                }
++            }
++        }
++
++        #[cfg(feature = "gx2-hud-view-lanes")]
++        let hud_lanes = self
++            .hud_views
++            .activate_views(0, plan.required_hud_lanes, self.capacity);
++        #[cfg(not(feature = "gx2-hud-view-lanes"))]
++        let hud_lanes: Option<NonNull<c_void>> = None;
++
++        struct MultiDraw<'a, 's, 'f> {
++            presenter: &'a mut Gx2LoadingPresenter<'s>,
++            views: &'a [(multi_view::MultiViewDescriptor, &'f Frame<'f>)],
++            plan: &'a multi_view::MultiViewPassPlan,
++            hud_lanes: Option<NonNull<c_void>>,
++            atlas_patches_prepared: bool,
++            per_view_sections: [u32; multi_view::MAX_MULTI_VIEWS],
++            tv_drawn: u32,
++            drc_drawn: u32,
++            used_direct_hud: bool,
++            result: Result<(), &'static str>,
++        }
++
++        fn draw_one_view(
++            presenter: &mut Gx2LoadingPresenter<'_>,
++            desc: multi_view::MultiViewDescriptor,
++            frame: &Frame<'_>,
++            target: u32,
++            target_size: [u32; 2],
++            hud_lanes: Option<NonNull<c_void>>,
++            atlas_patches_prepared: bool,
++            used_direct_hud: &mut bool,
++        ) -> Result<u32, &'static str> {
++            let [vx, vy, vw, vh] = desc.rect;
++            unsafe { horizon_loading_host_set_viewport_scissor(vx, vy, vw, vh) };
++
++            let mut sections_drawn = 0u32;
++            if !frame.title {
++                let (fog_color, fog_ranges) = horizon_client::gfx::fog_uniform(frame);
++                if let (Some(terrain), Some(min_y)) = (presenter.terrain.as_ref(), presenter.terrain_min_y) {
++                    let projection = TerrainProjection::new(frame, min_y, desc.aspect_ratio());
++                    let prepared_cull = PreparedTerrainClip::new(projection.clip);
++                    let bound_ok = unsafe {
++                        horizon_gx2_terrain_bind(
++                            terrain.native.as_ptr(),
++                            target_size[0],
++                            target_size[1],
++                            vx,
++                            vy,
++                            vw,
++                            vh,
++                            fog_color.as_ptr(),
++                            fog_ranges.as_ptr(),
++                            false,
++                        ) == 0
++                    };
++                    if !bound_ok {
++                        return Err("GX2 multi-view solid terrain bind failed");
++                    }
++                    for (&key, entry) in &presenter.sections {
++                        let Some(solid) = entry.solid.as_ref() else {
++                            continue;
++                        };
++                        if !solid
++                            .bounds
++                            .is_none_or(|b| prepared_cull.intersects_bounds(b))
++                        {
++                            continue;
++                        }
++                        let prepared = projection.section(key);
++                        let [ox, oy, oz] = prepared.origin.map(|v| v as f32);
++                        let origin = [ox, oy, oz, 0.0];
++                        if unsafe {
++                            horizon_gx2_terrain_draw_bound(
++                                terrain.native.as_ptr(),
++                                solid.native.as_ptr(),
++                                prepared.clip.rows.as_ptr().cast(),
++                                origin.as_ptr(),
++                            ) == 0
++                        } {
++                            sections_drawn = sections_drawn.saturating_add(1);
++                        }
++                    }
++                }
++            }
++
++            if let Some(hud) = presenter.hud.as_mut() {
++                let atlas_updates = AtlasUpdates {
++                    animated: true,
++                    frame_patches_prepared: atlas_patches_prepared,
++                };
++                let mut lane_drawn = false;
++                #[cfg(feature = "gx2-hud-view-lanes")]
++                if let Some(lanes) = hud_lanes {
++                    use horizon_wiiu_platform::hud::horizon::ViewHudDraw;
++                    if let Ok(path) = unsafe {
++                        hud.draw_view_batch_to(
++                            frame.hud,
++                            [vw, vh],
++                            desc.rect,
++                            target,
++                            frame.ticks,
++                            atlas_updates,
++                            Some((lanes.as_ptr(), desc.hud_lane)),
++                        )
++                    } {
++                        lane_drawn = true;
++                        if path != ViewHudDraw::Lane {
++                            *used_direct_hud = true;
++                        }
++                    }
++                }
++                if !lane_drawn {
++                    *used_direct_hud = true;
++                    unsafe {
++                        hud.draw_batch_to(
++                            frame.hud,
++                            [vw, vh],
++                            desc.rect,
++                            target,
++                            frame.ticks,
++                            atlas_updates,
++                        )
++                    }
++                    .map_err(|_| "GX2 multi-view direct HUD draw failed")?;
++                }
++            }
++            Ok(sections_drawn)
++        }
++
++        unsafe extern "C" fn draw_multi_target(
++            context: *mut c_void,
++            target: u32,
++            width: u32,
++            height: u32,
++        ) -> i32 {
++            let draw = unsafe { &mut *context.cast::<MultiDraw<'_, '_, '_>>() };
++            if target == 0 {
++                for (slot_pos, &view_idx) in draw.plan.tv_indices.iter().enumerate() {
++                    if slot_pos > 0 {
++                        unsafe { horizon_loading_host_clear_target_depth(0) };
++                    }
++                    let (desc, frame) = draw.views[view_idx];
++                    match draw_one_view(
++                        draw.presenter,
++                        desc,
++                        frame,
++                        0,
++                        [width, height],
++                        draw.hud_lanes,
++                        draw.atlas_patches_prepared,
++                        &mut draw.used_direct_hud,
++                    ) {
++                        Ok(drawn) => {
++                            let lane = (desc.hud_lane as usize).min(multi_view::MAX_MULTI_VIEWS - 1);
++                            draw.per_view_sections[lane] = drawn;
++                            draw.tv_drawn = draw.tv_drawn.saturating_add(1);
++                        }
++                        Err(e) => {
++                            draw.result = Err(e);
++                            return -1;
++                        }
++                    }
++                }
++                0
++            } else if target == 1 {
++                if let Some(view_idx) = draw.plan.drc_index {
++                    let (desc, frame) = draw.views[view_idx];
++                    match draw_one_view(
++                        draw.presenter,
++                        desc,
++                        frame,
++                        1,
++                        [width, height],
++                        draw.hud_lanes,
++                        draw.atlas_patches_prepared,
++                        &mut draw.used_direct_hud,
++                    ) {
++                        Ok(drawn) => {
++                            let lane = (desc.hud_lane as usize).min(multi_view::MAX_MULTI_VIEWS - 1);
++                            draw.per_view_sections[lane] = drawn;
++                            draw.drc_drawn = draw.drc_drawn.saturating_add(1);
++                        }
++                        Err(e) => {
++                            draw.result = Err(e);
++                            return -1;
++                        }
++                    }
++                }
++                0
++            } else {
++                draw.result = Err("invalid GX2 multi-view target");
++                -1
++            }
++        }
++
++        let clear = [0.0f32, 0.0, 0.0, 1.0];
++        let mut state = MultiDraw {
++            presenter: self,
++            views,
++            plan: &plan,
++            hud_lanes,
++            atlas_patches_prepared,
++            per_view_sections: [0; multi_view::MAX_MULTI_VIEWS],
++            tv_drawn: 0,
++            drc_drawn: 0,
++            used_direct_hud: false,
++            result: Ok(()),
++        };
++        let status = unsafe {
++            horizon_loading_host_present_with_clear(
++                draw_multi_target,
++                (&mut state as *mut MultiDraw<'_, '_, '_>).cast(),
++                clear.as_ptr(),
++                std::ptr::null(),
++            )
++        };
++        let draw_result = state.result;
++        let report = multi_view::MultiViewBudgetReport {
++            used_direct_whb_targets: true,
++            extra_mem1_bytes: 0,
++            hud_lane_count: plan.required_hud_lanes,
++            hud_lane_bytes: plan.required_hud_lanes * multi_view::HUD_LANE_BYTES_PER_VIEW,
++            shared_terrain_resident_bytes: self.terrain_resident_bytes,
++            tv_views_drawn: state.tv_drawn,
++            drc_views_drawn: state.drc_drawn,
++            per_view_sections: state.per_view_sections,
++        };
++        let used_direct_hud = state.used_direct_hud;
++        self.multi_view.record_frame(report, used_direct_hud);
++        draw_result?;
++        Ok(status == 0)
++    }
++
+     pub fn enable_ordinary_renderer_trials(&mut self) {
+         let grouped_shader_needed = self.grouped_opaque_requested;
+         self.atlas_cells_requested =
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index 41a182a..a3c99bd 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -11,6 +11,7 @@
+ #include <gx2/context.h>
+ #include <gx2/display.h>
+ #include <gx2/event.h>
++#include <gx2/registers.h>
+ #include <gx2/state.h>
+ #include <gx2/swap.h>
+ #include <gx2/semaphore.h>
+@@ -1116,3 +1117,26 @@ int horizon_loading_host_present_view_hud(
+    return result;
+ }
+ #endif
++
++void horizon_loading_host_set_viewport_scissor(uint32_t x, uint32_t y,
++                                               uint32_t width, uint32_t height)
++{
++   if (width == 0 || height == 0) {
++      return;
++   }
++   GX2SetViewport((float)x, (float)y, (float)width, (float)height, 0.0f, 1.0f);
++   GX2SetScissor(x, y, width, height);
++}
++
++void horizon_loading_host_clear_target_depth(uint32_t target)
++{
++   GX2DepthBuffer *depth = target == 0 ? WHBGfxGetTVDepthBuffer() : WHBGfxGetDRCDepthBuffer();
++   GX2ContextState *ctx = target == 0 ? WHBGfxGetTVContextState() : WHBGfxGetDRCContextState();
++   if (!depth) {
++      return;
++   }
++   GX2ClearDepthStencilEx(depth, 1.0f, 0, GX2_CLEAR_FLAGS_DEPTH);
++   if (ctx) {
++      GX2SetContextState(ctx);
++   }
++}
+diff --git a/wiiu/loading_host/loading_host.h b/wiiu/loading_host/loading_host.h
+index 7a01928..1adb1b2 100644
+--- a/wiiu/loading_host/loading_host.h
++++ b/wiiu/loading_host/loading_host.h
+@@ -90,3 +90,11 @@ const uint8_t *horizon_loading_host_terrain_gfd(size_t *length);
+ const uint8_t *horizon_loading_host_opaque_terrain_gfd(void);
+ const uint8_t *horizon_loading_host_centered_terrain_gfd(void);
+ const uint8_t *horizon_loading_host_half_terrain_gfd(void);
++
++/* Multi-view GX2 helpers (used only when local multiplayer renders > 1 view).
++ * Single-player never calls these; preserves stock WHB/WorldScale behavior. */
++void horizon_loading_host_set_viewport_scissor(uint32_t x, uint32_t y,
++                                               uint32_t width, uint32_t height);
++/* Clear only the active WHB target's depth buffer (0 = TV, 1 = DRC) and
++ * restore its WHB context state without altering sibling viewport color pixels. */
++void horizon_loading_host_clear_target_depth(uint32_t target);
+diff --git a/wiiu/loading_host/multi_view.rs b/wiiu/loading_host/multi_view.rs
+new file mode 100644
+index 0000000..e805296
+--- /dev/null
++++ b/wiiu/loading_host/multi_view.rs
+@@ -0,0 +1,279 @@
++//! Multi-view GX2 presentation planning and budget accounting for 1-5 local Wii U views.
++//!
++//! Single-player (`views <= 1`) bypasses this module completely with zero overhead.
++//! Multi-view (`2..=5` views: 1 GamePad + 1-4 TV viewports) renders directly to WHB's
++//! TV and DRC color/depth targets (0 extra MEM1 offscreen surfaces), shares immutable
++//! terrain/HUD atlases and resident terrain section buffers across all views, and
++//! enforces strict per-view viewport/scissor bounds, non-overlapping TV seams, and
++//! independent camera projection and HUD view lane assignment.
++
++/// Maximum logical views rendered in one paired TV+DRC GX2 frame (1 DRC + 4 TV).
++pub const MAX_MULTI_VIEWS: usize = 5;
++/// Maximum viewports on the TV target (2x2 quadrants).
++pub const MAX_TV_VIEWS: usize = 4;
++/// Vertex buffer bytes per HUD view lane (`16384 * 40` bytes).
++pub const HUD_LANE_BYTES_PER_VIEW: u32 = 16_384 * 40;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[repr(u32)]
++pub enum MultiViewTarget {
++    Tv = 0,
++    Drc = 1,
++}
++
++/// Caller-supplied specification for one logical player view inside a paired frame.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct MultiViewDescriptor {
++    pub seat: u8,
++    pub target: MultiViewTarget,
++    /// `[x, y, width, height]` inside the target surface.
++    pub rect: [u32; 4],
++    pub aspect: f32,
++    pub gui_scale: u32,
++    pub hud_lane: u32,
++}
++
++impl MultiViewDescriptor {
++    pub fn aspect_ratio(&self) -> f32 {
++        if self.aspect.is_finite() && self.aspect > 0.0 {
++            self.aspect
++        } else {
++            self.rect[2] as f32 / self.rect[3].max(1) as f32
++        }
++    }
++}
++
++/// Validated pass plan for one multi-view frame.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct MultiViewPassPlan {
++    /// True when this frame degenerates to solo Player 1 (use existing single-player fast path).
++    pub bypass_to_single_player: bool,
++    /// Indices into caller's `views` slice rendered on TV (`target == 0`), in draw order.
++    pub tv_indices: Vec<usize>,
++    /// Index into caller's `views` slice rendered on DRC/GamePad (`target == 1`).
++    pub drc_index: Option<usize>,
++    /// Number of HUD view lanes required (`2..=5`).
++    pub required_hud_lanes: u32,
++}
++
++fn rect_in_bounds(rect: [u32; 4], bounds: [u32; 2]) -> bool {
++    let [x, y, w, h] = rect;
++    let [bw, bh] = bounds;
++    w > 0
++        && h > 0
++        && x.checked_add(w).is_some_and(|r| r <= bw)
++        && y.checked_add(h).is_some_and(|b| b <= bh)
++}
++
++fn rects_overlap(a: [u32; 4], b: [u32; 4]) -> bool {
++    let ax1 = a[0].saturating_add(a[2]);
++    let ay1 = a[1].saturating_add(a[3]);
++    let bx1 = b[0].saturating_add(b[2]);
++    let by1 = b[1].saturating_add(b[3]);
++    a[0] < bx1 && b[0] < ax1 && a[1] < by1 && b[1] < ay1
++}
++
++impl MultiViewPassPlan {
++    /// Validate descriptors against `[tv_dims, drc_dims]` and produce an execution plan.
++    pub fn build(
++        outputs: [[u32; 2]; 2],
++        descriptors: &[MultiViewDescriptor],
++    ) -> Result<Self, &'static str> {
++        if descriptors.is_empty() || descriptors.len() > MAX_MULTI_VIEWS {
++            return Err("GX2 multi-view count must be 1..=5");
++        }
++        let mut tv_indices: Vec<usize> = Vec::with_capacity(MAX_TV_VIEWS);
++        let mut drc_index: Option<usize> = None;
++        let mut used_lanes = [false; MAX_MULTI_VIEWS];
++
++        for (i, desc) in descriptors.iter().enumerate() {
++            let lane = desc.hud_lane as usize;
++            if lane >= MAX_MULTI_VIEWS {
++                return Err("GX2 multi-view HUD lane out of range");
++            }
++            if used_lanes[lane] {
++                return Err("GX2 multi-view duplicate HUD lane assignment");
++            }
++            used_lanes[lane] = true;
++
++            match desc.target {
++                MultiViewTarget::Tv => {
++                    if !rect_in_bounds(desc.rect, outputs[0]) {
++                        return Err("GX2 multi-view TV viewport out of bounds");
++                    }
++                    for &prev in &tv_indices {
++                        if rects_overlap(descriptors[prev].rect, desc.rect) {
++                            return Err("GX2 multi-view TV viewports overlap");
++                        }
++                    }
++                    tv_indices.push(i);
++                }
++                MultiViewTarget::Drc => {
++                    if drc_index.is_some() {
++                        return Err("GX2 multi-view allows at most one DRC viewport");
++                    }
++                    if desc.seat != 0 {
++                        return Err("GX2 multi-view DRC is permanently bound to Player 1 (seat 0)");
++                    }
++                    if !rect_in_bounds(desc.rect, outputs[1]) {
++                        return Err("GX2 multi-view DRC viewport out of bounds");
++                    }
++                    drc_index = Some(i);
++                }
++            }
++        }
++
++        if tv_indices.len() > MAX_TV_VIEWS {
++            return Err("GX2 multi-view exceeds 4 TV viewports");
++        }
++
++        let bypass_to_single_player = descriptors.len() == 1
++            || (tv_indices.len() == 1
++                && descriptors[tv_indices[0]].seat == 0
++                && drc_index.is_none_or(|d| descriptors[d].seat == 0)
++                && descriptors[tv_indices[0]].rect == [0, 0, outputs[0][0], outputs[0][1]]);
++
++        let required_hud_lanes = (descriptors.len() as u32).clamp(2, MAX_MULTI_VIEWS as u32);
++        Ok(Self {
++            bypass_to_single_player,
++            tv_indices,
++            drc_index,
++            required_hud_lanes,
++        })
++    }
++}
++
++/// Measured per-frame telemetry & memory report for multi-view GX2 rendering.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct MultiViewBudgetReport {
++    /// Multi-view always uses direct WHB color/depth targets (0 extra MEM1 surfaces).
++    pub used_direct_whb_targets: bool,
++    pub extra_mem1_bytes: u32,
++    pub hud_lane_count: u32,
++    pub hud_lane_bytes: u32,
++    pub shared_terrain_resident_bytes: usize,
++    pub tv_views_drawn: u32,
++    pub drc_views_drawn: u32,
++    pub per_view_sections: [u32; MAX_MULTI_VIEWS],
++}
++
++/// Retained multi-view state owned by `Gx2LoadingPresenter`.
++#[derive(Clone, Debug, Default)]
++pub struct MultiViewState {
++    pub last_report: MultiViewBudgetReport,
++    pub frames_presented: u64,
++    pub direct_hud_fallbacks: u64,
++}
++
++impl MultiViewState {
++    pub fn record_frame(&mut self, report: MultiViewBudgetReport, used_direct_hud_fallback: bool) {
++        self.last_report = report;
++        self.frames_presented = self.frames_presented.saturating_add(1);
++        if used_direct_hud_fallback {
++            self.direct_hud_fallbacks = self.direct_hud_fallbacks.saturating_add(1);
++        }
++    }
++
++    pub fn reset(&mut self) {
++        self.last_report = MultiViewBudgetReport::default();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const OUT_1080P: [[u32; 2]; 2] = [[1920, 1080], [854, 480]];
++    const OUT_720P: [[u32; 2]; 2] = [[1280, 720], [854, 480]];
++
++    fn desc(seat: u8, target: MultiViewTarget, rect: [u32; 4], hud_lane: u32) -> MultiViewDescriptor {
++        MultiViewDescriptor {
++            seat,
++            target,
++            rect,
++            aspect: rect[2] as f32 / rect[3] as f32,
++            gui_scale: 2,
++            hud_lane,
++        }
++    }
++
++    #[test]
++    fn solo_p1_bypasses_multi_view_to_single_player_fast_path() {
++        let views = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(0, MultiViewTarget::Tv, [0, 0, 1920, 1080], 1),
++        ];
++        let plan = MultiViewPassPlan::build(OUT_1080P, &views).unwrap();
++        assert!(plan.bypass_to_single_player);
++        assert_eq!(plan.tv_indices, vec![1]);
++        assert_eq!(plan.drc_index, Some(0));
++    }
++
++    #[test]
++    fn five_player_quadrants_plus_gamepad_validate_cleanly_at_1080p_and_720p() {
++        for &(outputs, qw, qh) in &[(OUT_1080P, 960u32, 540u32), (OUT_720P, 640u32, 360u32)] {
++            let views = [
++                desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++                desc(1, MultiViewTarget::Tv, [0, 0, qw, qh], 1),
++                desc(2, MultiViewTarget::Tv, [qw, 0, qw, qh], 2),
++                desc(3, MultiViewTarget::Tv, [0, qh, qw, qh], 3),
++                desc(4, MultiViewTarget::Tv, [qw, qh, qw, qh], 4),
++            ];
++            let plan = MultiViewPassPlan::build(outputs, &views).unwrap();
++            assert!(!plan.bypass_to_single_player);
++            assert_eq!(plan.tv_indices, vec![1, 2, 3, 4]);
++            assert_eq!(plan.drc_index, Some(0));
++            assert_eq!(plan.required_hud_lanes, 5);
++        }
++    }
++
++    #[test]
++    fn rejects_overlapping_tv_rects_out_of_bounds_and_non_p1_drc() {
++        let overlap = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(1, MultiViewTarget::Tv, [0, 0, 1000, 1080], 1),
++            desc(2, MultiViewTarget::Tv, [960, 0, 960, 1080], 2),
++        ];
++        assert!(MultiViewPassPlan::build(OUT_1080P, &overlap).is_err());
++
++        let bad_drc = [
++            desc(1, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(2, MultiViewTarget::Tv, [0, 0, 1920, 1080], 1),
++        ];
++        assert!(MultiViewPassPlan::build(OUT_1080P, &bad_drc).is_err());
++
++        let dup_lane = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(1, MultiViewTarget::Tv, [0, 0, 1920, 1080], 0),
++        ];
++        assert!(MultiViewPassPlan::build(OUT_1080P, &dup_lane).is_err());
++
++        let oob = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(1, MultiViewTarget::Tv, [960, 540, 961, 540], 1),
++        ];
++        assert!(MultiViewPassPlan::build(OUT_1080P, &oob).is_err());
++    }
++
++    #[test]
++    fn two_player_gamepad_plus_tv_and_gamepad_on_tv_both_active() {
++        let gp_only = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(1, MultiViewTarget::Tv, [0, 0, 1920, 1080], 1),
++        ];
++        let plan = MultiViewPassPlan::build(OUT_1080P, &gp_only).unwrap();
++        assert!(!plan.bypass_to_single_player);
++        assert_eq!(plan.tv_indices, vec![1]);
++        assert_eq!(plan.drc_index, Some(0));
++
++        let gp_tv = [
++            desc(0, MultiViewTarget::Drc, [0, 0, 854, 480], 0),
++            desc(0, MultiViewTarget::Tv, [0, 0, 960, 1080], 1),
++            desc(1, MultiViewTarget::Tv, [960, 0, 960, 1080], 2),
++        ];
++        let plan2 = MultiViewPassPlan::build(OUT_1080P, &gp_tv).unwrap();
++        assert!(!plan2.bypass_to_single_player);
++        assert_eq!(plan2.tv_indices, vec![1, 2]);
++        assert_eq!(plan2.required_hud_lanes, 3);
++    }
++}
