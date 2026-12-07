@@ -54,7 +54,24 @@ const REMOTE_SERVER_START_FAILED: i32 = 6;
 static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
     horizon_client_platform::cafe_memory::MeasuredSystem;
 
-const CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+
+extern "C" {
+    fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
+}
+
+pub(crate) fn cafe_app_root() -> &'static str {
+    unsafe {
+        let ptr = horizon_wiiu_app_root();
+        if ptr.is_null() {
+            DEFAULT_CAFE_APP_ROOT
+        } else {
+            std::ffi::CStr::from_ptr(ptr)
+                .to_str()
+                .unwrap_or(DEFAULT_CAFE_APP_ROOT)
+        }
+    }
+}
 
 fn game_start_failure_status(entry_kind: CafeGameEntryKind) -> CafeLoadingStatus {
     match entry_kind {
@@ -95,7 +112,7 @@ pub extern "C" fn horizon_wiiu_app_run() -> i32 {
     // working directory so Options' existing relative .local fallback and
     // game data paths resolve inside this app's isolated SD folder.
     startup_report!("set_current_dir begin");
-    if std::env::set_current_dir(CAFE_APP_ROOT).is_err() {
+    if std::env::set_current_dir(cafe_app_root()).is_err() {
         return APP_ROOT_FAILED;
     }
     startup_report!("set_current_dir complete");

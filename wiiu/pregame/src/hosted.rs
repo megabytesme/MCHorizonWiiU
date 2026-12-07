@@ -6,10 +6,10 @@ use crate::session::{
     StartError, StartMode,
 };
 
-const ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
-const RESOURCE_DIR: &str = "/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3";
+const DEFAULT_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
 
 extern "C" {
+    fn horizon_wiiu_app_root() -> *const core::ffi::c_char;
     fn horizon_night_local(
         output: *mut LocalMenu,
         command: u8,
@@ -20,12 +20,34 @@ extern "C" {
     fn horizon_hosted_game_run() -> i32;
 }
 
+fn app_root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| unsafe {
+        let ptr = horizon_wiiu_app_root();
+        if ptr.is_null() {
+            DEFAULT_ROOT.to_owned()
+        } else {
+            std::ffi::CStr::from_ptr(ptr)
+                .to_str()
+                .unwrap_or(DEFAULT_ROOT)
+                .to_owned()
+        }
+    })
+    .as_str()
+}
+
+fn resource_dir() -> &'static str {
+    static RES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RES.get_or_init(|| format!("{}/.local/horizon-client/26.3", app_root()))
+        .as_str()
+}
+
 pub(crate) fn hosted_instance() -> Instance<'static> {
     Instance {
-        game_directory: ROOT,
+        game_directory: app_root(),
         target: WorldOrServer::GameMenu,
         resources: Resources::Prepared(PreparedResources {
-            directory: RESOURCE_DIR,
+            directory: resource_dir(),
             game_version: "26.3",
             // The offline builder records the full resource inventory independently.
             // The game validates the installed preparation manifest on startup.

@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use super::{CafeLoadingStatus, CafeRunOutcome, Gx2LoadingPresenter, LoadingHost, CAFE_APP_ROOT};
+use super::{CafeLoadingStatus, CafeRunOutcome, Gx2LoadingPresenter, LoadingHost, cafe_app_root};
 
 #[path = "night_mcp.rs"]
 pub(super) mod mcp;
@@ -79,7 +79,7 @@ fn local_service() -> &'static Mutex<night_menu::LocalService<NativeFiles>> {
     static LOCAL: OnceLock<Mutex<night_menu::LocalService<NativeFiles>>> = OnceLock::new();
     LOCAL.get_or_init(|| {
         Mutex::new(night_menu::LocalService::new(
-            Path::new(CAFE_APP_ROOT).to_owned(),
+            Path::new(cafe_app_root()).to_owned(),
             night_menu::ResourcePin {
                 version: env!("HORIZON_NIGHT_MINECRAFT"),
                 schema: env!("HORIZON_NIGHT_PREP_SCHEMA")
@@ -183,7 +183,7 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
     horizon_client_platform::cafe_memory::report("hosted.before_game");
     let result = run(launch);
     mcp::withdraw();
-    if let Err(error) = std::env::set_current_dir(CAFE_APP_ROOT) {
+    if let Err(error) = std::env::set_current_dir(cafe_app_root()) {
         log::error!("Cafe did not restore the launcher working directory: {error}");
     }
     horizon_client_platform::cafe_memory::report("hosted.after_game_drop");

@@ -1,5 +1,5 @@
 //! Hosted Cafe wiring. The HTTP workers never hold or access Game.
-use super::{local_service, local_wire as wire, night_menu::Launch, CAFE_APP_ROOT};
+use super::{local_service, local_wire as wire, night_menu::Launch, cafe_app_root};
 use horizon_wiiu_mcp::{
     oauth::{Principal, Scopes},
     protocol::{text_result, Fault},
@@ -34,7 +34,7 @@ fn session() -> &'static Session {
 fn menu() -> &'static Mutex<menu::Menu> {
     static MENU: OnceLock<Mutex<menu::Menu>> = OnceLock::new();
     MENU.get_or_init(|| {
-        let menu = menu::Menu::open(Path::new(CAFE_APP_ROOT));
+        let menu = menu::Menu::open(Path::new(cafe_app_root()));
         horizon_client::control::install_hosted_mcp(poll_game, || NO_AI.load(Ordering::Acquire));
         Mutex::new(menu)
     })

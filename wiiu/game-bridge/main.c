@@ -6,6 +6,8 @@
 #include <whb/proc.h>
 
 extern void horizon_wiiu_app_entropy_first(void);
+extern void horizon_wiiu_init_app_root(const char *argv0);
+extern const char *horizon_wiiu_app_root(void);
 extern int32_t horizon_wiiu_app_run(void);
 extern void horizon_wiiu_memory_init(void);
 extern void horizon_wiiu_memory_report_display_surfaces(void);
@@ -42,10 +44,11 @@ int32_t horizon_wiiu_app_is_focused(void)
    return sFocused;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
    /* This must be the first platform operation: it anchors Cafe std entropy. */
    horizon_wiiu_app_entropy_first();
+   horizon_wiiu_init_app_root(argc > 0 && argv ? argv[0] : NULL);
    OSReport("Horizon Wii U startup: entropy ready\n");
 
    OSReport("Horizon Wii U startup: WHBProcInit begin\n");
@@ -81,7 +84,8 @@ int main(void)
       OSReport("Horizon Wii U: original Loading failed\n");
       break;
    case 4:
-      OSReport("Horizon Wii U: cannot enter /vol/external01/wiiu/apps/HorizonWiiU; check that the SD card is mounted and the app is installed there\n");
+      OSReport("Horizon Wii U: cannot enter %s; check that the SD card is mounted and the app is installed there\n",
+               horizon_wiiu_app_root());
       break;
    case 5:
       OSReport("Horizon Wii U: original local world startup failed; inspect the Cafe log\n");

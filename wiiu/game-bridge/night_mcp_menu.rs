@@ -623,7 +623,7 @@ impl Menu {
 
 fn optional_hostname() -> std::io::Result<Option<String>> {
     use std::io::Read;
-    let path = Path::new(super::CAFE_APP_ROOT).join("launcher/agent-control-hostname.txt");
+    let path = Path::new(super::cafe_app_root()).join("launcher/agent-control-hostname.txt");
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

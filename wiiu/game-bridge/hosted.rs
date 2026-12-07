@@ -2,7 +2,7 @@
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
 
-use super::{CAFE_APP_ROOT, CafeLoadingStatus, CafeRunOutcome, Gx2LoadingPresenter, LoadingHost};
+use super::{cafe_app_root, CafeLoadingStatus, CafeRunOutcome, Gx2LoadingPresenter, LoadingHost};
 
 // C/Pregame consume these statuses only after the native game and renderer drop.
 const RETURNED: i32 = 0;
@@ -12,7 +12,7 @@ const FAILED: i32 = 3;
 const OS_SAVE_FAILED: i32 = 4;
 
 fn resources() -> PathBuf {
-    Path::new(CAFE_APP_ROOT).join(".local/horizon-client/26.3")
+    Path::new(cafe_app_root()).join(".local/horizon-client/26.3")
 }
 
 #[no_mangle]
@@ -30,7 +30,7 @@ pub unsafe extern "C" fn horizon_hosted_game_run(player: *const c_char) -> i32 {
     let Ok(player) = (unsafe { CStr::from_ptr(player) }).to_str() else {
         return FAILED;
     };
-    if !horizon_hosted_resources_ready() || std::env::set_current_dir(CAFE_APP_ROOT).is_err() {
+    if !horizon_hosted_resources_ready() || std::env::set_current_dir(cafe_app_root()).is_err() {
         return RESOURCES;
     }
     horizon_client::spans::startup::enable_log_sink();

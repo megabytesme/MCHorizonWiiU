@@ -35,4 +35,5 @@ apply_series() {
 apply_series "$REPO_ROOT/patches/antigravity-phase1"
 apply_series "$REPO_ROOT/patches/antigravity-phase2"
 apply_series "$REPO_ROOT/patches/antigravity-phase3"
+apply_series "$REPO_ROOT/patches/antigravity-functional"
 echo "Antigravity patches applied cleanly to $SRC."

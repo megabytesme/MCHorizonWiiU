@@ -24,6 +24,8 @@ static bool app_exiting;
 static bool game_focused;
 static bool game_release_pending;
 extern void horizon_wiiu_app_entropy_first(void);
+extern void horizon_wiiu_init_app_root(const char *argv0);
+extern const char *horizon_wiiu_app_root(void);
 extern void horizon_wiiu_memory_init(void);
 extern void horizon_wiiu_memory_report_display_surfaces(void);
 extern int32_t horizon_swkbd_is_open(void);
@@ -305,11 +307,15 @@ bool shell_present(const HorizonHudVertex *tv_vertices, uint32_t tv_count, uint3
    return tv_ok && drc_ok;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 #ifdef HORIZON_WIIU_HOSTED
    horizon_wiiu_app_entropy_first();
+   horizon_wiiu_init_app_root(argc > 0 && argv ? argv[0] : NULL);
    horizon_wiiu_memory_init();
+#else
+   (void)argc;
+   (void)argv;
 #endif
    ProcUIInit(saves_ready);
    if (!WHBGfxInit()) {

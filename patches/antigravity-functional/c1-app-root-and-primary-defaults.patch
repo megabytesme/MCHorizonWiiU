@@ -1,0 +1,847 @@
+diff --git aa/wiiu/loading_app/main.c bb/wiiu/loading_app/main.c
+index cf3846c..7fb4660 100644
+--- aa/wiiu/loading_app/main.c
++++ bb/wiiu/loading_app/main.c
+@@ -10,6 +10,8 @@
+ #include <whb/proc.h>
+ 
+ extern void horizon_wiiu_app_entropy_first(void);
++extern void horizon_wiiu_init_app_root(const char *argv0);
++extern const char *horizon_wiiu_app_root(void);
+ extern int32_t horizon_wiiu_app_run(void);
+ extern void horizon_wiiu_memory_init(void);
+ extern void horizon_wiiu_memory_report_display_surfaces(void);
+@@ -47,10 +49,11 @@ int32_t horizon_wiiu_app_is_focused(void)
+    return sFocused;
+ }
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+    /* This must be the first platform operation: it anchors Cafe std entropy. */
+    horizon_wiiu_app_entropy_first();
++   horizon_wiiu_init_app_root(argc > 0 && argv ? argv[0] : NULL);
+    OSReport("Horizon Wii U startup: entropy ready\n");
+ 
+    OSReport("Horizon Wii U startup: WHBProcInit begin\n");
+diff --git aa/wiiu/loading_app/memory.c bb/wiiu/loading_app/memory.c
+index 347a7bc..91d2462 100644
+--- aa/wiiu/loading_app/memory.c
++++ bb/wiiu/loading_app/memory.c
+@@ -5,8 +5,61 @@
+ #include <gx2/surface.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdbool.h>
++#include <string.h>
+ #include <whb/gfx.h>
+ 
++static char s_app_root[256] = "/vol/external01/wiiu/apps/HorizonWiiU";
++
++static bool ascii_ieq_prefix(const char *s, const char *prefix, size_t n)
++{
++   for (size_t i = 0; i < n; ++i) {
++      char a = s[i];
++      char b = prefix[i];
++      if (!a) return false;
++      if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
++      if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
++      if (a != b) return false;
++   }
++   return true;
++}
++
++void horizon_wiiu_init_app_root(const char *argv0)
++{
++   static const char kNeedle[] = "/wiiu/apps/";
++   static const char kBase[] = "/vol/external01/wiiu/apps/";
++   const size_t needle_len = sizeof(kNeedle) - 1;
++   const size_t base_len = sizeof(kBase) - 1;
++   if (!argv0 || !argv0[0]) return;
++
++   const char *found = NULL;
++   for (const char *p = argv0; *p; ++p) {
++      if (ascii_ieq_prefix(p, kNeedle, needle_len)) {
++         found = p + needle_len;
++      }
++   }
++   if (!found || !*found) return;
++
++   size_t dir_len = 0;
++   while (found[dir_len] && found[dir_len] != '/' && found[dir_len] != '\\') {
++      ++dir_len;
++   }
++   if (dir_len == 0 || (dir_len == 1 && found[0] == '.') ||
++       (dir_len == 2 && found[0] == '.' && found[1] == '.')) {
++      return;
++   }
++   if (base_len + dir_len >= sizeof(s_app_root)) return;
++
++   memcpy(s_app_root, kBase, base_len);
++   memcpy(s_app_root + base_len, found, dir_len);
++   s_app_root[base_len + dir_len] = '\0';
++}
++
++const char *horizon_wiiu_app_root(void)
++{
++   return s_app_root;
++}
++
+ static MEMHeapHandle default_heap;
+ 
+ // Keep large transient Rust blocks together in process-owned backing.
+diff --git aa/wiiu/loading_app/src/hosted.rs bb/wiiu/loading_app/src/hosted.rs
+index bad1481..f17d4cd 100644
+--- aa/wiiu/loading_app/src/hosted.rs
++++ bb/wiiu/loading_app/src/hosted.rs
+@@ -44,7 +44,7 @@ fn mob_seed_request(
+     if launch.world.is_none()
+         || launch.server.is_some()
+         || launch.benchmark.is_some()
+-        || !Path::new(CAFE_APP_ROOT).join("mob-data-warm.enable").is_file()
++        || !Path::new(cafe_app_root()).join("mob-data-warm.enable").is_file()
+     {
+         clear_parked_mob_seed();
+         return None;
+@@ -65,7 +65,7 @@ fn clear_parked_stock_hud() {
+ 
+ #[cfg(feature = "stock-hud-seed")]
+ fn stock_hud_request(launch: &night_menu::Launch) -> Option<Arc<horizon_client::game::CafeStockHudRequest>> {
+-    let app = Path::new(CAFE_APP_ROOT);
++    let app = Path::new(cafe_app_root());
+     let receipt = app.join(".local/installed-stock-hud.json");
+     if launch.world.is_none()
+         || launch.server.is_some()
+@@ -151,7 +151,7 @@ fn local_service() -> &'static Mutex<night_menu::LocalService<NativeFiles>> {
+     static LOCAL: OnceLock<Mutex<night_menu::LocalService<NativeFiles>>> = OnceLock::new();
+     LOCAL.get_or_init(|| {
+         Mutex::new(night_menu::LocalService::new(
+-            Path::new(CAFE_APP_ROOT).to_owned(),
++            Path::new(cafe_app_root()).to_owned(),
+             night_menu::ResourcePin {
+                 version: env!("HORIZON_NIGHT_MINECRAFT"),
+                 schema: env!("HORIZON_NIGHT_PREP_SCHEMA")
+@@ -298,7 +298,7 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
+         return RESOURCES;
+     }
+     super::enable_cafe_startup_diagnostics();
+-    let grouped_opaque = Path::new(CAFE_APP_ROOT)
++    let grouped_opaque = Path::new(cafe_app_root())
+         .join("gx2-grouped-opaque.enable")
+         .is_file();
+     horizon_client::mesher::group_parts(grouped_opaque);
+@@ -320,7 +320,7 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
+         mcp::benchmark_finished(BenchmarkOutcome::Failed, None, None);
+     }
+     mcp::withdraw();
+-    let restored_cwd = std::env::set_current_dir(CAFE_APP_ROOT);
++    let restored_cwd = std::env::set_current_dir(cafe_app_root());
+     if let Some(request) = &mob_seed {
+         request.finish(result == SAVED && restored_cwd.is_ok());
+     }
+@@ -412,7 +412,7 @@ fn run(
+     unsafe { super::OSReport(c"Horizon Wii U startup: hosted game entry\n".as_ptr()) };
+     let mut options = vec![
+         "--home".to_owned(),
+-        CAFE_APP_ROOT.to_owned(),
++        cafe_app_root().to_owned(),
+         "--resources".to_owned(),
+         launch.resources.to_string_lossy().into_owned(),
+         "--name".to_owned(),
+diff --git aa/wiiu/loading_app/src/lib.rs bb/wiiu/loading_app/src/lib.rs
+index bae7feb..42defd9 100644
+--- aa/wiiu/loading_app/src/lib.rs
++++ bb/wiiu/loading_app/src/lib.rs
+@@ -62,7 +62,24 @@ const REMOTE_SERVER_START_FAILED: i32 = 6;
+ static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
+     horizon_client_platform::cafe_memory::MeasuredSystem;
+ 
+-const CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
++const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
++
++extern "C" {
++    fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
++}
++
++pub(crate) fn cafe_app_root() -> &'static str {
++    unsafe {
++        let ptr = horizon_wiiu_app_root();
++        if ptr.is_null() {
++            DEFAULT_CAFE_APP_ROOT
++        } else {
++            std::ffi::CStr::from_ptr(ptr)
++                .to_str()
++                .unwrap_or(DEFAULT_CAFE_APP_ROOT)
++        }
++    }
++}
+ // Set at compile time only for diagnosing host-loop stalls or input delays.
+ const VERBOSE_HOST_TRACE: bool = match option_env!("HORIZON_WIIU_VERBOSE_HOST_TRACE") {
+     Some(value) => {
+@@ -206,7 +223,7 @@ pub extern "C" fn horizon_wiiu_app_run() -> i32 {
+     // working directory so Options' existing relative .local fallback and
+     // game data paths resolve inside this app's isolated SD folder.
+     startup_report!("set_current_dir begin");
+-    if std::env::set_current_dir(CAFE_APP_ROOT).is_err() {
++    if std::env::set_current_dir(cafe_app_root()).is_err() {
+         return APP_ROOT_FAILED;
+     }
+     startup_report!("set_current_dir complete");
+diff --git aa/wiiu/loading_app/src/night_mcp.rs bb/wiiu/loading_app/src/night_mcp.rs
+index c5b776a..26ee266 100644
+--- aa/wiiu/loading_app/src/night_mcp.rs
++++ bb/wiiu/loading_app/src/night_mcp.rs
+@@ -5,7 +5,7 @@ use super::{
+         BenchmarkOutcome, BenchmarkProfile, BenchmarkRequest, BookmarkRequest, Launch,
+         ProfileSelection, TestWorldRequest, BENCHMARK_SCENES,
+     },
+-    CAFE_APP_ROOT,
++    cafe_app_root,
+ };
+ use horizon_wiiu_mcp::{
+     oauth::{self, Principal, Scopes},
+@@ -423,7 +423,7 @@ fn session() -> &'static Session {
+ fn menu() -> &'static Mutex<menu::Menu> {
+     static MENU: OnceLock<Mutex<menu::Menu>> = OnceLock::new();
+     MENU.get_or_init(|| {
+-        let menu = menu::Menu::open(Path::new(CAFE_APP_ROOT));
++        let menu = menu::Menu::open(Path::new(cafe_app_root()));
+         horizon_client::control::install_hosted_mcp(poll_game, || NO_AI.load(Ordering::Acquire));
+         Mutex::new(menu)
+     })
+diff --git aa/wiiu/loading_app/src/night_mcp_menu.rs bb/wiiu/loading_app/src/night_mcp_menu.rs
+index 4b7156b..cb16aa6 100644
+--- aa/wiiu/loading_app/src/night_mcp_menu.rs
++++ bb/wiiu/loading_app/src/night_mcp_menu.rs
+@@ -623,7 +623,7 @@ impl Menu {
+ 
+ fn optional_hostname() -> std::io::Result<Option<String>> {
+     use std::io::Read;
+-    let path = Path::new(super::CAFE_APP_ROOT).join("launcher/agent-control-hostname.txt");
++    let path = Path::new(super::cafe_app_root()).join("launcher/agent-control-hostname.txt");
+     let file = match std::fs::File::open(path) {
+         Ok(file) => file,
+         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+diff --git aa/wiiu/loading_host/cave_visibility.rs bb/wiiu/loading_host/cave_visibility.rs
+index 035e0a4..4754898 100644
+--- aa/wiiu/loading_host/cave_visibility.rs
++++ bb/wiiu/loading_host/cave_visibility.rs
+@@ -46,7 +46,7 @@ pub(super) struct Probe {
+ 
+ impl Probe {
+     pub(super) fn new() -> Self {
+-        let enabled = std::path::Path::new(MARKER).is_file();
++        let enabled = crate::app_root_path("gx2-cave-visibility.enable").is_file();
+         if enabled {
+             unsafe {
+                 super::OSReport(c"Horizon GX2 cave visibility observation requested\n".as_ptr())
+@@ -222,7 +222,7 @@ pub(super) struct Culler {
+ 
+ impl Culler {
+     pub(super) fn new() -> Self {
+-        let enabled = std::path::Path::new(CULL_MARKER).is_file();
++        let enabled = !crate::app_root_path("gx2-visgraph-cull.disable").is_file();
+         if enabled {
+             unsafe {
+                 super::OSReport(
+diff --git aa/wiiu/loading_host/clear_fog.rs bb/wiiu/loading_host/clear_fog.rs
+index afb28d5..379091b 100644
+--- aa/wiiu/loading_host/clear_fog.rs
++++ bb/wiiu/loading_host/clear_fog.rs
+@@ -25,7 +25,7 @@ unsafe extern "C" {
+ pub(super) unsafe fn load(terrain: NonNull<c_void>) -> bool {
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     if !*ENABLED.get_or_init(|| {
+-        std::path::Path::new("/vol/external01/wiiu/apps/HorizonWiiU/gx2-clear-fog.enable").is_file()
++        crate::app_root_path("gx2-clear-fog.enable").is_file()
+     }) {
+         return false;
+     }
+@@ -44,7 +44,7 @@ pub(super) unsafe fn load(terrain: NonNull<c_void>) -> bool {
+     }
+     static VERTEX_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     if loaded && *VERTEX_ENABLED.get_or_init(|| {
+-        std::path::Path::new("/vol/external01/wiiu/apps/HorizonWiiU/gx2-clear-fog-vertex.enable")
++        crate::app_root_path("gx2-clear-fog-vertex.enable")
+             .is_file()
+     }) {
+         let vertex = unsafe {
+diff --git aa/wiiu/loading_host/grouped_solid_cache.rs bb/wiiu/loading_host/grouped_solid_cache.rs
+index 85a42ac..97411a9 100644
+--- aa/wiiu/loading_host/grouped_solid_cache.rs
++++ bb/wiiu/loading_host/grouped_solid_cache.rs
+@@ -68,7 +68,7 @@ pub(crate) struct GroupedSolidCache<Draw, Vis> {
+ 
+ impl<Draw: Copy, Vis: Copy + Default> GroupedSolidCache<Draw, Vis> {
+     pub(crate) fn new() -> Self {
+-        let enabled = std::path::Path::new(MARKER).is_file();
++        let enabled = !crate::app_root_path("gx2-grouped-solid-cache.disable").is_file();
+         Self::with_enabled(enabled)
+     }
+ 
+diff --git aa/wiiu/loading_host/gx2_profile.c bb/wiiu/loading_host/gx2_profile.c
+index 45c7037..cfc62d9 100644
+--- aa/wiiu/loading_host/gx2_profile.c
++++ bb/wiiu/loading_host/gx2_profile.c
+@@ -44,8 +44,24 @@ enum {
+    TV_WIDTH,
+ };
+ #define PROFILE_VOLUME "/vol/external01"
+-#define ROOT PROFILE_VOLUME "/wiiu/apps/HorizonWiiU/"
+-#define CAPTURE ROOT "gx2-profile.hzp"
++extern const char *horizon_wiiu_app_root(void);
++static void app_path(char *buf, size_t cap, const char *name)
++{
++   snprintf(buf, cap, "%s/%s", horizon_wiiu_app_root(), name);
++}
++static FILE *app_fopen(const char *name, const char *mode)
++{
++   char path[320];
++   app_path(path, sizeof(path), name);
++   return fopen(path, mode);
++}
++static bool app_marker_exists(const char *name)
++{
++   FILE *marker = app_fopen(name, "rb");
++   if (!marker) return false;
++   fclose(marker);
++   return true;
++}
+ 
+ // WUT exports these Cafe APIs without prototypes. The aligned 64-bit
+ // destination and 27 MHz counter were qualified in the separate hardware probe.
+@@ -599,7 +615,7 @@ static bool read_deadline_sections(FILE *file, uint32_t *sections)
+ 
+ static void init_tv_terrain_wait_trial(void)
+ {
+-   FILE *marker = fopen(ROOT "gx2-tv-terrain-wait.enable", "rb");
++   FILE *marker = app_fopen("gx2-tv-terrain-wait.enable", "rb");
+    if (!marker) return;
+    const int mode = fgetc(marker), tail = fgetc(marker);
+    if ((mode == '0' || mode == '1') && marker_end(marker, tail)) {
+@@ -709,8 +725,8 @@ static bool marker_file_exists(const char *path)
+ 
+ static void init_flush_experiments(void)
+ {
+-   world_setup_flush = marker_file_exists(ROOT "gx2-world-setup-flush.enable");
+-   tv_post_submit_flush = marker_file_exists(ROOT "gx2-tv-post-submit-flush.enable");
++   world_setup_flush = !app_marker_exists("gx2-world-setup-flush.disable");
++   tv_post_submit_flush = !app_marker_exists("gx2-tv-post-submit-flush.disable");
+    if (world_setup_flush)
+       OSReport("Horizon GX2 flush experiment: world_setup_flush=enabled\n");
+    if (tv_post_submit_flush)
+@@ -719,16 +735,16 @@ static void init_flush_experiments(void)
+ 
+ static void init_phase2_experiments(void)
+ {
+-   rez_terrain_enabled = marker_file_exists(ROOT "gx2-rez-terrain.enable");
+-   frame_overlap_enabled = marker_file_exists(ROOT "gx2-frame-overlap.enable");
++   rez_terrain_enabled = !app_marker_exists("gx2-rez-terrain.disable");
++   frame_overlap_enabled = !app_marker_exists("gx2-frame-overlap.disable");
+    if (rez_terrain_enabled)
+       OSReport("Horizon GX2 Phase 2: rez_terrain=enabled\n");
+    if (frame_overlap_enabled)
+       OSReport("Horizon GX2 Phase 2: frame_overlap=enabled\n");
+-   overlap_defer_flip_enabled = marker_file_exists(ROOT "gx2-overlap-defer-flip.enable");
++   overlap_defer_flip_enabled = app_marker_exists("gx2-overlap-defer-flip.enable");
+    if (overlap_defer_flip_enabled)
+       OSReport("Horizon GX2 Phase 3: overlap_defer_flip=enabled\n");
+-   overlap_screen_effects_enabled = marker_file_exists(ROOT "gx2-overlap-screen-effects.enable");
++   overlap_screen_effects_enabled = !app_marker_exists("gx2-overlap-screen-effects.disable");
+    if (overlap_screen_effects_enabled)
+       OSReport("Horizon GX2 Phase 3: overlap_screen_effects=enabled\n");
+ }
+@@ -736,29 +752,29 @@ static void init_phase2_experiments(void)
+ static void init_mem1_placement(void)
+ {
+    uint32_t requested = HORIZON_MEM1_NONE;
+-   if (marker_file_exists(ROOT "gx2-mem1-tv-depth.enable"))
++   if (app_marker_exists("gx2-mem1-tv-depth.enable"))
+       requested |= HORIZON_MEM1_TV_DEPTH;
+-   if (marker_file_exists(ROOT "gx2-mem1-tv-color.enable"))
++   if (app_marker_exists("gx2-mem1-tv-color.enable"))
+       requested |= HORIZON_MEM1_TV_COLOR;
+-   if (marker_file_exists(ROOT "gx2-mem1-tv-cbdb.enable"))
++   if (!app_marker_exists("gx2-mem1-tv-cbdb.disable"))
+       requested |= HORIZON_MEM1_TV_CBDB;
+-   if (marker_file_exists(ROOT "gx2-mem1-drc-cbdb.enable"))
++   if (app_marker_exists("gx2-mem1-drc-cbdb.enable"))
+       requested |= HORIZON_MEM1_DRC_CBDB;
+-   if (marker_file_exists(ROOT "gx2-mem1-all-cbdb.enable"))
++   if (app_marker_exists("gx2-mem1-all-cbdb.enable"))
+       requested |= HORIZON_MEM1_ALL_CBDB;
+    if (!requested) return;
+ 
+    const char *const incompatible[] = {
+-      ROOT "gx2-grouped-present.enable",
+-      ROOT "gx2-hud-view-lanes.enable",
+-      ROOT "gx2-scaled-color-clear.enable",
+-      ROOT "gx2-clear-fog.enable",
+-      ROOT "gx2-clear-fog-vertex.enable",
+-      ROOT "gx2-half-position.enable",
+-      ROOT "gx2-tv-terrain-wait.enable",
++      "gx2-grouped-present.enable",
++      "gx2-hud-view-lanes.enable",
++      "gx2-scaled-color-clear.enable",
++      "gx2-clear-fog.enable",
++      "gx2-clear-fog-vertex.enable",
++      "gx2-half-position.enable",
++      "gx2-tv-terrain-wait.enable",
+    };
+    for (size_t i = 0; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
+-      if (marker_file_exists(incompatible[i])) {
++      if (app_marker_exists(incompatible[i])) {
+          OSReport("Horizon GX2 MEM1 placement: separate renderer trial is enabled (mask=0x%x)\n",
+                   requested);
+          return;
+@@ -835,34 +851,34 @@ static bool centered_light;
+ 
+ static void init_centered_light(void)
+ {
+-   FILE *marker = fopen(ROOT "gx2-centered-light.enable", "rb");
++   FILE *marker = app_fopen("gx2-centered-light.enable", "rb");
+    if (!marker) return;
+    fclose(marker);
+ 
+    // Preserve existing trial precedence. Passive pass/deadline observations
+    // are allowed with the same settings in both A/B arms.
+    const char *const incompatible[] = {
+-      ROOT "gx2-atlas-cells.enable",
+-      ROOT "gx2-half-position.enable",
+-      ROOT "gx2-clear-fog.enable",
+-      ROOT "gx2-clear-fog-vertex.enable",
+-      ROOT "gx2-near-fog.enable",
+-      ROOT "gx2-solid-list-replay.enable",
+-      ROOT "gx2-solid-list-census.enable",
+-      ROOT "gx2-prepared-solid-frustum.enable",
+-      ROOT "gx2-reverse-translucent.enable",
+-      ROOT "gx2-mem1-tv-depth.enable",
+-      ROOT "gx2-mem1-tv-color.enable",
+-      ROOT "gx2-mem1-tv-cbdb.enable",
+-      ROOT "gx2-mem1-drc-cbdb.enable",
+-      ROOT "gx2-mem1-all-cbdb.enable",
+-      ROOT "gx2-tv-terrain-wait.enable",
+-      ROOT "gx2-grouped-present.enable",
+-      ROOT "gx2-hud-view-lanes.enable",
+-      ROOT "gx2-screen-overlays.enable",
+-      ROOT "gx2-scaled-color-clear.enable",
+-      ROOT "gx2-opaque-tiles.enable",
+-      ROOT "gx2-cave-visibility.enable",
++      "gx2-atlas-cells.enable",
++      "gx2-half-position.enable",
++      "gx2-clear-fog.enable",
++      "gx2-clear-fog-vertex.enable",
++      "gx2-near-fog.enable",
++      "gx2-solid-list-replay.enable",
++      "gx2-solid-list-census.enable",
++      "gx2-prepared-solid-frustum.enable",
++      "gx2-reverse-translucent.enable",
++      "gx2-mem1-tv-depth.enable",
++      "gx2-mem1-tv-color.enable",
++      "gx2-mem1-tv-cbdb.enable",
++      "gx2-mem1-drc-cbdb.enable",
++      "gx2-mem1-all-cbdb.enable",
++      "gx2-tv-terrain-wait.enable",
++      "gx2-grouped-present.enable",
++      "gx2-hud-view-lanes.enable",
++      "gx2-screen-overlays.enable",
++      "gx2-scaled-color-clear.enable",
++      "gx2-opaque-tiles.enable",
++      "gx2-cave-visibility.enable",
+    };
+    for (size_t i = 0; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
+       marker = fopen(incompatible[i], "rb");
+@@ -884,31 +900,31 @@ static bool compact_half;
+ 
+ static void init_compact_half(void)
+ {
+-   FILE *marker = fopen(ROOT "gx2-half20-light.enable", "rb");
++   FILE *marker = app_fopen("gx2-half20-light.enable", "rb");
+    if (!marker) return;
+    fclose(marker);
+    const char *const incompatible[] = {
+-      ROOT "gx2-centered-light.enable",
+-      ROOT "gx2-atlas-cells.enable",
+-      ROOT "gx2-clear-fog.enable",
+-      ROOT "gx2-clear-fog-vertex.enable",
+-      ROOT "gx2-near-fog.enable",
+-      ROOT "gx2-solid-list-replay.enable",
+-      ROOT "gx2-solid-list-census.enable",
+-      ROOT "gx2-prepared-solid-frustum.enable",
+-      ROOT "gx2-reverse-translucent.enable",
+-      ROOT "gx2-mem1-tv-depth.enable",
+-      ROOT "gx2-mem1-tv-color.enable",
+-      ROOT "gx2-mem1-tv-cbdb.enable",
+-      ROOT "gx2-mem1-drc-cbdb.enable",
+-      ROOT "gx2-mem1-all-cbdb.enable",
+-      ROOT "gx2-tv-terrain-wait.enable",
+-      ROOT "gx2-grouped-present.enable",
+-      ROOT "gx2-hud-view-lanes.enable",
+-      ROOT "gx2-screen-overlays.enable",
+-      ROOT "gx2-scaled-color-clear.enable",
+-      ROOT "gx2-opaque-tiles.enable",
+-      ROOT "gx2-cave-visibility.enable",
++      "gx2-centered-light.enable",
++      "gx2-atlas-cells.enable",
++      "gx2-clear-fog.enable",
++      "gx2-clear-fog-vertex.enable",
++      "gx2-near-fog.enable",
++      "gx2-solid-list-replay.enable",
++      "gx2-solid-list-census.enable",
++      "gx2-prepared-solid-frustum.enable",
++      "gx2-reverse-translucent.enable",
++      "gx2-mem1-tv-depth.enable",
++      "gx2-mem1-tv-color.enable",
++      "gx2-mem1-tv-cbdb.enable",
++      "gx2-mem1-drc-cbdb.enable",
++      "gx2-mem1-all-cbdb.enable",
++      "gx2-tv-terrain-wait.enable",
++      "gx2-grouped-present.enable",
++      "gx2-hud-view-lanes.enable",
++      "gx2-screen-overlays.enable",
++      "gx2-scaled-color-clear.enable",
++      "gx2-opaque-tiles.enable",
++      "gx2-cave-visibility.enable",
+    };
+    for (size_t i = 0; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
+       marker = fopen(incompatible[i], "rb");
+@@ -928,16 +944,22 @@ bool horizon_gx2_profile_compact_half(void)
+ 
+ void horizon_gx2_profile_init(void)
+ {
+-   FILE *reverse = fopen(ROOT "gx2-reverse-translucent.enable", "rb");
++   FILE *reverse = app_fopen("gx2-reverse-translucent.enable", "rb");
+    reverse_translucent_quads = reverse != NULL;
+    if (reverse) {
+       fclose(reverse);
+       OSReport("Horizon GX2 reverse translucent quad reuse requested\n");
+    }
++#ifdef HORIZON_GX2_HUD_VIEW_LANES
++   hud_view_lanes_marker = !app_marker_exists("gx2-hud-view-lanes.disable");
++#endif
++#ifdef HORIZON_GX2_SCREEN_OVERLAYS
++   screen_overlays_marker = !app_marker_exists("gx2-screen-overlays.disable");
++#endif
+    init_flush_experiments();
+    init_mem1_placement();
+    init_phase2_experiments();
+-   FILE *marker = fopen(ROOT "gx2-profile.enable", "rb");
++   FILE *marker = app_fopen("gx2-profile.enable", "rb");
+    if (!marker) return;
+    marker_mode = fgetc(marker);
+    marker_variant = marker_mode == '4' ? fgetc(marker) : EOF;
+@@ -946,7 +968,7 @@ void horizon_gx2_profile_init(void)
+    fclose(marker);
+    marker_enabled = true;
+ #ifdef HORIZON_GX2_HUD_VIEW_LANES
+-   marker = fopen(ROOT "gx2-hud-view-lanes.enable", "rb");
++   marker = app_fopen("gx2-hud-view-lanes.enable", "rb");
+    if (marker) {
+       hud_view_lanes_marker = true;
+       fclose(marker);
+@@ -954,7 +976,7 @@ void horizon_gx2_profile_init(void)
+ #endif
+ #ifdef HORIZON_GX2_SCREEN_OVERLAYS
+    if (plain_profile) {
+-      marker = fopen(ROOT "gx2-screen-overlays.enable", "rb");
++      marker = app_fopen("gx2-screen-overlays.enable", "rb");
+       if (marker) {
+          screen_overlays_marker = true;
+          fclose(marker);
+@@ -963,7 +985,7 @@ void horizon_gx2_profile_init(void)
+ #endif
+    select_mode(marker_mode, marker_variant);
+    if (plain_profile) {
+-      FILE *deadline_marker = fopen(ROOT "gx2-present-deadlines.enable", "rb");
++      FILE *deadline_marker = app_fopen("gx2-present-deadlines.enable", "rb");
+       deadline_enabled = deadline_marker && read_deadline_sections(deadline_marker, &deadline_sections);
+       if (deadline_marker) {
+          fclose(deadline_marker);
+@@ -973,49 +995,49 @@ void horizon_gx2_profile_init(void)
+             OSReport("Horizon GX2 present deadlines require %u sections on each output\n", deadline_sections);
+       }
+       if (deadline_enabled && deadline_sections == RENDER_TAIL_SECTIONS) {
+-         FILE *render_tail = fopen(ROOT "gx2-render-tail-lower-bound.enable", "rb");
++         FILE *render_tail = app_fopen("gx2-render-tail-lower-bound.enable", "rb");
+          if (render_tail) {
+             fclose(render_tail);
+             render_tail_enabled = true;
+          }
+       }
+-      FILE *client_tick = fopen(ROOT "gx2-client-tick-profile.enable", "rb");
++      FILE *client_tick = app_fopen("gx2-client-tick-profile.enable", "rb");
+       client_tick_marker = client_tick != NULL;
+       if (client_tick) {
+          fclose(client_tick);
+          OSReport("Horizon Cafe client tick wall laps requested\n");
+       }
+-      FILE *census = fopen(ROOT "gx2-solid-list-census.enable", "rb");
++      FILE *census = app_fopen("gx2-solid-list-census.enable", "rb");
+       solid_list_census = census != NULL;
+       if (census) fclose(census);
+-      FILE *list = fopen(ROOT "gx2-solid-list-replay.enable", "rb");
++      FILE *list = app_fopen("gx2-solid-list-replay.enable", "rb");
+       solid_list_replay = list != NULL;
+       if (list) fclose(list);
+       if (solid_list_replay && deadline_enabled)
+          OSReport("Horizon GX2 solid list replay skipped during present-deadline capture\n");
+       init_tv_terrain_wait_trial();
+ #ifdef HORIZON_GX2_CLEAR_FOG
+-      FILE *near_fog = fopen(ROOT "gx2-near-fog.enable", "rb");
++      FILE *near_fog = app_fopen("gx2-near-fog.enable", "rb");
+       if (near_fog) {
+          fclose(near_fog);
+          near_fog_requested = !mem1_tv_depth && !tv_terrain_wait_mode && !reverse_translucent_quads;
+       }
+ #endif
+-      FILE *cells = fopen(ROOT "gx2-atlas-cells.enable", "rb");
++      FILE *cells = app_fopen("gx2-atlas-cells.enable", "rb");
+       atlas_cell_vertices = cells != NULL;
+       if (cells) fclose(cells);
+-      FILE *frustum = fopen(ROOT "gx2-prepared-solid-frustum.enable", "rb");
++      FILE *frustum = app_fopen("gx2-prepared-solid-frustum.enable", "rb");
+       prepared_solid_frustum = frustum != NULL;
+       if (frustum) fclose(frustum);
+       init_centered_light();
+       init_compact_half();
+-      FILE *pump = fopen(ROOT "gx2-server-pump-profile.enable", "rb");
++      FILE *pump = app_fopen("gx2-server-pump-profile.enable", "rb");
+       server_pump_requested = pump != NULL;
+       if (pump) {
+          fclose(pump);
+          OSReport("Horizon Cafe server pump capture requested\n");
+       }
+-      FILE *schedule = fopen(ROOT "gx2-worker-schedule.enable", "rb");
++      FILE *schedule = app_fopen("gx2-worker-schedule.enable", "rb");
+       worker_schedule_requested = schedule != NULL;
+       if (schedule) {
+          fclose(schedule);
+@@ -1023,7 +1045,7 @@ void horizon_gx2_profile_init(void)
+       }
+    }
+    if (gpu_cycle_probe) {
+-      FILE *passes = fopen(ROOT "gx2-gpu-pass-profile.enable", "rb");
++      FILE *passes = app_fopen("gx2-gpu-pass-profile.enable", "rb");
+       if (passes) {
+          gpu_pass_enabled = true;
+          fclose(passes);
+@@ -1050,7 +1072,7 @@ void horizon_gx2_profile_init(void)
+    OSReport("Horizon GX2 hosted HUD submission: %s\n", shared_hud_upload ? "shared" : "direct");
+    if (hud_patch_mode) OSReport("Horizon GX2 HUD patch profile mode=%u\n", hud_patch_mode);
+    horizon_worker_schedule_pin_role(HORIZON_SCHEDULE_ROLE_MAIN);
+-   FILE *worker_marker = fopen(ROOT "gx2-worker-profile.enable", "rb");
++   FILE *worker_marker = app_fopen("gx2-worker-profile.enable", "rb");
+    if (worker_marker) {
+       fclose(worker_marker);
+       worker_marker_enabled = true;
+@@ -1138,10 +1160,10 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
+    static bool checked, requested;
+    if (!checked) {
+       checked = true;
+-      FILE *file = fopen(ROOT "gx2-grouped-present.enable", "rb");
++      FILE *file = app_fopen("gx2-grouped-present.enable", "rb");
+       if (file) {
+          fclose(file);
+-         file = fopen(ROOT "gx2-profile.enable", "rb");
++         file = app_fopen("gx2-profile.enable", "rb");
+          if (file) {
+             const int mode = fgetc(file), next = fgetc(file);
+             requested = mode == '4' && (next == EOF ||
+@@ -1153,22 +1175,22 @@ bool horizon_gx2_profile_grouped_present(bool screenshot)
+       }
+       if (requested) {
+          OSReport("Horizon GX2 grouped pair trial requested\n");
+-         file = fopen(ROOT "gx2-grouped-retirement.enable", "rb");
++         file = app_fopen("gx2-grouped-retirement.enable", "rb");
+          if (file) {
+             grouped_retirement_enabled = true;
+             fclose(file);
+          }
+-         file = fopen(ROOT "gx2-grouped-early-flush.enable", "rb");
++         file = app_fopen("gx2-grouped-early-flush.enable", "rb");
+          if (file) {
+             grouped_early_flush_enabled = true;
+             fclose(file);
+          } else {
+-            file = fopen(ROOT "gx2-grouped-drc-prepass.enable", "rb");
++            file = app_fopen("gx2-grouped-drc-prepass.enable", "rb");
+             if (file) {
+                grouped_drc_prepass_enabled = true;
+                fclose(file);
+             } else {
+-               file = fopen(ROOT "gx2-grouped-drc-no-entry-drain.enable", "rb");
++               file = app_fopen("gx2-grouped-drc-no-entry-drain.enable", "rb");
+                if (file) {
+                   grouped_drc_no_entry_drain_enabled = true;
+                   fclose(file);
+@@ -1738,9 +1760,9 @@ void horizon_gx2_profile_finish(void)
+    if (history == &process_history && current.phase < 8 &&
+        current.counters[GX2_PROFILE_PRESENTED] &&
+        ++history->phase_frames[current.phase] == (current.phase == PLAYING_PHASE ? 30u : 300u)) {
+-      char path[sizeof(ROOT) + 36], temporary[sizeof(path)];
+-      snprintf(path, sizeof(path), ROOT "gx2-profile-phase-%u.hzp", current.phase);
+-      snprintf(temporary, sizeof(temporary), ROOT "gx2-profile-phase-%u.tmp", current.phase);
++      char path[320], temporary[320];
++      snprintf(path, sizeof(path), "%s/gx2-profile-phase-%u.hzp", horizon_wiiu_app_root(), current.phase);
++      snprintf(temporary, sizeof(temporary), "%s/gx2-profile-phase-%u.tmp", horizon_wiiu_app_root(), current.phase);
+       flush_to(path, temporary);
+       history->previous_phase = 0;
+       history->previous_output.phase = 0;
+@@ -1865,14 +1887,20 @@ void horizon_gx2_profile_checkpoint_session(void)
+    if (history == &process_history && solid_replay_count != 0) report_solid_replay();
+    if (presents == history->session_presents) return;
+    history->session_presents = presents;
+-   flush_to(ROOT "gx2-profile-session.hzp", ROOT "gx2-profile-session.tmp");
++   char sess_path[320], sess_tmp[320];
++   app_path(sess_path, sizeof(sess_path), "gx2-profile-session.hzp");
++   app_path(sess_tmp, sizeof(sess_tmp), "gx2-profile-session.tmp");
++   flush_to(sess_path, sess_tmp);
+    history->previous_phase = 0;
+    history->previous_output.phase = 0;
+ }
+ 
+ void horizon_gx2_profile_flush(void)
+ {
+-   flush_to(CAPTURE, CAPTURE ".tmp");
++   char cap_path[320], cap_tmp[320];
++   app_path(cap_path, sizeof(cap_path), "gx2-profile.hzp");
++   app_path(cap_tmp, sizeof(cap_tmp), "gx2-profile.hzp.tmp");
++   flush_to(cap_path, cap_tmp);
+ }
+ 
+ /* The hosted foreground owns history. Worker activities touch only the atomic
+diff --git aa/wiiu/loading_host/lib.rs bb/wiiu/loading_host/lib.rs
+index 7b22323..cc819c8 100644
+--- aa/wiiu/loading_host/lib.rs
++++ bb/wiiu/loading_host/lib.rs
+@@ -543,11 +543,29 @@ fn fit_viewport(source: [u32; 2], output: [u32; 2]) -> Option<[u32; 4]> {
+     ])
+ }
+ 
++extern "C" {
++    fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
++}
++
++pub(crate) fn app_root_path(file: &str) -> std::path::PathBuf {
++    let root = unsafe {
++        let ptr = horizon_wiiu_app_root();
++        if ptr.is_null() {
++            "/vol/external01/wiiu/apps/HorizonWiiU"
++        } else {
++            std::ffi::CStr::from_ptr(ptr)
++                .to_str()
++                .unwrap_or("/vol/external01/wiiu/apps/HorizonWiiU")
++        }
++    };
++    std::path::Path::new(root).join(file)
++}
++
+ fn scaled_color_clear_enabled() -> bool {
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *ENABLED.get_or_init(|| {
+         std::path::Path::new(
+-            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-scaled-color-clear.enable",
++            &app_root_path("gx2-scaled-color-clear.enable"),
+         ).is_file()
+     })
+ }
+@@ -1154,13 +1172,10 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             return Err("GX2 loading presenter capacity is empty");
+         }
+         let outputs = output_dimensions()?;
+-        let grouped_opaque_requested = std::path::Path::new(
+-            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-grouped-opaque.enable",
+-        )
+-        .is_file();
++        let grouped_opaque_requested = !app_root_path("gx2-grouped-opaque.disable").is_file();
+         horizon_client::mesher::group_parts(grouped_opaque_requested);
+         let opaque_backcull_requested = std::path::Path::new(
+-            "/vol/external01/wiiu/apps/HorizonWiiU/gx2-opaque-backcull.enable",
++            &app_root_path("gx2-opaque-backcull.enable"),
+         )
+         .is_file();
+         let tiled_atlas_requested = std::path::Path::new(
+@@ -1220,7 +1235,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             solid_list_census: None,
+             solid_lists: None,
+             half_position_requested: std::path::Path::new(
+-                "/vol/external01/wiiu/apps/HorizonWiiU/gx2-half-position.enable",
++                &app_root_path("gx2-half-position.enable"),
+             )
+             .is_file(),
+             reverse_translucent_quads: unsafe { horizon_gx2_profile_reverse_translucent_quads() },
+diff --git aa/wiiu/loading_host/opaque_tiles.rs bb/wiiu/loading_host/opaque_tiles.rs
+index 403a811..9cd5f21 100644
+--- aa/wiiu/loading_host/opaque_tiles.rs
++++ bb/wiiu/loading_host/opaque_tiles.rs
+@@ -61,12 +61,12 @@ pub(super) struct Probe {
+ impl Probe {
+     pub(super) fn from_marker() -> Option<Self> {
+         if !unsafe { horizon_gx2_profile_process_history() }
+-            || !Path::new(APP).join("gx2-opaque-tiles.enable").is_file()
++            || !crate::app_root_path("gx2-opaque-tiles.enable").is_file()
+         {
+             return None;
+         }
+         let mut profile = Vec::new();
+-        File::open(Path::new(APP).join("gx2-profile.enable"))
++        File::open(crate::app_root_path("gx2-profile.enable"))
+             .ok()?
+             .take(4)
+             .read_to_end(&mut profile)
+diff --git aa/wiiu/loading_host/worker_schedule.c bb/wiiu/loading_host/worker_schedule.c
+index f37d309..f0f8589 100644
+--- aa/wiiu/loading_host/worker_schedule.c
++++ bb/wiiu/loading_host/worker_schedule.c
+@@ -20,7 +20,15 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
+                "worker observations require lock-free state");
+ 
+ #ifndef HORIZON_WORKER_OBSERVE_MARKER
+-#define HORIZON_WORKER_OBSERVE_MARKER "/vol/external01/wiiu/apps/HorizonWiiU/gx2-worker-observe.enable"
++extern const char *horizon_wiiu_app_root(void);
++static int app_marker_exists(const char *name) {
++   char path[320];
++   snprintf(path, sizeof(path), "%s/%s", horizon_wiiu_app_root(), name);
++   FILE *f = fopen(path, "rb");
++   if (!f) return 0;
++   fclose(f);
++   return 1;
++}
+ #endif
+ 
+ #ifndef HORIZON_CORE_PIN_MARKER
+@@ -96,15 +104,9 @@ static void ensure_markers_initialized(void)
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&marker_init_state, &expected, 1,
+                                                memory_order_acq_rel, memory_order_acquire)) {
+-      FILE *obs = fopen(HORIZON_WORKER_OBSERVE_MARKER, "rb");
+-      const bool obs_on = obs != NULL;
+-      if (obs) fclose(obs);
+-      FILE *pin = fopen(HORIZON_CORE_PIN_MARKER, "rb");
+-      const bool pin_on = pin != NULL;
+-      if (pin) fclose(pin);
+-      FILE *nice = fopen(HORIZON_WORKER_NICE_MARKER, "rb");
+-      const bool nice_on = nice != NULL;
+-      if (nice) fclose(nice);
++      const bool obs_on = app_marker_exists("gx2-worker-observe.enable") != 0;
++      const bool pin_on = app_marker_exists("gx2-core-pin.disable") == 0;
++      const bool nice_on = app_marker_exists("gx2-worker-nice.enable") != 0;
+       atomic_store_explicit(&observe_enabled, obs_on, memory_order_relaxed);
+       atomic_store_explicit(&pin_enabled, pin_on, memory_order_relaxed);
+       atomic_store_explicit(&nice_enabled, nice_on, memory_order_relaxed);
+diff --git aa/wiiu/loading_host/world_scale.c bb/wiiu/loading_host/world_scale.c
+index e40a91b..22d28b6 100644
+--- aa/wiiu/loading_host/world_scale.c
++++ bb/wiiu/loading_host/world_scale.c
+@@ -569,7 +569,10 @@ static bool world_memory_profile_enabled(void)
+ {
+    static bool checked, enabled;
+    if (!checked) {
+-      FILE *marker = fopen("/vol/external01/wiiu/apps/HorizonWiiU/gx2-mem1-profile.enable", "rb");
++      extern const char *horizon_wiiu_app_root(void);
++      char marker_path[320];
++      snprintf(marker_path, sizeof(marker_path), "%s/gx2-mem1-profile.enable", horizon_wiiu_app_root());
++      FILE *marker = fopen(marker_path, "rb");
+       checked = true;
+       if (marker) {
+          enabled = true;
