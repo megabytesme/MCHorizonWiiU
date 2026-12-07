@@ -369,7 +369,7 @@ horizon_wiiu_controllers_poll(HorizonWiiuControllerSnapshot *out)
 
    uint8_t first_kpad_slot = HORIZON_WIIU_SLOT_NONE;
    for (uint8_t ch = 0; ch < HORIZON_WIIU_KPAD_CHANNELS; ++ch) {
-      WPADExtensionType ext = WPAD_EXT_NONE;
+      WPADExtensionType ext = WPAD_EXT_CORE;
       int32_t probe = WPADProbe((WPADChan)ch, &ext);
       HorizonWiiuControllerInfo info = {0};
       info.channel = ch;
