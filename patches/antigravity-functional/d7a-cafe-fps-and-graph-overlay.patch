@@ -1,0 +1,72 @@
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index 318eac3..008fa2c 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -841,6 +841,7 @@ impl<'resources> CafeLoadingSession<'resources> {
+             screenshot_worker: None,
+             #[cfg(target_os = "cafe")]
+             next_memory_sample: None,
++            last_frame_at: None,
+         }))
+     }
+ 
+@@ -914,6 +915,7 @@ pub struct CafeGameSession<'resources> {
+     screenshot_worker: Option<std::thread::JoinHandle<()>>,
+     #[cfg(target_os = "cafe")]
+     next_memory_sample: Option<Instant>,
++    last_frame_at: Option<Instant>,
+ }
+ 
+ impl CafeGameSession<'_> {
+@@ -1219,6 +1221,31 @@ impl CafeGameSession<'_> {
+         let redraw = redraw.elapsed();
+         let work = backend.take_frame_work();
+         let end = Instant::now();
++        if self.game.cafe_frame_built && work.presented.iter().any(|&p| p) {
++            let frame_elapsed = self
++                .last_frame_at
++                .replace(end)
++                .map_or_else(
++                    || end.duration_since(start),
++                    |prev| end.saturating_duration_since(prev),
++                );
++            let frame_ms = frame_elapsed.as_secs_f32() * 1000.0;
++            let cpu_ms = end
++                .duration_since(start)
++                .saturating_sub(work.gpu_wait)
++                .as_secs_f32()
++                * 1000.0;
++            let gpu_ms = work.gpu_sample.as_ref().and_then(|g| g.total_ms());
++            self.game.frame_graph.record(frame_ms, cpu_ms, gpu_ms);
++            self.game.frames += 1;
++            self.game.fps_frames += 1;
++            let fps_elapsed = self.game.fps_at.elapsed();
++            if fps_elapsed >= Duration::from_secs(1) {
++                self.game.fps = self.game.fps_frames as f32 / fps_elapsed.as_secs_f32();
++                self.game.fps_frames = 0;
++                self.game.fps_at = Instant::now();
++            }
++        }
+         #[cfg(target_os = "cafe")]
+         {
+             let admission = village_sequence.and_then(|sequence| {
+diff --git a/crates/horizon-client/src/platform/cafe_performance.rs b/crates/horizon-client/src/platform/cafe_performance.rs
+index a864403..842136c 100644
+--- a/crates/horizon-client/src/platform/cafe_performance.rs
++++ b/crates/horizon-client/src/platform/cafe_performance.rs
+@@ -6,6 +6,15 @@ const GX2_GPU_HZ: u32 = 27_000_000;
+ 
+ /// One attempt from the GX2 host's render thread. Keep the layout in sync
+ /// with HorizonGx2GpuSample in wiiu/loading_host/gx2_profile.h.
++impl CafeGpuSample {
++    pub fn total_ms(&self) -> Option<f32> {
++        (self.status == 1).then(|| {
++            let ticks: u64 = self.endpoints.iter().map(|[top, bottom]| bottom.saturating_sub(*top)).sum();
++            ticks as f32 * 1000.0 / GX2_GPU_HZ as f32
++        })
++    }
++}
++
+ #[repr(C, align(8))]
+ #[derive(Clone, Copy, Default)]
+ pub struct CafeGpuSample {
