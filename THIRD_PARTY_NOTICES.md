@@ -237,3 +237,8 @@ separate terms and corresponding-source obligations before redistributing any to
 client package. The Cemu diagnostics depend on a separately built emulator.
 
 The Cemu 2.6 source patches retain Cemu's MPL-2.0 terms. See [Cemu's license](wiiu/cemu/LICENSE-CEMU.txt).
+
+## Horizon upstream license boundary
+
+- `MCHorizonWiiU`'s own standalone code (`wiiu/`, `tools/`, `docs/`) and pre-`59dff1a36bb` Horizon patches (`69fab597a6f0e8a6ce524d38d1b73e599e343034`) are licensed under the **MIT** license (`LICENSE`).
+- Post-`fb1135c6020` Horizon nightlies—specifically `2026-11-20` (`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`), `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, Minecraft `26.3`), and `2026-12-23` (`02ad9d395efdaf57fb65793063ca027f51be1ee9`, Minecraft `26.4.1`)—are licensed under **LGPL-3.0-or-later** (`LICENSES/LGPL-3.0.txt` and `LICENSES/GPL-3.0.txt`) for the Horizon workspace portion.

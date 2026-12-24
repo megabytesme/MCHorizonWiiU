@@ -18,8 +18,14 @@ The builder is a desktop packaging tool. Gameplay and local launcher operations 
 
 The [November 20 Nightly migration](docs/nightly-2026-11-20.md) records the pinned source, candidate hashes and current validation. The [0.7.0 unified validation](docs/releases/client-v0.7.0.md) records the rollback build. The [Night validation record](docs/night-local-validation.md) describes exact package hashes and Cemu results from the original baseline. The [migration build record](docs/releases/client-v0.6.0.md) tracks the sanitized source candidate separately. **Reopening a saved world on physical Wii U remains a release blocker.** Earlier hardware observations and the Cemu save cycle are documented in the [hosted validation record](docs/hosted-validation.md).
 
+## Licensing
+
+`MCHorizonWiiU`'s own standalone code (`wiiu/`, `tools/`, `docs/`) and the pre-`59dff1a36bb` Horizon patch series (`69fab597a6f0e8a6ce524d38d1b73e599e343034`) are licensed under the [MIT license](LICENSE).
+
+Post-`fb1135c6020` upstream Horizon nightlies—including `2026-11-20` (`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`), `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, Minecraft `26.3`), and `2026-12-23` (`02ad9d395efdaf57fb65793063ca027f51be1ee9`, Minecraft `26.4.1`)—are licensed under [LGPL-3.0-or-later](LICENSES/LGPL-3.0.txt) (see [GPL-3.0.txt](LICENSES/GPL-3.0.txt)) for the Horizon workspace portion.
+
 ## Development
 
-[Contributing](CONTRIBUTING.md) · [Release catalog and signing](docs/catalog.md) · [GitHub migration](docs/migration.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Release catalog and signing](docs/catalog.md) · [GitHub migration](docs/migration.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE) · [LGPL-3.0](LICENSES/LGPL-3.0.txt)
 
 Minecraft, Nintendo Wii U and their associated content belong to their respective owners. MCHorizonWiiU is a community project.
