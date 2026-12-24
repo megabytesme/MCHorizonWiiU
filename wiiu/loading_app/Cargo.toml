@@ -1,0 +1,40 @@
+[package]
+name = "horizon-wiiu-loading-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+stock-worldgen-collision = ["horizon-client/stock-worldgen-collision"]
+gx2-clear-fog = ["horizon-wiiu-loading-host/gx2-clear-fog"]
+gx2-screen-overlays = ["gx2-hud-view-lanes", "horizon-wiiu-loading-host/gx2-screen-overlays"]
+gx2-hud-view-lanes = ["horizon-wiiu-loading-host/gx2-hud-view-lanes"]
+stock-hud-seed = ["horizon-client/stock-hud-seed", "horizon-wiiu-loading-host/stock-hud-seed"]
+
+[dependencies]
+horizon-wiiu-mcp = { path = "../mcp" }
+zeroize = "1"
+horizon-wiiu-microsoft = { path = "../microsoft" }
+horizon-wiiu-security = { path = "../security" }
+horizon-client = { path = "../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
+horizon-wiiu-entropy = { path = "../entropy" }
+horizon-wiiu-loading-host = { path = "../loading_host" }
+horizon-wiiu-platform = { path = "../platform", default-features = false, features = ["cafe"] }
+horizon-client-platform = { path = "../../crates/horizon-client-platform" }
+horizon-telemetry = { path = "../../crates/horizon-telemetry", default-features = false, features = ["live"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[patch.crates-io]
+getrandom = { path = "../../third_party/getrandom-0.4.4" }

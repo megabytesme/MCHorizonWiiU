@@ -89,6 +89,11 @@ record=$(
         builder="$workspace/.port-source/wiiu/builder/build.py"
         target=$4
         shift 4
+        if [[ "$target" == "build-hosted-nightly" ]]; then
+            export CC_powerpc_nintendo_cafe=powerpc-eabi-gcc
+            export AR_powerpc_nintendo_cafe=powerpc-eabi-ar
+            export CFLAGS_powerpc_nintendo_cafe="-O2 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections"
+        fi
         python3 -B "$builder" "$target" --output "$workspace" "$@" |
             awk "{ if (NR > 1) print previous > \"/dev/stderr\"; previous=\$0 } END { print previous }"
     ' -- "$destination" "$workspace" "$project" "$target" "$@"

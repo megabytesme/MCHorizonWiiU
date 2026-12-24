@@ -10,7 +10,52 @@ from core import (ROOT, TARGET, VERSION_PATTERN, artifacts, client_input, discar
                   write_record)
 
 MANIFEST = ROOT / "catalog/hosted-nightly-2026-11-20.json"
+MANIFESTS = {
+    "2026-11-20": MANIFEST,
+    "2026-12-20": ROOT / "catalog/hosted-nightly-2026-12-20.json",
+    "2026-12-23": ROOT / "catalog/hosted-nightly-2026-12-23.json",
+}
 OVERLAYS = ("ring", "png", "ureq")
+MIT_UPSTREAMS = {"69fab597a6f0e8a6ce524d38d1b73e599e343034"}
+LGPL_UPSTREAMS = {
+    "0a875da91dbb0fdcb7ba8c42c11341aa229af51a",
+    "c666da0ce8ba97d5542e9d321d40f9df10455e29",
+    "02ad9d395efdaf57fb65793063ca027f51be1ee9",
+}
+EXPECTED_OUTPUT_VERSIONS = {
+    "0a875da91dbb0fdcb7ba8c42c11341aa229af51a": 5,
+    "c666da0ce8ba97d5542e9d321d40f9df10455e29": 5,
+    "02ad9d395efdaf57fb65793063ca027f51be1ee9": 6,
+}
+GETRANDOM_044_UPSTREAMS = {
+    "c666da0ce8ba97d5542e9d321d40f9df10455e29",
+    "02ad9d395efdaf57fb65793063ca027f51be1ee9",
+}
+
+
+def license_for_upstream(commit):
+    """Classify the Horizon workspace license for a pinned upstream commit."""
+    if commit in MIT_UPSTREAMS:
+        return "MIT"
+    if commit in LGPL_UPSTREAMS:
+        return "LGPL-3.0-or-later"
+    raise ValueError(f"unclassified upstream commit license: {commit}")
+
+
+def expected_output_version(commit):
+    """Return the expected horizon-prepare output-versions.txt value for a commit."""
+    if commit not in EXPECTED_OUTPUT_VERSIONS:
+        raise ValueError(f"no expected output-versions.txt pin for commit: {commit}")
+    return EXPECTED_OUTPUT_VERSIONS[commit]
+
+
+def validate_output_version(spec, observed):
+    """Validate horizon-prepare output-versions.txt against the recipe pin."""
+    expected = spec.get("output_version")
+    if expected is None:
+        expected = expected_output_version(spec["upstream"]["commit"])
+    if type(observed) is not int or observed != expected:
+        raise ValueError(f"prepared output-versions.txt mismatch: expected {expected}, got {observed}")
 
 
 def validate(spec):
@@ -18,6 +63,8 @@ def validate(spec):
         raise ValueError("unsupported hosted Nightly source recipe")
     toolchain_field = ("toolchain",) if spec["schema"] == 2 else ()
     feature_field = ("cargo_features",) if "cargo_features" in spec else ()
+    license_field = ("license",) if "license" in spec else ()
+    output_version_field = ("output_version",) if "output_version" in spec else ()
     if feature_field:
         features = spec["cargo_features"]
         allowed = {"stock-hud-seed", "gx2-screen-overlays", "gx2-clear-fog", "stock-worldgen-collision"}
@@ -25,9 +72,13 @@ def validate(spec):
                 or any(type(name) is not str or name not in allowed for name in features)
                 or len(features) != len(set(features))):
             raise ValueError("unsupported hosted Nightly Cargo features")
+    if license_field and spec["license"] not in ("MIT", "LGPL-3.0-or-later"):
+        raise ValueError("unsupported hosted Nightly license")
+    if output_version_field and (type(spec["output_version"]) is not int or not 1 <= spec["output_version"] <= 65535):
+        raise ValueError("invalid hosted Nightly output_version")
     fields(spec, "schema", "kind", "target", "upstream", "base_recipe_sha256",
            "cargo_lock_sha256", "output_tree", "series", "candidate", "resource_pin",
-           *toolchain_field, *feature_field)
+           *toolchain_field, *feature_field, *license_field, *output_version_field)
     if spec["kind"] != "wiiu-hosted-nightly-source" or spec["target"] != TARGET:
         raise ValueError("unsupported hosted Nightly source recipe")
     if spec["schema"] == 2:
@@ -73,8 +124,8 @@ def validate(spec):
         raise ValueError("hosted Nightly final tree mismatch")
 
 
-def read_recipe(base_fingerprint):
-    payload = MANIFEST.read_bytes()
+def read_recipe(base_fingerprint, manifest=MANIFEST):
+    payload = manifest.read_bytes()
     spec = parse_json(payload)
     validate(spec)
     if spec["base_recipe_sha256"] != base_fingerprint:
@@ -113,8 +164,14 @@ def stage(directory, upstream, inputs, toolchain, recipe):
                                       patches[first["file"]], (hosted, recipe_sha256, patches))
     lock = source.checked_bytes(staged, "wiiu/loading_app/Cargo.lock",
                                 spec["cargo_lock_sha256"])
+    getrandom_path = (
+        staged / "third_party/getrandom-0.4.4"
+        if spec["upstream"]["commit"] in GETRANDOM_044_UPSTREAMS
+        else None
+    )
     manifest = native.write_cargo_inputs(directory, staged, inputs, toolchain,
-                                        {"lock": lock, "tv_size": tv_size}, overlays=OVERLAYS)
+                                        {"lock": lock, "tv_size": tv_size},
+                                        overlays=OVERLAYS, getrandom_path=getrandom_path)
     receipt = {
         "schema": 1,
         "kind": "wiiu-hosted-nightly-assembly",
@@ -129,8 +186,9 @@ def stage(directory, upstream, inputs, toolchain, recipe):
     return staged, manifest, receipt
 
 
-def assemble(upstream, inputs, output, base, base_fingerprint, build=False, resources_hash=None):
-    recipe = read_recipe(base_fingerprint)
+def assemble(upstream, inputs, output, base, base_fingerprint, build=False, resources_hash=None,
+             manifest_path=MANIFEST):
+    recipe = read_recipe(base_fingerprint, manifest=manifest_path)
     spec, recipe_sha256, _ = recipe
     version, toolchain_sha256, toolchain = toolchain_inputs(base, spec)
     directory = isolated(output)
@@ -166,13 +224,16 @@ def assemble(upstream, inputs, output, base, base_fingerprint, build=False, reso
         packages = native.HOSTED_PACKAGES
         discard_unverified_outputs(directory, record, packages)
         record.unlink(missing_ok=True)
+        modern_cafe = spec["upstream"]["commit"] in GETRANDOM_044_UPSTREAMS
         commands = native.compile_game(directory, staged, manifest, tools, sysroot, packages, embedded,
                                        settings=native.BUILD_SETTINGS,
-                                       cargo_features=spec.get("cargo_features", ()))
+                                       cargo_features=spec.get("cargo_features", ()),
+                                       size_rustflags=modern_cafe,
+                                       ppc_toolchain_env=modern_cafe)
         code_heap = rpx.read_code_heap(directory / packages[0])
         write_record(directory / "code-heap.json", code_heap)
         rpx.require_aroma_fit(code_heap)
-        confirmed_recipe = read_recipe(base_fingerprint)
+        confirmed_recipe = read_recipe(base_fingerprint, manifest=manifest_path)
         _, _, confirmed = stage(directory, upstream, inputs, toolchain, confirmed_recipe)
         if (confirmed != receipt or client_input(base) != launcher
                 or toolchain_inputs(base, confirmed_recipe[0]) != (version, toolchain_sha256, toolchain)):

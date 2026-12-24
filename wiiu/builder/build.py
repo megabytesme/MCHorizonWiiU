@@ -41,6 +41,7 @@ def main(argv=None):
         candidate.add_argument("--source", type=Path, required=True)
         candidate.add_argument("--inputs", type=Path, required=True)
         candidate.add_argument("--output", type=Path, required=True)
+        candidate.add_argument("--nightly-manifest", type=Path, default=nightly.MANIFEST)
         if name == "build-hosted-nightly":
             candidate.add_argument("--resources", type=Path)
             candidate.add_argument("--resource-manifest", type=Path)
@@ -88,14 +89,16 @@ def main(argv=None):
                     asset_hash = native.verify_resources(args.resources, args.resource_manifest)
                 if args.command == "build-hosted-nightly":
                     print(nightly.assemble(args.source.resolve(), args.inputs.resolve(), args.output,
-                                           recipe, fingerprint, build=True, resources_hash=asset_hash))
+                                           recipe, fingerprint, build=True, resources_hash=asset_hash,
+                                           manifest_path=args.nightly_manifest.resolve()))
                 else:
                     print(native.build_game(recipe, fingerprint, args.assembly.resolve(),
                                             args.inputs.resolve(), args.output, asset_hash,
                                             integrated=args.command == "build-hosted"))
             elif args.command == "assemble-hosted-nightly":
                 print(nightly.assemble(args.source.resolve(), args.inputs.resolve(),
-                                       args.output, recipe, fingerprint))
+                                       args.output, recipe, fingerprint,
+                                       manifest_path=args.nightly_manifest.resolve()))
             elif args.command == "assemble":
                 print(source.assemble(args.source, args.revision, recipe, fingerprint,
                                       args.output, args.diagnostic))

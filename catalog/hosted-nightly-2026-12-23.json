@@ -1,0 +1,45 @@
+{
+  "schema": 2,
+  "kind": "wiiu-hosted-nightly-source",
+  "target": "powerpc-nintendo-cafe",
+  "license": "LGPL-3.0-or-later",
+  "upstream": {
+    "commit": "02ad9d395efdaf57fb65793063ca027f51be1ee9",
+    "tree": "56fda7f79e0224df35c4ec8e2957f83fe9bc557a",
+    "inventory_sha256": "912f94fb5e856a84c12455f034c3d10a86a427dd25c96ee3da71bb1e3fb49bb1"
+  },
+  "base_recipe_sha256": "4cd11a1d9cf77af06f1a6f0948122af7e96ee4c78a732e2bfdecede2e74631e2",
+  "toolchain": {
+    "version": "1.1.0",
+    "sha256": "72ee75b21b158e90333afd070d4a4add4c6059a695fb0eb32ac832e3a6818221"
+  },
+  "cargo_lock_sha256": "adac93ea6887e2cf65800167fe143bf471b9aae0eb2f1d915ad07bc70ad3cc4e",
+  "output_tree": "28e90ab1e519eb0b17d8656cb8a5ef24ab930e40",
+  "series": [
+    {
+      "file": "patches/02ad9d395efdaf57fb65793063ca027f51be1ee9/0001-wiiu-26.4.1-port.patch",
+      "sha256": "72ce790dd8f53a06b882da69a98dcc9224365dfd902f7255a80002b28c0dcb7d",
+      "input_tree": "56fda7f79e0224df35c4ec8e2957f83fe9bc557a",
+      "output_tree": "28e90ab1e519eb0b17d8656cb8a5ef24ab930e40"
+    }
+  ],
+  "candidate": {
+    "builder": "0.7.0-rc.7",
+    "client": "0.8.0-rc.72",
+    "patch": "0.5.0-rc.72"
+  },
+  "resource_pin": {
+    "minecraft": "26.4.1",
+    "schema": 6,
+    "client_sha256": "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d",
+    "server_sha256": "a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6",
+    "exporter_sha256": "145c943637ed177cc4ef8a85f2484da8afd164868e84a8463882feec1653a860"
+  },
+  "output_version": 6,
+  "cargo_features": [
+    "stock-hud-seed",
+    "gx2-screen-overlays",
+    "gx2-clear-fog",
+    "stock-worldgen-collision"
+  ]
+}

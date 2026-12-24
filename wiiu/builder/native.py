@@ -197,7 +197,8 @@ def stage_source(directory, workspace, release_tree, patch, hosted=None):
     return source, tree
 
 
-def write_cargo_inputs(directory, source, inputs, lock, bridge, *, overlays=OVERLAYS):
+def write_cargo_inputs(directory, source, inputs, lock, bridge, *, overlays=OVERLAYS,
+                       getrandom_path=None):
     directory = directory.resolve()
     source = source.resolve()
     dependency_root = directory / "external"
@@ -233,6 +234,8 @@ def write_cargo_inputs(directory, source, inputs, lock, bridge, *, overlays=OVER
         "libmimalloc-sys": source / "third_party/libmimalloc-sys",
         **{name: dependency_root / name for name in overlays},
     }
+    if getrandom_path is not None and not re.search(r"^getrandom\s*=", base, re.MULTILINE):
+        add["getrandom"] = getrandom_path
     manifest = directory / "Cargo.toml"
     manifest.write_text(base.rstrip() + "\n" + "".join(
         f'{name} = {{ path = {json.dumps(path.relative_to(directory).as_posix())} }}\n'
@@ -281,7 +284,8 @@ def hosted_lto_link(directory, archive, commands):
 
 
 def compile_game(directory, source, manifest, tools, sysroot, packages, embedded, *,
-                 settings=LEGACY_BUILD_SETTINGS, cargo_features=()):
+                 settings=LEGACY_BUILD_SETTINGS, cargo_features=(),
+                 size_rustflags=False, ppc_toolchain_env=False):
     commands = {name: entry["path"] for name, entry in tools["files"].items()}
     jobs = str(os.cpu_count() or 1)
     target = directory / "cargo-target"
@@ -299,15 +303,26 @@ def compile_game(directory, source, manifest, tools, sysroot, packages, embedded
         (cargo_home / "registry", "/cargo/registry"),
         (Path(sysroot), "/cafe-sysroot"),
     )
+    rustflags = [
+        "--sysroot", sysroot, "--cfg", 'getrandom_backend="custom"',
+        "--check-cfg=cfg(horizon_wiiu_cemu_global_lock)",
+        *(f"--remap-path-prefix={local}={canonical}" for local, canonical in prefixes),
+    ]
+    if size_rustflags:
+        rustflags.extend(["-Zfmt-debug=none", "-Zlocation-detail=none"])
     env.update({
         "RUSTC": commands["rustc"], "CARGO_TARGET_DIR": str(target),
         f"CC_{TARGET}": commands["powerpc-eabi-gcc"],
-        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join([
-            "--sysroot", sysroot, "--cfg", 'getrandom_backend="custom"',
-            "--check-cfg=cfg(horizon_wiiu_cemu_global_lock)",
-            *(f"--remap-path-prefix={local}={canonical}" for local, canonical in prefixes),
-        ]),
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(rustflags),
     })
+    if ppc_toolchain_env:
+        env.update({
+            "CC_powerpc_nintendo_cafe": commands["powerpc-eabi-gcc"],
+            "AR_powerpc_nintendo_cafe": commands["powerpc-eabi-ar"],
+            "CFLAGS_powerpc_nintendo_cafe": (
+                "-O2 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections"
+            ),
+        })
     cargo = [commands["cargo"], "+nightly", "build", "--offline", "--locked", "--release",
              "--lib", "--manifest-path", str(manifest), "--target", TARGET, "--jobs", jobs]
     features = list(cargo_features)

@@ -156,6 +156,10 @@ impl Session {
             match result.recv_timeout(DISCONNECT_POLL) {
                 Ok(value) => {
                     guard.finished.store(true, Ordering::Release);
+                    // The grant may have been revoked while the game was replying.
+                    if !guard.alive() || disconnected() {
+                        return Err(Error::Cancelled);
+                    }
                     return Ok(value);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
