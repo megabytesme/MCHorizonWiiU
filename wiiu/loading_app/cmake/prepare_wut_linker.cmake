@@ -37,6 +37,37 @@ if(NOT existing_crtend_position LESS 0)
 endif()
 string(REPLACE "${init_line}" "${init_line}\n      ${crtend_line}" local_linker_text "${linker_text}")
 
+# Discard empty dummy SHT_RPL_IMPORTS sections forced in by WUT's KEEP(*(.fimport_*)).
+# On physical Cafe OS (WUP-N-HASP 64 MiB code heap), keeping these 49 unused headers
+# forces eager decompression of unused system RPLs (swkbd, erreula, nn_sl, nn_hpad, ...),
+# triggering CODE 160-2200 at boot.
+set(_horizon_empty_rpl_imports
+   .fimport_avm .fimport_camera .fimport_dc .fimport_dmae .fimport_drmapp
+   .fimport_erreula .fimport_h264 .fimport_lzma920 .fimport_mic .fimport_nfc
+   .fimport_nn_acp .fimport_nn_act .fimport_nn_aoc .fimport_nn_boss
+   .fimport_nn_ccr .fimport_nn_cmpt .fimport_nn_dlp .fimport_nn_ec
+   .fimport_nn_fp .fimport_nn_hai .fimport_nn_hpad .fimport_nn_idbe
+   .fimport_nn_ndm .fimport_nn_nfp .fimport_nn_nim .fimport_nn_olv
+   .fimport_nn_pdm .fimport_nn_save .fimport_nn_sl .fimport_nn_spm
+   .fimport_nn_uds .fimport_nn_vctl .fimport_nsysccr .fimport_nsysuhs
+   .fimport_nsysuvd .fimport_ntag .fimport_swkbd .fimport_tcl .fimport_tve
+   .fimport_uac_rpl .fimport_usb_mic .fimport_uvc .fimport_uvd
+   .dimport_nn_act .dimport_nn_boss .dimport_nn_ec .dimport_nn_nim
+   .dimport_nn_sl .dimport_nn_uds
+)
+set(_horizon_discard_imports "")
+foreach(_imp IN LISTS _horizon_empty_rpl_imports)
+   set(_imp_block "   ${_imp} ALIGN(16) : {\n      KEEP ( *(${_imp}) )\n      *(${_imp}.*)\n   } > loadmem\n")
+   string(REPLACE "${_imp_block}" "" local_linker_text "${local_linker_text}")
+   string(APPEND _horizon_discard_imports "      *(${_imp})\n      *(${_imp}.*)\n")
+endforeach()
+string(REPLACE
+   "   /DISCARD/ : {\n"
+   "   /DISCARD/ : {\n${_horizon_discard_imports}"
+   local_linker_text
+   "${local_linker_text}"
+)
+
 # The installed WUT specs must name the expected linker script exactly once;
 # replace only that path while preserving its entry and all other link options.
 set(wut_linker_token "-T %:getenv(DEVKITPRO /wut/share/wut.ld)")
