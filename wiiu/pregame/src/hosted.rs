@@ -33,8 +33,16 @@ fn app_root() -> &'static str {
     }
 }
 
+fn mc_version() -> &'static str {
+    match option_env!("HORIZON_NIGHT_MINECRAFT") {
+        Some(v) if !v.is_empty() => v,
+        _ => "26.3",
+    }
+}
+
 fn resource_dir() -> &'static str {
-    const SUFFIX: &[u8] = b"/.local/horizon-client/26.3";
+    const PREFIX: &[u8] = b"/.local/horizon-client/";
+    const FALLBACK: &str = "/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3";
     static mut BUF: [u8; 320] = [0; 320];
     static mut LEN: usize = 0;
     static ONCE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
@@ -49,15 +57,21 @@ fn resource_dir() -> &'static str {
             .is_ok()
         {
             let root = app_root().as_bytes();
-            let total = root.len() + SUFFIX.len();
+            let ver = mc_version().as_bytes();
+            let total = root.len() + PREFIX.len() + ver.len();
             unsafe {
                 if total <= 320 {
                     let dst = core::ptr::addr_of_mut!(BUF).cast::<u8>();
                     core::ptr::copy_nonoverlapping(root.as_ptr(), dst, root.len());
                     core::ptr::copy_nonoverlapping(
-                        SUFFIX.as_ptr(),
+                        PREFIX.as_ptr(),
                         dst.add(root.len()),
-                        SUFFIX.len(),
+                        PREFIX.len(),
+                    );
+                    core::ptr::copy_nonoverlapping(
+                        ver.as_ptr(),
+                        dst.add(root.len() + PREFIX.len()),
+                        ver.len(),
                     );
                     core::ptr::addr_of_mut!(LEN).write(total);
                 }
@@ -72,11 +86,10 @@ fn resource_dir() -> &'static str {
     unsafe {
         let len = core::ptr::addr_of!(LEN).read();
         if len == 0 {
-            "/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3"
+            FALLBACK
         } else {
             let slice = core::slice::from_raw_parts(core::ptr::addr_of!(BUF).cast::<u8>(), len);
-            core::str::from_utf8(slice)
-                .unwrap_or("/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3")
+            core::str::from_utf8(slice).unwrap_or(FALLBACK)
         }
     }
 }
@@ -87,7 +100,7 @@ pub(crate) fn hosted_instance() -> Instance<'static> {
         target: WorldOrServer::GameMenu,
         resources: Resources::Prepared(PreparedResources {
             directory: resource_dir(),
-            game_version: "26.3",
+            game_version: mc_version(),
             // The offline builder records the full resource inventory independently.
             // The game validates the installed preparation manifest on startup.
             manifest_sha256: None,

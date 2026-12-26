@@ -168,7 +168,7 @@ impl View {
                 if self.resources == ResourceSelection::Unavailable
                     && cfg!(horizon_wiiu_hosted) =>
             {
-                "Prepared Horizon 26.3 resources are required."
+                "Prepared Horizon resources are required."
             }
             Page::Home if self.resources != ResourceSelection::Prepared => {
                 "Native game bridge pending."
@@ -177,7 +177,7 @@ impl View {
             Page::Profiles => "Select a local offline profile.",
             Page::Versions => match self.resources {
                 ResourceSelection::Unavailable if cfg!(horizon_wiiu_hosted) => {
-                    "Install the prepared Horizon 26.3 resource directory."
+                    "Install the prepared Horizon resource directory."
                 }
                 ResourceSelection::Unavailable => {
                     "Game resources will be available when the native bridge is ready."
