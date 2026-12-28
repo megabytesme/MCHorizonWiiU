@@ -243,7 +243,7 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/HorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
         },
         engines: vec![
@@ -435,6 +435,9 @@ pub fn download_engine_with_progress(
     if !entry.abi_compatible() {
         return Err("Launcher Update Required".to_owned());
     }
+    if entry.sha256.is_empty() {
+        return Err("Missing expected SHA-256 for engine package".to_owned());
+    }
     let dir = app_root.join("engines").join(&entry.id);
     let rpx_name = entry.effective_entrypoint();
     let dest = dir.join(&rpx_name);
@@ -493,11 +496,14 @@ pub fn download_launcher_update(
     app_root: &Path,
     release: &LauncherRelease,
 ) -> Result<String, String> {
-    let dest = app_root.join("HorizonWiiU.wuhb");
+    if release.sha256.is_empty() {
+        return Err("Missing expected SHA-256 for launcher update".to_owned());
+    }
+    let dest = app_root.join("MCHorizonWiiU.wuhb");
     let (bytes, _) = download_verified_cafe(&release.download_url, &dest, &release.sha256)?;
     let mb = bytes as f64 / (1024.0 * 1024.0);
     Ok(format!(
-        "Updated Horizon Night to v{} ({mb:.1} MB). Restart to apply.",
+        "Updated MCHorizonWiiU to v{} ({mb:.1} MB). Restart to apply.",
         release.version
     ))
 }
@@ -869,6 +875,9 @@ pub fn install_mod_to_engine_progress(
     entry: &CatalogModEntry,
     progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
 ) -> Result<String, String> {
+    if entry.sha256.is_empty() {
+        return Err(format!("Missing expected SHA-256 for {}", entry.name));
+    }
     let dest: PathBuf = app_root
         .join("mods")
         .join(engine_id)

@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
     horizon_client_platform::cafe_memory::MeasuredSystem;
 
-const DEFAULT_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+const DEFAULT_APP_ROOT: &str = "/vol/external01/wiiu/apps/MCHorizonWiiU";
 const MICROSOFT_CLIENT_ID: &str = "331e08f8-172d-43b9-835a-3108c2fcdbf3";
 const RETURNED: i32 = 0;
 const RESOURCES: i32 = 2;
@@ -477,7 +477,7 @@ impl NightLauncherState {
                             supports_wasm_mods: None,
                         },
                         engine_rpx_rel: format!(
-                            "wiiu/apps/HorizonWiiU/engines/{}/{}",
+                            "wiiu/apps/MCHorizonWiiU/engines/{}/{}",
                             entry.id,
                             entry.effective_entrypoint()
                         ),
@@ -1335,9 +1335,21 @@ impl NightLauncherState {
     }
 }
 
-fn state() -> &'static Mutex<NightLauncherState> {
-    static STATE: OnceLock<Mutex<NightLauncherState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(NightLauncherState::new(PathBuf::from(app_root()))))
+fn state() -> &'static Mutex<Box<NightLauncherState>> {
+    static STATE: OnceLock<Mutex<Box<NightLauncherState>>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let base = PathBuf::from(app_root());
+        // Construct NightLauncherState on a 2 MiB worker thread so it never overflows
+        // the small CafeOS main-thread stack during boot.
+        let boxed = std::thread::Builder::new()
+            .name("night-init".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || Box::new(NightLauncherState::new(base)))
+            .ok()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_else(|| Box::new(NightLauncherState::new(PathBuf::from(app_root()))));
+        Mutex::new(boxed)
+    })
 }
 
 #[no_mangle]

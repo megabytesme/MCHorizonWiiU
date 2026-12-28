@@ -90,7 +90,7 @@ add_executable(horizon_wiiu_loading_app
    night_launcher_stubs.c)
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../pregame" "${CMAKE_CURRENT_BINARY_DIR}/night")
-target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_DEFAULT_APP_DIR="HorizonWiiU")
+target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_DEFAULT_APP_DIR="MCHorizonWiiU")
 target_include_directories(horizon_wiiu_loading_app PRIVATE ../audio ../platform/src ../loading_host ../gx2_hud)
 add_dependencies(horizon_wiiu_loading_app horizon_wiiu_night_wut)
 target_link_options(horizon_wiiu_loading_app PRIVATE
@@ -99,10 +99,10 @@ target_link_options(horizon_wiiu_loading_app PRIVATE
    "-Wl,--defsym=__end__=ADDR(.bss)+SIZEOF(.bss)")
 target_link_libraries(horizon_wiiu_loading_app PRIVATE horizon_wiiu_night_rustlib)
 
-set(PACKAGE_ELF "${CMAKE_CURRENT_BINARY_DIR}/HorizonWiiU.package.elf")
+set(PACKAGE_ELF "${CMAKE_CURRENT_BINARY_DIR}/MCHorizonWiiU.package.elf")
 set(RELOCATION_NORMALIZER "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/wiiu_normalize_rpl_relocations.py")
-set(RPX "${CMAKE_CURRENT_BINARY_DIR}/HorizonWiiU.rpx")
-set(WUHB "${CMAKE_CURRENT_BINARY_DIR}/HorizonWiiU.wuhb")
+set(RPX "${CMAKE_CURRENT_BINARY_DIR}/MCHorizonWiiU.rpx")
+set(WUHB "${CMAKE_CURRENT_BINARY_DIR}/MCHorizonWiiU.wuhb")
 set(_boot_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../assets/boot")
 set(_wuhb_extra_args "--author=MCHorizonPorts")
 if(EXISTS "${_boot_assets_dir}/iconTex.png")
@@ -130,6 +130,6 @@ add_custom_command(
    VERBATIM)
 add_custom_command(
    OUTPUT "${WUHB}"
-   COMMAND "${WUHBTOOL_EXECUTABLE}" "${RPX}" "${WUHB}" "--name=Horizon Wii U" "--short-name=Horizon" ${_wuhb_extra_args}
+   COMMAND "${WUHBTOOL_EXECUTABLE}" "${RPX}" "${WUHB}" "--name=MCHorizonWiiU" "--short-name=MCHorizonWiiU" ${_wuhb_extra_args}
    DEPENDS "${RPX}" "${WUHBTOOL_EXECUTABLE}" VERBATIM)
 add_custom_target(horizon_wiiu_night_wuhb ALL DEPENDS "${WUHB}")

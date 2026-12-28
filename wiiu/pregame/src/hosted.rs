@@ -8,7 +8,7 @@ use crate::session::{
 
 use core::ffi::CStr;
 
-const DEFAULT_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+const DEFAULT_ROOT: &str = "/vol/external01/wiiu/apps/MCHorizonWiiU";
 
 extern "C" {
     fn horizon_wiiu_app_root() -> *const core::ffi::c_char;
@@ -42,7 +42,7 @@ fn mc_version() -> &'static str {
 
 fn resource_dir() -> &'static str {
     const PREFIX: &[u8] = b"/.local/horizon-client/";
-    const FALLBACK: &str = "/vol/external01/wiiu/apps/HorizonWiiU/.local/horizon-client/26.3";
+    const FALLBACK: &str = "/vol/external01/wiiu/apps/MCHorizonWiiU/.local/horizon-client/26.3";
     static mut BUF: [u8; 320] = [0; 320];
     static mut LEN: usize = 0;
     static ONCE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
