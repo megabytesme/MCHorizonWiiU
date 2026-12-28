@@ -1152,6 +1152,25 @@ pub fn sync_mods_to_horizon_mods(app_root: &Path, engine_id: &str) {
             }
         }
     }
+    // Ensure every installed mod in `keep` is enabled in `<app_root>/horizon-mods.txt` (`mod.<id>:true`)
+    let mods_txt = app_root.join("horizon-mods.txt");
+    let mut existing = fs::read_to_string(&mods_txt).unwrap_or_default();
+    let mut changed = false;
+    for fname in &keep {
+        if let Some(id) = fname.strip_suffix(".hmod") {
+            let needle = format!("mod.{id}:");
+            if !existing.lines().any(|l| l.starts_with(&needle)) {
+                if !existing.is_empty() && !existing.ends_with('\n') {
+                    existing.push('\n');
+                }
+                existing.push_str(&format!("mod.{id}:true\n"));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = fs::write(&mods_txt, existing);
+    }
 }
 
 pub fn install_mod_to_engine_progress(
