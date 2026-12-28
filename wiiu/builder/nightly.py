@@ -3,6 +3,7 @@ import json
 import tomllib
 
 import native
+import native_mods
 import rpx
 import source
 from core import (ROOT, TARGET, VERSION_PATTERN, artifacts, client_input, discard_unverified_outputs,
@@ -187,7 +188,7 @@ def stage(directory, upstream, inputs, toolchain, recipe):
 
 
 def assemble(upstream, inputs, output, base, base_fingerprint, build=False, resources_hash=None,
-             manifest_path=MANIFEST):
+             manifest_path=MANIFEST, native_mod_paths=()):
     recipe = read_recipe(base_fingerprint, manifest=manifest_path)
     spec, recipe_sha256, _ = recipe
     version, toolchain_sha256, toolchain = toolchain_inputs(base, spec)
@@ -195,6 +196,10 @@ def assemble(upstream, inputs, output, base, base_fingerprint, build=False, reso
     directory.mkdir(parents=True, exist_ok=True)
     with native.build_lock(directory):
         staged, manifest, receipt = stage(directory, upstream, inputs, toolchain, recipe)
+        staged_native_mods = native_mods.stage_native_mods(
+            directory, staged, list(native_mod_paths or ()), manifest,
+            build_id=f"wiiu-{spec['resource_pin']['minecraft']}",
+        )
         if not build:
             return directory / "nightly-source-record.json"
         tools, sysroot, observed = native.native_toolchain(include_host=spec["schema"] == 2)
@@ -248,6 +253,7 @@ def assemble(upstream, inputs, output, base, base_fingerprint, build=False, reso
             "environment": native.BUILD_SETTINGS, "commands": commands,
             "cargo_release_profile": tomllib.loads(manifest.read_text())["profile"]["release"],
             "code_heap": code_heap,
+            **({"native_mods": staged_native_mods} if staged_native_mods else {}),
             "resources_inventory_sha256": resources_hash, "outputs": artifacts(directory, packages),
             "assembly": "passed", "build": "passed", "cemu": "not-run", "hardware": "not-run",
         })

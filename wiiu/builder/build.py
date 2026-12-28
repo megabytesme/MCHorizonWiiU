@@ -45,6 +45,8 @@ def main(argv=None):
         if name == "build-hosted-nightly":
             candidate.add_argument("--resources", type=Path)
             candidate.add_argument("--resource-manifest", type=Path)
+            candidate.add_argument("--mod", dest="mods", action="append", type=Path, default=[],
+                                   help="statically link a trusted native-mod .hmod package or directory")
     resources = commands.add_parser("inventory-resources")
     resources.add_argument("root", type=Path)
     resources.add_argument("--output", type=Path, required=True)
@@ -90,7 +92,8 @@ def main(argv=None):
                 if args.command == "build-hosted-nightly":
                     print(nightly.assemble(args.source.resolve(), args.inputs.resolve(), args.output,
                                            recipe, fingerprint, build=True, resources_hash=asset_hash,
-                                           manifest_path=args.nightly_manifest.resolve()))
+                                           manifest_path=args.nightly_manifest.resolve(),
+                                           native_mod_paths=args.mods))
                 else:
                     print(native.build_game(recipe, fingerprint, args.assembly.resolve(),
                                             args.inputs.resolve(), args.output, asset_hash,
