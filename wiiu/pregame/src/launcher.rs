@@ -234,9 +234,9 @@ impl View {
     pub fn footer(self) -> &'static str {
         if self.page == Page::Home && self.local.is_some() {
             if self.settings.swap_buttons {
-                "ZL/ZR Engine   Y Picker   B Select"
+                "Y Engine Picker   B Select"
             } else {
-                "ZL/ZR Engine   Y Picker   A Select"
+                "Y Engine Picker   A Select"
             }
         } else if self.settings.swap_buttons {
             "D-pad Move    B Select    A Back"
@@ -330,7 +330,7 @@ impl View {
                     .as_ref()
                     .map(|m| m.engine_pill.as_str())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("[ZL] < Minecraft 26.4.1 > [ZR]"),
+                    .unwrap_or("Minecraft 26.4.1"),
                 "[Y] Engine Picker",
                 Available,
             ),
@@ -673,15 +673,17 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             }
         }
         if self.view.page == Page::Home && self.view.local.is_some() {
-            if pressed & crate::ZL != 0 && self.engine_cycle_cooldown == 0 {
-                self.engine_cycle_cooldown = 20;
-                self.local_intent = Some((local_wire::CYCLE_ENGINE_PREV, 0));
-                return;
-            }
-            if pressed & crate::ZR != 0 && self.engine_cycle_cooldown == 0 {
-                self.engine_cycle_cooldown = 20;
-                self.local_intent = Some((local_wire::CYCLE_ENGINE_NEXT, 0));
-                return;
+            if self.view.focused == Some(Action::Versions) {
+                if pressed & crate::LEFT != 0 && self.engine_cycle_cooldown == 0 {
+                    self.engine_cycle_cooldown = 15;
+                    self.local_intent = Some((local_wire::CYCLE_ENGINE_PREV, 0));
+                    return;
+                }
+                if pressed & crate::RIGHT != 0 && self.engine_cycle_cooldown == 0 {
+                    self.engine_cycle_cooldown = 15;
+                    self.local_intent = Some((local_wire::CYCLE_ENGINE_NEXT, 0));
+                    return;
+                }
             }
             if pressed & crate::BUTTON_Y != 0 {
                 self.dispatch(Action::Versions);

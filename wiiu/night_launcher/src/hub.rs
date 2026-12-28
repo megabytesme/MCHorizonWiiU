@@ -146,9 +146,55 @@ pub struct CatalogModEntry {
     pub name: String,
     pub version: String,
     pub kind: String,
+    pub summary: String,
+    pub description: String,
+    pub authors: String,
+    pub license: String,
+    pub tags: String,
     pub download_url: String,
     pub sha256: String,
     pub installed: bool,
+}
+
+/// Folds accented Latin characters and typographic punctuation into clean printable ASCII
+/// so the Wii U Night baked ASCII font never renders `?` for accented mod titles/descriptions.
+pub fn ascii_fold(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            ' '..='~' => out.push(ch),
+            '\n' | '\r' | '\t' => out.push(' '),
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => out.push('a'),
+            'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' | 'Ā' => out.push('A'),
+            'é' | 'è' | 'ê' | 'ë' | 'ē' => out.push('e'),
+            'É' | 'È' | 'Ê' | 'Ë' | 'Ē' => out.push('E'),
+            'í' | 'ì' | 'î' | 'ï' | 'ī' => out.push('i'),
+            'Í' | 'Ì' | 'Î' | 'Ï' | 'Ī' => out.push('I'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' => out.push('o'),
+            'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' | 'Ō' => out.push('O'),
+            'ú' | 'ù' | 'û' | 'ü' | 'ū' => out.push('u'),
+            'Ú' | 'Ù' | 'Û' | 'Ü' | 'Ū' => out.push('U'),
+            'ç' | 'ć' | 'č' => out.push('c'),
+            'Ç' | 'Ć' | 'Č' => out.push('C'),
+            'ñ' | 'ń' => out.push('n'),
+            'Ñ' | 'Ń' => out.push('N'),
+            'ý' | 'ÿ' => out.push('y'),
+            'Ý' => out.push('Y'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'Æ' => out.push_str("AE"),
+            'œ' => out.push_str("oe"),
+            'Œ' => out.push_str("OE"),
+            '—' | '–' | '−' => out.push('-'),
+            '…' => out.push_str("..."),
+            '‘' | '’' => out.push('\''),
+            '“' | '”' => out.push('"'),
+            '•' | '·' => out.push('*'),
+            '×' => out.push('x'),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn default_channel() -> String {
@@ -765,21 +811,55 @@ pub fn fetch_compatible_mods(
             .get("sha256")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let name = proj.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let name = ascii_fold(proj.get("name").and_then(|v| v.as_str()).unwrap_or(id));
+        let summary = ascii_fold(proj.get("summary").and_then(|v| v.as_str()).unwrap_or(""));
+        let description = ascii_fold(
+            proj.get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&summary),
+        );
+        let license = ascii_fold(proj.get("license").and_then(|v| v.as_str()).unwrap_or(""));
+        let authors = proj
+            .get("authors")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .take(3)
+                    .map(ascii_fold)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let tags = proj
+            .get("tags")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .take(5)
+                    .map(|t| format!("#{}", ascii_fold(t)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
         let installed = mods_dir.join(format!("{id}.hmod")).is_file();
         results.push(CatalogModEntry {
             id: id.to_owned(),
-            name: name.to_owned(),
-            version: version.to_owned(),
-            kind: kind.to_owned(),
+            name,
+            version: ascii_fold(version),
+            kind: ascii_fold(kind),
+            summary,
+            description,
+            authors,
+            license,
+            tags,
             download_url: url.to_owned(),
             sha256: sha256.to_owned(),
             installed,
         });
-        if results.len() >= 60 {
-            break;
-        }
     }
+    results.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     results
 }
 

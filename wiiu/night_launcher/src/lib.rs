@@ -172,6 +172,7 @@ enum Page {
     Microsoft,
     Versions,
     Mods,
+    ModDetail,
     Library,
     Worlds,
     Servers,
@@ -186,6 +187,7 @@ enum TextPrompt {
     None,
     NewProfile,
     NewServerAddress,
+    ModSearch,
 }
 
 struct NightLauncherState {
@@ -196,6 +198,9 @@ struct NightLauncherState {
     engines: Vec<DiscoveredEngine>,
     catalog: Option<hub::ReleasesCatalog>,
     catalog_mods: Vec<hub::CatalogModEntry>,
+    mods_page: usize,
+    mods_search: String,
+    selected_mod: Option<hub::CatalogModEntry>,
     mods_loading: Arc<Mutex<Option<Vec<hub::CatalogModEntry>>>>,
     mods_fetching: bool,
     progress: Arc<Mutex<hub::ProgressState>>,
@@ -222,6 +227,9 @@ impl NightLauncherState {
             engines: Vec::new(),
             catalog: None,
             catalog_mods: Vec::new(),
+            mods_page: 0,
+            mods_search: String::new(),
+            selected_mod: None,
             mods_loading: Arc::new(Mutex::new(None)),
             mods_fetching: false,
             progress: Arc::new(Mutex::new(hub::ProgressState::default())),
@@ -564,6 +572,20 @@ impl NightLauncherState {
         self.worlds.sort();
     }
 
+    fn filtered_mods(&self) -> Vec<&hub::CatalogModEntry> {
+        let q = self.mods_search.trim().to_ascii_lowercase();
+        self.catalog_mods
+            .iter()
+            .filter(|m| {
+                q.is_empty()
+                    || m.name.to_ascii_lowercase().contains(&q)
+                    || m.summary.to_ascii_lowercase().contains(&q)
+                    || m.authors.to_ascii_lowercase().contains(&q)
+                    || m.tags.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
     fn active_engine(&self) -> Option<&DiscoveredEngine> {
         self.engines.get(self.selected_engine)
     }
@@ -596,7 +618,7 @@ impl NightLauncherState {
         if let Some(engine) = self.active_engine() {
             out.ready = u8::from(engine.is_ready());
             out.engine_pill = Text::new(&format!(
-                "[ZL] < Minecraft {} > [ZR]",
+                "< Minecraft {} >",
                 engine.manifest.minecraft_version
             ));
             let cta = if !engine.abi_compatible {
@@ -630,7 +652,7 @@ impl NightLauncherState {
             ));
         } else {
             out.ready = 0;
-            out.engine_pill = Text::new("[ZL] < No Engine > [ZR]");
+            out.engine_pill = Text::new("< No Engine >");
             out.play_cta = Text::new("[A] Download Engine");
             out.worlds_summary = Text::new(&format!("{} worlds", self.worlds.len()));
             out.mods_summary = Text::new("0 mods");
@@ -710,36 +732,88 @@ impl NightLauncherState {
             Page::Mods => {
                 let ver = self
                     .active_engine()
-                    .map(|e| e.manifest.minecraft_version.as_str())
-                    .unwrap_or("26.4.1");
-                out.title = Text::new("Mods Browser");
-                out.description = Text::new(&format!(
-                    "horizon-mods compatible with Minecraft {ver} (mods/{ver}/)."
-                ));
-                for m in self.catalog_mods.iter().take(ROWS - 2) {
-                    let st = if m.installed { SELECTED } else { ACTIVE };
-                    let detail = if m.installed {
-                        format!("Installed ({})", m.kind)
-                    } else {
-                        format!("{} v{} - [A] Install", m.kind, m.version)
-                    };
-                    push_row(&m.name, &detail, st);
-                }
+                    .map(|e| e.manifest.minecraft_version.clone())
+                    .unwrap_or_else(|| "26.4.1".to_owned());
+                let filtered: Vec<hub::CatalogModEntry> = self.filtered_mods().into_iter().cloned().collect();
+                let per_page = 3usize;
+                let total_pages = (filtered.len().max(1) + per_page - 1) / per_page;
+                let page = self.mods_page.min(total_pages.saturating_sub(1));
+                self.mods_page = page;
+                out.title = Text::new(&format!("Mods ({ver}) {}/{total_pages}", page + 1));
+                out.description = Text::new(&if self.mods_search.is_empty() {
+                    format!("{} compatible non-native mods for Minecraft {ver}.", filtered.len())
+                } else {
+                    format!("Filter '{}' ({} matches) for Minecraft {ver}.", self.mods_search, filtered.len())
+                });
                 if self.mods_fetching {
                     push_row(
                         "Loading compatible mods...",
                         &format!("Fetching horizon-mods for {ver}"),
                         DISABLED,
                     );
-                } else if self.catalog_mods.is_empty() {
+                } else if filtered.is_empty() {
                     push_row(
-                        &format!("No mods found for {ver}"),
-                        "Press Refresh Mods to retry",
+                        &format!("No mods match for {ver}"),
+                        "Clear search or Refresh",
                         DISABLED,
                     );
+                } else {
+                    for m in filtered.iter().skip(page * per_page).take(per_page) {
+                        let st = if m.installed { SELECTED } else { ACTIVE };
+                        let detail = if m.installed {
+                            format!("Installed ({}) - [A] Details", m.kind)
+                        } else {
+                            format!("{} v{} - [A] Details", m.kind, m.version)
+                        };
+                        push_row(&m.name, &detail, st);
+                    }
                 }
-                push_row("Refresh Mods", "Fetch horizon-rust/horizon-mods", ACTIVE);
+                let search_label = if self.mods_search.is_empty() {
+                    "Search / Filter Mods".to_owned()
+                } else {
+                    format!("Filter: '{}' (Edit)", self.mods_search)
+                };
+                push_row(&search_label, "Open keyboard to filter", ACTIVE);
+                push_row(
+                    &format!("Next Page ({}/{total_pages})", page + 1),
+                    "Cycle pages of mods",
+                    if total_pages > 1 { ACTIVE } else { DISABLED },
+                );
                 push_row("Back", "", ACTIVE);
+            }
+            Page::ModDetail => {
+                if let Some(m) = self.selected_mod.clone() {
+                    let ver = self
+                        .active_engine()
+                        .map(|e| e.manifest.minecraft_version.as_str())
+                        .unwrap_or("26.4.1");
+                    out.title = Text::new(&format!("{} v{}", m.name, m.version));
+                    let desc = if !m.summary.is_empty() {
+                        &m.summary
+                    } else if !m.description.is_empty() {
+                        &m.description
+                    } else {
+                        "No description provided."
+                    };
+                    out.description = Text::new(desc);
+                    if m.installed {
+                        push_row("Installed", &format!("mods/{ver}/{}.hmod", m.id), SELECTED);
+                    } else {
+                        push_row("Install Mod", &format!("Download for Minecraft {ver}"), ACTIVE);
+                    }
+                    if !m.authors.is_empty() {
+                        push_row("Author", &m.authors, DISABLED);
+                    }
+                    if !m.tags.is_empty() {
+                        push_row("Tags", &m.tags, DISABLED);
+                    }
+                    if !m.license.is_empty() {
+                        push_row("License", &m.license, DISABLED);
+                    }
+                    push_row("Back to Mods", "", ACTIVE);
+                } else {
+                    self.page = Page::Mods;
+                }
             }
             Page::Profiles => {
                 out.title = Text::new("Profiles");
@@ -945,6 +1019,7 @@ impl NightLauncherState {
                 self.page = match self.page {
                     Page::Worlds | Page::Servers => Page::Library,
                     Page::About => Page::Versions,
+                    Page::ModDetail => Page::Mods,
                     _ => Page::Home,
                 };
             }
@@ -967,6 +1042,10 @@ impl NightLauncherState {
                             });
                             let _ = self.store.commit(&self.prefs);
                         }
+                    }
+                    TextPrompt::ModSearch => {
+                        self.mods_search = hub::ascii_fold(text);
+                        self.mods_page = 0;
                     }
                     _ => {}
                 }
@@ -1029,16 +1108,37 @@ impl NightLauncherState {
                 }
             }
             Page::Mods => {
-                let shown = self.catalog_mods.len().min(ROWS - 2);
-                if !self.mods_fetching && idx < shown {
-                    if let Some(eng) = self.active_engine().cloned() {
-                        let m = self.catalog_mods[idx].clone();
-                        self.start_async_mod_install(eng.manifest.id, m);
+                let filtered: Vec<hub::CatalogModEntry> = self.filtered_mods().into_iter().cloned().collect();
+                let per_page = 3usize;
+                let total_pages = (filtered.len().max(1) + per_page - 1) / per_page;
+                let page = self.mods_page.min(total_pages.saturating_sub(1));
+                let page_items: Vec<hub::CatalogModEntry> =
+                    filtered.into_iter().skip(page * per_page).take(per_page).collect();
+                let shown = if self.mods_fetching || page_items.is_empty() { 1 } else { page_items.len() };
+                if !self.mods_fetching && !page_items.is_empty() && idx < page_items.len() {
+                    self.selected_mod = Some(page_items[idx].clone());
+                    self.page = Page::ModDetail;
+                } else if idx == shown {
+                    self.prompt = TextPrompt::ModSearch;
+                } else if idx == shown + 1 {
+                    if total_pages > 1 {
+                        self.mods_page = (page + 1) % total_pages;
                     }
-                } else if idx == shown || (self.catalog_mods.is_empty() && idx == 1) {
-                    self.start_async_mods_fetch();
                 } else {
                     self.page = Page::Home;
+                }
+            }
+            Page::ModDetail => {
+                if idx == 0 {
+                    if let (Some(eng), Some(m)) = (self.active_engine().cloned(), self.selected_mod.clone()) {
+                        if !m.installed {
+                            self.start_async_mod_install(eng.manifest.id, m);
+                        } else {
+                            self.page = Page::Mods;
+                        }
+                    }
+                } else {
+                    self.page = Page::Mods;
                 }
             }
             Page::Profiles => {
