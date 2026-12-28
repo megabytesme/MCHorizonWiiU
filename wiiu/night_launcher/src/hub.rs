@@ -863,7 +863,8 @@ fn build_horizon_data_bin_from_jar(
         pool.extend_from_slice(rel.as_bytes());
     }
 
-    let root_tag = b"portable";
+    let root_str = resources_dir.to_string_lossy();
+    let root_tag = root_str.as_bytes();
     let root_len = root_tag.len() as u64;
     let source_len = src_bytes.len() as u64;
     let pool_len = pool.len() as u64;
@@ -887,6 +888,8 @@ fn build_horizon_data_bin_from_jar(
     let zeros = [0u8; 8];
     out.write_all(&hdr).map_err(|e| e.to_string())?;
     out.write_all(root_tag).map_err(|e| e.to_string())?;
+    out.write_all(&zeros[..(pad8(root_len) - root_len) as usize])
+        .map_err(|e| e.to_string())?;
     out.write_all(&src_bytes).map_err(|e| e.to_string())?;
     out.write_all(&zeros[..(pad8(source_len) - source_len) as usize])
         .map_err(|e| e.to_string())?;
