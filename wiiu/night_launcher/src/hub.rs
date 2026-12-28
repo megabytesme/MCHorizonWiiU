@@ -17,6 +17,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub const RELEASES_LATEST_URL: &str =
+    "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
 pub const LAUNCHER_VERSION: &str = "1.0.0";
@@ -78,15 +80,25 @@ impl ProgressState {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LauncherRelease {
     pub version: String,
+    #[serde(default)]
+    pub release_tag: String,
     pub abi_version: u32,
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub changelog: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogEngineEntry {
     pub id: String,
+    #[serde(default = "default_engine_version")]
+    pub engine_version: String,
+    #[serde(default)]
+    pub release_tag: String,
     pub display_name: String,
     #[serde(default = "default_channel")]
     pub channel: String,
@@ -114,6 +126,12 @@ pub struct CatalogEngineEntry {
     pub sha256: String,
     #[serde(default)]
     pub size_bytes: u64,
+    #[serde(default)]
+    pub oracles_url: String,
+    #[serde(default)]
+    pub oracles_sha256: String,
+    #[serde(default)]
+    pub changelog: Vec<String>,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
 }
@@ -202,6 +220,9 @@ pub fn ascii_fold(input: &str) -> String {
 fn default_channel() -> String {
     "latest".to_owned()
 }
+fn default_engine_version() -> String {
+    "1.0.0".to_owned()
+}
 fn default_abi() -> u32 {
     LAUNCHER_ABI
 }
@@ -218,6 +239,57 @@ fn http_agent() -> ureq::Agent {
         .timeout_read(Duration::from_secs(120))
         .user_agent("HorizonNight-WiiU/1.0.0")
         .build()
+}
+
+fn catalog_http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(5))
+        .user_agent("HorizonNight-WiiU/1.0.0")
+        .build()
+}
+
+fn read_custom_catalog_url(app_root: &Path) -> Option<String> {
+    for rel in ["private/custom-catalog-url.txt", "custom-catalog-url.txt"] {
+        if let Ok(raw) = fs::read_to_string(app_root.join(rel)) {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn fetch_live_catalog_sync(app_root: &Path) -> Option<ReleasesCatalog> {
+    let agent = catalog_http_agent();
+    let mut urls: Vec<String> = Vec::with_capacity(3);
+    if let Some(custom) = read_custom_catalog_url(app_root) {
+        urls.push(custom);
+    }
+    urls.push(RELEASES_LATEST_URL.to_owned());
+    urls.push(RELEASES_URL.to_owned());
+
+    let cache_path = app_root.join("private").join("releases-v1.json");
+    for url in &urls {
+        let Ok(resp) = agent.get(url).call() else {
+            continue;
+        };
+        let Ok(body) = resp.into_string() else {
+            continue;
+        };
+        if !body.trim_start().starts_with('{') {
+            continue;
+        }
+        if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
+            if cat.schema_version == 1 && !cat.engines.is_empty() {
+                let _ = fs::create_dir_all(app_root.join("private"));
+                let _ = fs::write(&cache_path, &body);
+                return Some(cat);
+            }
+        }
+    }
+    None
 }
 
 /// Runs a network/TLS closure on a dedicated worker thread with a 2 MiB stack
@@ -244,13 +316,18 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
+            release_tag: "v1.0.0".to_owned(),
             abi_version: LAUNCHER_ABI,
             download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
+            size_bytes: 0,
+            changelog: Vec::new(),
         },
         engines: vec![
             CatalogEngineEntry {
                 id: "26.4.1".to_owned(),
+                engine_version: "1.0.0".to_owned(),
+                release_tag: "engine-26.4.1-v1.0.0".to_owned(),
                 display_name: "Minecraft 26.4.1".to_owned(),
                 channel: "latest".to_owned(),
                 default: true,
@@ -263,9 +340,12 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 resource_schema: 7,
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.4.1.rpx".to_owned(),
-                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.4.1.rpx".to_owned(),
-                sha256: "55e8a7c6b5f16a805775579c09293b3dbd504dd01a96bf530cd406a4e20b7b13".to_owned(),
-                size_bytes: 42182517,
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx".to_owned(),
+                sha256: String::new(),
+                size_bytes: 0,
+                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip".to_owned(),
+                oracles_sha256: "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc".to_owned(),
+                changelog: Vec::new(),
                 capabilities: EngineCapabilities {
                     content_mods: true,
                     wasm_mods: true,
@@ -275,6 +355,8 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
             },
             CatalogEngineEntry {
                 id: "26.3".to_owned(),
+                engine_version: "1.0.0".to_owned(),
+                release_tag: "engine-26.3-v1.0.0".to_owned(),
                 display_name: "Minecraft 26.3 (Mod Ecosystem)".to_owned(),
                 channel: "legacy-mods".to_owned(),
                 default: false,
@@ -287,9 +369,12 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 resource_schema: 7,
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.3.rpx".to_owned(),
-                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.3.rpx".to_owned(),
-                sha256: "07c611e1b173f55dfded4b0c9448f0554706dc41f2a23e6a0f010545030c0687".to_owned(),
-                size_bytes: 40501720,
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx".to_owned(),
+                sha256: String::new(),
+                size_bytes: 0,
+                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip".to_owned(),
+                oracles_sha256: "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b".to_owned(),
+                changelog: Vec::new(),
                 capabilities: EngineCapabilities {
                     content_mods: true,
                     wasm_mods: true,
@@ -410,20 +495,7 @@ pub fn download_verified_cafe(
 pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
     let root = app_root.to_path_buf();
     with_large_stack(move || {
-        let cache_path = root.join("private").join("releases-v1.json");
-        let agent = http_agent();
-        if let Ok(resp) = agent.get(RELEASES_URL).call() {
-            if let Ok(body) = resp.into_string() {
-                if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
-                    if cat.schema_version == 1 {
-                        let _ = fs::create_dir_all(root.join("private"));
-                        let _ = fs::write(&cache_path, &body);
-                        return Some(cat);
-                    }
-                }
-            }
-        }
-        Some(load_cached_or_default_catalog(&root))
+        fetch_live_catalog_sync(&root).or_else(|| Some(load_cached_or_default_catalog(&root)))
     })
     .ok()
     .flatten()
@@ -440,17 +512,9 @@ pub fn download_engine_with_progress(
         return Err("invalid engine id".to_owned());
     }
     let mut live_entry = entry.clone();
-    if let Ok(resp) = http_agent().get(RELEASES_URL).call() {
-        if let Ok(body) = resp.into_string() {
-            if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
-                if cat.schema_version == 1 {
-                    let _ = fs::create_dir_all(app_root.join("private"));
-                    let _ = fs::write(app_root.join("private").join("releases-v1.json"), &body);
-                    if let Some(found) = cat.engines.into_iter().find(|e| e.id == entry.id) {
-                        live_entry = found;
-                    }
-                }
-            }
+    if let Some(cat) = fetch_live_catalog_sync(app_root) {
+        if let Some(found) = cat.engines.into_iter().find(|e| e.id == entry.id) {
+            live_entry = found;
         }
     }
     let entry = &live_entry;
@@ -476,6 +540,8 @@ pub fn download_engine_with_progress(
         launcher_abi_min: entry.launcher_abi_min,
         launcher_abi_max: entry.launcher_abi_max,
         id: entry.id.clone(),
+        engine_version: entry.engine_version.clone(),
+        release_tag: entry.release_tag.clone(),
         display_name: entry.display_name.clone(),
         channel: entry.channel.clone(),
         minecraft_version: entry.minecraft_version.clone(),
@@ -487,6 +553,9 @@ pub fn download_engine_with_progress(
         entrypoint: rpx_name,
         sha256: Some(sha256),
         resources_rel_path: Some(format!(".local/horizon-client/{}", entry.minecraft_version)),
+        oracles_url: entry.oracles_url.clone(),
+        oracles_sha256: entry.oracles_sha256.clone(),
+        changelog: entry.changelog.clone(),
         capabilities: entry.capabilities.clone(),
         supports_content_mods: None,
         supports_wasm_mods: None,
@@ -618,11 +687,25 @@ pub fn prepare_assets_with_progress(
         .join(minecraft_version);
     fs::create_dir_all(&resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
 
-    // Phase 1: Download & extract Horizon parity oracles
-    let oracle_url = format!(
-        "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-oracles-{minecraft_version}.zip"
-    );
-    let expected_oracle_sha = oracle_zip_sha256_for(minecraft_version);
+    // Phase 1: Download & extract Horizon parity oracles (resolved from catalog, never hardcoded to v1.0.0)
+    let cat = fetch_live_catalog_sync(app_root)
+        .unwrap_or_else(|| load_cached_or_default_catalog(app_root));
+    let cat_match = cat
+        .engines
+        .iter()
+        .find(|e| e.minecraft_version == minecraft_version || e.id == minecraft_version);
+    let oracle_url = cat_match
+        .filter(|e| !e.oracles_url.is_empty())
+        .map(|e| e.oracles_url.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-{minecraft_version}-v1.0.0/horizon-oracles-{minecraft_version}.zip"
+            )
+        });
+    let expected_oracle_sha = cat_match
+        .filter(|e| !e.oracles_sha256.is_empty())
+        .map(|e| e.oracles_sha256.clone())
+        .unwrap_or_else(|| oracle_zip_sha256_for(minecraft_version).to_owned());
     let oracle_zip = resources_dir.join("horizon-oracles.zip");
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
@@ -631,7 +714,7 @@ pub fn prepare_assets_with_progress(
             g.total = 0;
         }
     }
-    download_verified_cafe_progress(&oracle_url, &oracle_zip, expected_oracle_sha, 0, progress.clone())?;
+    download_verified_cafe_progress(&oracle_url, &oracle_zip, &expected_oracle_sha, 0, progress.clone())?;
     extract_zip_to_dir(
         &oracle_zip,
         &resources_dir,

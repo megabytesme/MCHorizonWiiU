@@ -29,6 +29,10 @@ pub struct EngineManifest {
     #[serde(default = "default_launcher_abi")]
     pub launcher_abi_max: u32,
     pub id: String,
+    #[serde(default = "default_engine_version")]
+    pub engine_version: String,
+    #[serde(default)]
+    pub release_tag: String,
     pub display_name: String,
     #[serde(default = "default_channel")]
     pub channel: String,
@@ -49,6 +53,12 @@ pub struct EngineManifest {
     pub sha256: Option<String>,
     #[serde(default)]
     pub resources_rel_path: Option<String>,
+    #[serde(default)]
+    pub oracles_url: String,
+    #[serde(default)]
+    pub oracles_sha256: String,
+    #[serde(default)]
+    pub changelog: Vec<String>,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
     // Legacy flat fields accepted for backward compatibility with older manifests.
@@ -93,6 +103,10 @@ fn default_launcher_abi() -> u32 {
 
 fn default_channel() -> String {
     "latest".to_owned()
+}
+
+fn default_engine_version() -> String {
+    "1.0.0".to_owned()
 }
 
 fn default_resource_schema() -> u32 {
@@ -179,6 +193,29 @@ pub fn parse_version_key(v: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// Returns true when `candidate` is strictly newer than `current` (dotted numeric semver).
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u32> {
+        s.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect()
+    };
+    let a = parse(candidate);
+    let b = parse(current);
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = *a.get(i).unwrap_or(&0);
+        let bv = *b.get(i).unwrap_or(&0);
+        if av != bv {
+            return av > bv;
+        }
+    }
+    false
+}
+
 fn file_size(path: &Path) -> Option<u64> {
     let meta = fs::metadata(path).ok()?;
     (meta.is_file() && meta.len() > 0).then_some(meta.len())
@@ -206,6 +243,8 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
             launcher_abi_min: LAUNCHER_ABI,
             launcher_abi_max: LAUNCHER_ABI,
             id: dir_name.to_owned(),
+            engine_version: default_engine_version(),
+            release_tag: String::new(),
             display_name: format!("Minecraft {dir_name}"),
             channel: "latest".to_owned(),
             minecraft_version: dir_name.to_owned(),
@@ -217,6 +256,9 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
             entrypoint,
             sha256: None,
             resources_rel_path: Some(format!(".local/horizon-client/{dir_name}")),
+            oracles_url: String::new(),
+            oracles_sha256: String::new(),
+            changelog: Vec::new(),
             capabilities: EngineCapabilities {
                 content_mods: true,
                 wasm_mods: true,

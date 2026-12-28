@@ -478,6 +478,8 @@ impl NightLauncherState {
                             launcher_abi_min: entry.launcher_abi_min,
                             launcher_abi_max: entry.launcher_abi_max,
                             id: entry.id.clone(),
+                            engine_version: entry.engine_version.clone(),
+                            release_tag: entry.release_tag.clone(),
                             display_name: entry.display_name.clone(),
                             channel: entry.channel.clone(),
                             minecraft_version: entry.minecraft_version.clone(),
@@ -493,6 +495,9 @@ impl NightLauncherState {
                                 Some(entry.sha256.clone())
                             },
                             resources_rel_path: Some(resources_rel),
+                            oracles_url: entry.oracles_url.clone(),
+                            oracles_sha256: entry.oracles_sha256.clone(),
+                            changelog: entry.changelog.clone(),
                             capabilities: entry.capabilities.clone(),
                             supports_content_mods: None,
                             supports_wasm_mods: None,
@@ -706,6 +711,43 @@ impl NightLauncherState {
             Page::Home => {
                 if !self.status_note.is_empty() {
                     out.description = Text::new(&self.status_note);
+                } else if let Some(cat) = &self.catalog {
+                    if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION) {
+                        let first_change = cat
+                            .launcher
+                            .changelog
+                            .first()
+                            .map(|s| format!(" ({})", hub::ascii_fold(s)))
+                            .unwrap_or_default();
+                        out.description = Text::new(&format!(
+                            "Launcher Update v{} available{} - Open Versions to Update or play offline",
+                            cat.launcher.version, first_change
+                        ));
+                    } else if let Some(engine) = self.active_engine() {
+                        let update_note = if engine.has_engine && engine.manifest.channel != "custom" {
+                            cat.engines.iter().find(|ce| {
+                                ce.id == engine.manifest.id
+                                    && engine_registry::is_newer_version(&ce.engine_version, &engine.manifest.engine_version)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(ce) = update_note {
+                            out.description = Text::new(&format!(
+                                "Update available: {} (v{} -> v{}) - Open Versions to update",
+                                engine.manifest.display_name, engine.manifest.engine_version, ce.engine_version
+                            ));
+                        } else {
+                            out.description = Text::new(&format!(
+                                "{} | {}",
+                                engine.manifest.display_name,
+                                engine.status_detail()
+                            ));
+                        }
+                    } else {
+                        out.description =
+                            Text::new("Install an engine under engines/<id>/engine.json on the SD card.");
+                    }
                 } else if let Some(engine) = self.active_engine() {
                     out.description = Text::new(&format!(
                         "{} | {}",
@@ -720,7 +762,7 @@ impl NightLauncherState {
             Page::Versions => {
                 out.title = Text::new("Engine Picker & Updates");
                 out.description =
-                    Text::new("Select an installed engine or download one from releases-v1.json.");
+                    Text::new("Select an installed engine or download/update from releases-v1.json.");
                 for (i, e) in self.engines.iter().take(ROWS - 2).enumerate() {
                     let st = if !e.abi_compatible {
                         DISABLED
@@ -729,8 +771,21 @@ impl NightLauncherState {
                     } else {
                         ACTIVE
                     };
+                    let cat_update = if e.has_engine && e.manifest.channel != "custom" {
+                        self.catalog.as_ref().and_then(|c| {
+                            c.engines.iter().find(|ce| {
+                                ce.id == e.manifest.id
+                                    && engine_registry::is_newer_version(&ce.engine_version, &e.manifest.engine_version)
+                            })
+                        })
+                    } else {
+                        None
+                    };
                     let detail = if !e.abi_compatible {
                         "Launcher Update Required".to_owned()
+                    } else if let Some(ce) = cat_update {
+                        let cl = ce.changelog.first().map(|s| format!(" | {}", hub::ascii_fold(s))).unwrap_or_default();
+                        format!("Update Engine (v{} -> v{}){cl}", e.manifest.engine_version, ce.engine_version)
                     } else if e.has_engine {
                         e.status_detail()
                     } else {
@@ -739,12 +794,13 @@ impl NightLauncherState {
                     push_row(&e.manifest.display_name, &detail, st);
                 }
                 if let Some(cat) = &self.catalog {
-                    let label = if cat.launcher.version != hub::LAUNCHER_VERSION {
-                        format!("Update Horizon Night to v{}", cat.launcher.version)
+                    let (label, detail) = if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION) {
+                        let cl = cat.launcher.changelog.first().map(|s| hub::ascii_fold(s)).unwrap_or_else(|| "Tap [A] to Update Now".to_owned());
+                        (format!("Update Horizon Night to v{}", cat.launcher.version), cl)
                     } else {
-                        format!("Horizon Night v{} (Up to date)", hub::LAUNCHER_VERSION)
+                        (format!("Horizon Night v{} (Up to date)", hub::LAUNCHER_VERSION), "Check releases-v1.json".to_owned())
                     };
-                    push_row(&label, "Check releases-v1.json", ACTIVE);
+                    push_row(&label, &detail, ACTIVE);
                 } else {
                     push_row("Check for updates", "Fetch releases-v1.json", ACTIVE);
                 }
@@ -1135,25 +1191,36 @@ impl NightLauncherState {
                 let shown = self.engines.len().min(ROWS - 2);
                 if idx < shown {
                     let chosen = self.engines[idx].clone();
+                    let cat_entry = self
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.engines.iter().find(|e| e.id == chosen.manifest.id))
+                        .cloned();
+                    let has_update = chosen.has_engine
+                        && chosen.manifest.channel != "custom"
+                        && cat_entry.as_ref().is_some_and(|ce| {
+                            engine_registry::is_newer_version(&ce.engine_version, &chosen.manifest.engine_version)
+                        });
                     if !chosen.abi_compatible {
                         self.status_note = "Launcher Update Required for this engine.".to_owned();
+                    } else if has_update {
+                        if let Some(ce) = cat_entry {
+                            self.start_async_engine_download(ce);
+                        }
                     } else if chosen.has_engine {
                         self.selected_engine = idx;
                         let _ = write_selected_engine(&self.base, &chosen.manifest.id);
                         self.status_note = format!("Selected {}.", chosen.manifest.display_name);
                         self.page = Page::Home;
-                    } else if let Some(cat_entry) = self
-                        .catalog
-                        .as_ref()
-                        .and_then(|c| c.engines.iter().find(|e| e.id == chosen.manifest.id))
-                        .cloned()
-                    {
-                        self.start_async_engine_download(cat_entry);
+                    } else if let Some(ce) = cat_entry {
+                        self.start_async_engine_download(ce);
                     }
                 } else if idx == shown {
                     self.catalog = hub::fetch_releases_catalog(&self.base);
                     if let Some(cat) = self.catalog.clone() {
-                        if cat.launcher.version != hub::LAUNCHER_VERSION && !cat.launcher.download_url.is_empty() {
+                        if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
+                            && !cat.launcher.download_url.is_empty()
+                        {
                             self.status_note = match hub::download_launcher_update(&self.base, &cat.launcher) {
                                 Ok(msg) => msg,
                                 Err(e) => format!("Launcher update failed: {e}"),

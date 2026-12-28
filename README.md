@@ -6,6 +6,24 @@
 
 ---
 
+## Downloads (Two-Track Releases)
+
+MCHorizonWiiU decouples **Launcher releases (Track A)** from **Per-Engine releases (Track B)** ([docs/releasing.md](docs/releasing.md)):
+
+### Track A — Evergreen Launcher Downloads (`Latest`)
+- **SD Card Bundle:** [MCHorizonWiiU-SD.zip](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/latest/download/MCHorizonWiiU-SD.zip)
+- **Standalone Launcher (`wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb`):** [MCHorizonWiiU.wuhb](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/latest/download/MCHorizonWiiU.wuhb)
+
+### Track B — Individual Engine Releases
+Horizon Night downloads engines and parity oracles automatically in-app, or you can grab them directly:
+
+| Engine | Channel | Release | Direct RPX |
+| --- | --- | --- | --- |
+| **Minecraft 26.4.1** | `latest` | [`engine-26.4.1-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.4.1-v1.0.0) | [`horizon-engine-26.4.1.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx) |
+| **Minecraft 26.3 (Mod Ecosystem)** | `legacy-mods` | [`engine-26.3-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.3-v1.0.0) | [`horizon-engine-26.3.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx) |
+
+---
+
 ## Self-Sufficient Unified Launcher (**Horizon Night**)
 
 Drop a single **`HorizonWiiU.wuhb`** onto your Wii U SD card — zero PC compiler required for normal play:

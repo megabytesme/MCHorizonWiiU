@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  hygiene-and-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Public tree hygiene check
+        run: python3 tools/check_public_tree.py
+      - name: Engine contract & catalog tests
+        run: python3 tools/test_engine_contract.py
+      - name: Cut release script syntax check
+        run: python3 -m py_compile tools/cut_release.py
+      - name: Patch apply check (upstream Horizon)
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/horizon-rust/horizon.git "$RUNNER_TEMP/horizon"
+          git -C "$RUNNER_TEMP/horizon" checkout 02ad9d395efdaf57fb65793063ca027f51be1ee9
+          git -C "$RUNNER_TEMP/horizon" apply --check "$PWD/patches/02ad9d395efdaf57fb65793063ca027f51be1ee9/0001-wiiu-26.4.1-port.patch"
+          git -C "$RUNNER_TEMP/horizon" checkout c666da0ce8ba97d5542e9d321d40f9df10455e29
+          git -C "$RUNNER_TEMP/horizon" apply --check "$PWD/patches/c666da0ce8ba97d5542e9d321d40f9df10455e29/0001-wiiu-26.3-port.patch"

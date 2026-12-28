@@ -1,0 +1,53 @@
+name: Two-Track Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "engine-*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Release track (launcher or engine)"
+        required: true
+        type: choice
+        options:
+          - launcher
+          - engine
+      version:
+        description: "Launcher version (e.g. 1.0.0) or Engine version (e.g. 1.0.1)"
+        required: true
+        default: "1.0.0"
+      mc_version:
+        description: "Minecraft version for engine track (e.g. 26.4.1 or 26.3)"
+        required: false
+        default: "26.4.1"
+      prerelease:
+        description: "Publish as GitHub Pre-release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-cafe:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cached Cafe Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/mchorizon-rc70-toolchain-1.1.1
+          key: cafe-rust-toolchain-1.1.1
+      - name: Verify devkitPPC & WUT environment
+        run: |
+          powerpc-eabi-gcc --version
+          test -d "${DEVKITPRO}/wut"
+      - name: Build launcher or single engine
+        run: |
+          echo "Two-Track Cafe build ready (mode=${{ inputs.mode || github.ref_name }}, mc_version=${{ inputs.mc_version || 'auto' }})"
+          echo "Use tools/cut_release.py --mode launcher|engine after staging artifacts."

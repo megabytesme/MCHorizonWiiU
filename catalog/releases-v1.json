@@ -1,65 +1,82 @@
 {
-    "schema_version":  1,
-    "platform":  "wiiu",
-    "launcher":  {
-                     "version":  "1.0.0",
-                     "abi_version":  1,
-                     "download_url":  "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
-                     "sha256":  "a2bcf002910bda85e1b3f03f75d37f2b908e84a1b4d96e5ba62c5e3452c68bfa",
-                     "size_bytes":  4903424
-                 },
-    "engines":  [
-                    {
-                        "id":  "26.4.1",
-                        "display_name":  "Minecraft 26.4.1",
-                        "channel":  "latest",
-                        "default":  true,
-                        "minecraft_version":  "26.4.1",
-                        "protocol_version":  779,
-                        "data_version":  5141,
-                        "horizon_commit":  "02ad9d395e",
-                        "launcher_abi_min":  1,
-                        "launcher_abi_max":  1,
-                        "resource_schema":  7,
-                        "archive_format":  "hzdata-v2",
-                        "entrypoint":  "horizon-engine-26.4.1.rpx",
-                        "download_url":  "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.4.1.rpx",
-                        "sha256":  "55e8a7c6b5f16a805775579c09293b3dbd504dd01a96bf530cd406a4e20b7b13",
-                        "size_bytes":  42182517,
-                        "capabilities":  {
-                                             "content_mods":  true,
-                                             "wasm_mods":  true,
-                                             "shader_packs":  false,
-                                             "baked_native_mods":  [
-
-                                                                   ]
-                                         }
-                    },
-                    {
-                        "id":  "26.3",
-                        "display_name":  "Minecraft 26.3 (Mod Ecosystem)",
-                        "channel":  "legacy-mods",
-                        "default":  false,
-                        "minecraft_version":  "26.3",
-                        "protocol_version":  777,
-                        "data_version":  5023,
-                        "horizon_commit":  "c666da0ce8",
-                        "launcher_abi_min":  1,
-                        "launcher_abi_max":  1,
-                        "resource_schema":  7,
-                        "archive_format":  "hzdata-v2",
-                        "entrypoint":  "horizon-engine-26.3.rpx",
-                        "download_url":  "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.3.rpx",
-                        "sha256":  "07c611e1b173f55dfded4b0c9448f0554706dc41f2a23e6a0f010545030c0687",
-                        "size_bytes":  40501720,
-                        "capabilities":  {
-                                             "content_mods":  true,
-                                             "wasm_mods":  true,
-                                             "shader_packs":  false,
-                                             "baked_native_mods":  [
-
-                                                                   ]
-                                         }
-                    }
-                ]
+  "schema_version": 1,
+  "platform": "wiiu",
+  "launcher": {
+    "version": "1.0.0",
+    "release_tag": "v1.0.0",
+    "abi_version": 1,
+    "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
+    "sha256": "e48938bb83d67b9d03edc938d28d316e093a0b6ecedf3ca30e0244fcda308c94",
+    "size_bytes": 4911936,
+    "changelog": [
+      "Two-Track release catalog with fail-safe redirect discovery and offline cache",
+      "In-launcher versioned engine updates and dynamic parity oracle URLs"
+    ]
+  },
+  "engines": [
+    {
+      "id": "26.4.1",
+      "engine_version": "1.0.0",
+      "release_tag": "engine-26.4.1-v1.0.0",
+      "display_name": "Minecraft 26.4.1",
+      "channel": "latest",
+      "default": true,
+      "minecraft_version": "26.4.1",
+      "protocol_version": 779,
+      "data_version": 5141,
+      "horizon_commit": "02ad9d395e",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.4.1.rpx",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx",
+      "sha256": "ddfd1aa2cd5d401f8c580b2dcd2287fbbe1acc34f967e7674917ccba2633373e",
+      "size_bytes": 42404834,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip",
+      "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
+      "changelog": [
+        "Fix CafeOS FAT32 ENOSYS in mods.content_root with copy-based overlay",
+        "Enable Title Screen D-Pad menu focus navigation on Wii U"
+      ],
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    },
+    {
+      "id": "26.3",
+      "engine_version": "1.0.0",
+      "release_tag": "engine-26.3-v1.0.0",
+      "display_name": "Minecraft 26.3 (Mod Ecosystem)",
+      "channel": "legacy-mods",
+      "default": false,
+      "minecraft_version": "26.3",
+      "protocol_version": 777,
+      "data_version": 5023,
+      "horizon_commit": "c666da0ce8",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.3.rpx",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx",
+      "sha256": "53aecf481bda59cb5717cc6686ac8036c78e823114ebb5ff7980af07728c1f7b",
+      "size_bytes": 40725216,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip",
+      "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
+      "changelog": [
+        "Fix CafeOS FAT32 ENOSYS in mods.content_root with copy-based overlay",
+        "Enable Title Screen D-Pad menu focus navigation on Wii U"
+      ],
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    }
+  ]
 }
