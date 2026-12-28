@@ -1,0 +1,30 @@
+[package]
+name = "horizon-wiiu-night-launcher"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+horizon-wiiu-mcp = { path = "../mcp" }
+horizon-wiiu-microsoft = { path = "../microsoft" }
+horizon-wiiu-security = { path = "../security" }
+horizon-wiiu-entropy = { path = "../entropy" }
+horizon-wiiu-fs = { path = "../fs" }
+horizon-client-platform = { path = "../../crates/horizon-client-platform", features = ["cafe"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[patch.crates-io]
+getrandom = { path = "../../third_party/getrandom-0.4.4" }

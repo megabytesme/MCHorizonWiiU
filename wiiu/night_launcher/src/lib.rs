@@ -1,0 +1,764 @@
+//! Standalone Full Horizon Night Launcher for Wii U (no `horizon-client` linked).
+//! Runs the real Horizon Night GX2 TV+DRC interface with offline & Microsoft
+//! OAuth/PIN profiles, HTTPS Native MCP Agent Control, world/server management,
+//! version-agnostic `engines/<id>/engine.json` discovery, and Aroma RPX
+//! chain-loading via zeroizable `private/launch-ticket.json`.
+
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+#[path = "../../loading_app/src/local_wire.rs"]
+mod local_wire;
+#[path = "../../loading_app/src/night_store.rs"]
+mod night_store;
+#[path = "../../loading_app/src/night_online.rs"]
+mod night_online;
+mod engine_registry;
+
+mod mcp {
+    pub fn launcher_allowed() -> bool {
+        true
+    }
+}
+
+use engine_registry::{
+    DiscoveredEngine, discover_engines, read_selected_engine, write_selected_engine,
+};
+use horizon_wiiu_mcp::{
+    oauth::{Principal, Scopes},
+    protocol::{Fault, text_result},
+    router::Backend,
+    service::Service,
+};
+use horizon_wiiu_microsoft::{Identity, Provider};
+use local_wire::*;
+use night_online::Online;
+use night_store::{Preferences, Profile, Server, Store};
+use serde_json::{Value, json};
+
+#[cfg(target_os = "cafe")]
+#[global_allocator]
+static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
+    horizon_client_platform::cafe_memory::MeasuredSystem;
+
+const DEFAULT_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+const MICROSOFT_CLIENT_ID: &str = "331e08f8-172d-43b9-835a-3108c2fcdbf3";
+const RETURNED: i32 = 0;
+const RESOURCES: i32 = 2;
+const FAILED: i32 = 3;
+
+unsafe extern "C" {
+    fn OSReport(format: *const std::ffi::c_char, ...);
+    fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
+    fn horizon_wiiu_aroma_launch_rpx(path: *const std::ffi::c_char) -> i32;
+    fn horizon_wiiu_write_launch_ticket(
+        app_root: *const std::ffi::c_char,
+        version: *const std::ffi::c_char,
+        engine_rel: *const std::ffi::c_char,
+        launcher_rel: *const std::ffi::c_char,
+        profile_name: *const std::ffi::c_char,
+        profile_identity: *const std::ffi::c_char,
+        instance_name: *const std::ffi::c_char,
+        world_or_null: *const std::ffi::c_char,
+        server_or_null: *const std::ffi::c_char,
+        session_token_or_null: *const std::ffi::c_char,
+    ) -> i32;
+}
+
+fn app_root() -> &'static str {
+    unsafe {
+        let ptr = horizon_wiiu_app_root();
+        if ptr.is_null() {
+            DEFAULT_APP_ROOT
+        } else {
+            CStr::from_ptr(ptr).to_str().unwrap_or(DEFAULT_APP_ROOT)
+        }
+    }
+}
+
+fn report(msg: &str) {
+    if let Ok(c) = CString::new(msg) {
+        unsafe { OSReport(c"%s\n".as_ptr(), c.as_ptr()) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn horizon_wiiu_app_entropy_first() {
+    horizon_wiiu_entropy::link();
+}
+
+#[derive(Clone)]
+struct NightMcpBackend;
+
+impl Backend for NightMcpBackend {
+    fn list(&self, _principal: &Principal) -> Vec<Value> {
+        vec![
+            json!({
+                "name": "wiiu_launcher_engines",
+                "description": "List discovered Wii U Horizon game engines from engines/*/engine.json",
+                "inputSchema": { "type": "object", "properties": {} }
+            }),
+            json!({
+                "name": "wiiu_select_engine",
+                "description": "Select the active Wii U Horizon engine id for launch",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"]
+                }
+            }),
+        ]
+    }
+
+    fn required(&self, name: &str) -> Option<Scopes> {
+        match name {
+            "wiiu_launcher_engines" | "wiiu_select_engine" => Some(Scopes::LAUNCHER_READ),
+            _ => None,
+        }
+    }
+
+    fn call(
+        &self,
+        _principal: &Principal,
+        name: &str,
+        args: &Value,
+        _disconnected: &dyn Fn() -> bool,
+    ) -> Result<Value, Fault> {
+        let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+        match name {
+            "wiiu_launcher_engines" => {
+                guard.refresh_engines();
+                let list: Vec<Value> = guard
+                    .engines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        json!({
+                            "id": e.manifest.id,
+                            "display_name": e.manifest.display_name,
+                            "minecraft_version": e.manifest.minecraft_version,
+                            "data_version": e.manifest.data_version,
+                            "has_engine": e.has_engine,
+                            "has_data": e.has_data,
+                            "selected": i == guard.selected_engine,
+                        })
+                    })
+                    .collect();
+                Ok(text_result(&serde_json::to_string(&list).unwrap_or_default(), false))
+            }
+            "wiiu_select_engine" => {
+                let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+                if let Some(idx) = guard.engines.iter().position(|e| e.manifest.id == id) {
+                    guard.selected_engine = idx;
+                    let _ = write_selected_engine(&guard.base, id);
+                    Ok(text_result(&format!("Selected engine {id}"), false))
+                } else {
+                    Err(Fault::new(200, -32602, "Unknown engine id"))
+                }
+            }
+            _ => Err(Fault::new(200, -32602, "Unknown tool")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Profiles,
+    Microsoft,
+    Versions,
+    Library,
+    Worlds,
+    Servers,
+    Settings,
+    AgentControl,
+    About,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextPrompt {
+    None,
+    NewProfile,
+    NewServerAddress,
+}
+
+struct NightLauncherState {
+    base: PathBuf,
+    store: Store,
+    prefs: Preferences,
+    online: Online,
+    engines: Vec<DiscoveredEngine>,
+    selected_engine: usize,
+    worlds: Vec<String>,
+    selected_world: Option<String>,
+    page: Page,
+    prompt: TextPrompt,
+    status_note: String,
+    mcp_service: Option<Service<NightMcpBackend>>,
+}
+
+impl NightLauncherState {
+    fn new(base: PathBuf) -> Self {
+        let (store, prefs) = Store::open(base.clone());
+        let provider = Provider::new(Some(MICROSOFT_CLIENT_ID));
+        let online = Online::new(&base, provider);
+        let mut state = Self {
+            base,
+            store,
+            prefs,
+            online,
+            engines: Vec::new(),
+            selected_engine: 0,
+            worlds: Vec::new(),
+            selected_world: None,
+            page: Page::Home,
+            prompt: TextPrompt::None,
+            status_note: String::new(),
+            mcp_service: None,
+        };
+        state.refresh_engines();
+        state.refresh_worlds();
+        state.try_start_mcp();
+        state
+    }
+
+    fn try_start_mcp(&mut self) {
+        if self.mcp_service.is_some() {
+            return;
+        }
+        if let Ok(service) = Service::open(&self.base, NightMcpBackend) {
+            report("Horizon Night: Native MCP vault initialized");
+            self.mcp_service = Some(service);
+        }
+    }
+
+    fn refresh_engines(&mut self) {
+        self.engines = discover_engines(&self.base);
+        report(&format!(
+            "Horizon Night: discovered {} engine(s) under {}/engines",
+            self.engines.len(),
+            self.base.display()
+        ));
+        for (i, e) in self.engines.iter().enumerate() {
+            report(&format!(
+                "Horizon Night:   [{i}] id={} ver={} rpx={} data={}",
+                e.manifest.id, e.manifest.minecraft_version, e.has_engine, e.has_data
+            ));
+        }
+        if let Some(saved) = read_selected_engine(&self.base) {
+            if let Some(idx) = self.engines.iter().position(|e| e.manifest.id == saved) {
+                self.selected_engine = idx;
+                return;
+            }
+        }
+        self.selected_engine = self
+            .engines
+            .iter()
+            .position(DiscoveredEngine::is_ready)
+            .unwrap_or(0);
+    }
+
+    fn refresh_worlds(&mut self) {
+        self.worlds.clear();
+        let saves = self.base.join("saves");
+        if let Ok(entries) = fs::read_dir(&saves) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.join("level.dat").is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        self.worlds.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        self.worlds.sort();
+    }
+
+    fn active_engine(&self) -> Option<&DiscoveredEngine> {
+        self.engines.get(self.selected_engine)
+    }
+
+    fn active_profile(&self) -> (String, String, Option<Identity>) {
+        if let Some(id) = self.online.active() {
+            return (id.name.clone(), id.name.clone(), Some(id.duplicate()));
+        }
+        let p = &self.prefs.profiles[self.prefs.profile.min(self.prefs.profiles.len().saturating_sub(1))];
+        (p.name.clone(), p.identity.clone(), None)
+    }
+
+    fn fill_menu(&mut self, out: &mut LocalMenu) {
+        *out = LocalMenu::default();
+        let mut settings_bits = 0u8;
+        if self.prefs.settings.swap_ab {
+            settings_bits |= SWAP_AB;
+        }
+        if self.prefs.settings.swap_xy {
+            settings_bits |= SWAP_XY;
+        }
+        if self.prefs.settings.touch {
+            settings_bits |= TOUCH;
+        }
+        out.settings = settings_bits;
+
+        let (prof_name, _, online_id) = self.active_profile();
+        out.profile = Text::new(&prof_name);
+
+        if let Some(engine) = self.active_engine() {
+            out.ready = u8::from(engine.is_ready());
+            let target_suffix = self
+                .selected_world
+                .as_deref()
+                .map(|w| format!(" -> {w}"))
+                .unwrap_or_default();
+            out.play_detail = Text::new(&format!(
+                "{}{}",
+                engine.manifest.display_name, target_suffix
+            ));
+        } else {
+            out.ready = 0;
+            out.play_detail = Text::new("No engines found in engines/");
+        }
+
+        if self.page == Page::Microsoft {
+            self.online.model(out);
+            return;
+        }
+
+        if self.prompt != TextPrompt::None {
+            out.mode |= EDITOR;
+            out.input_limit = 64;
+        }
+
+        let mut push_row = |label: &str, detail: &str, state: u8| {
+            let idx = usize::from(out.count);
+            if idx < ROWS {
+                out.rows[idx] = LocalRow {
+                    label: Text::new(label),
+                    detail: Text::new(detail),
+                    state,
+                };
+                out.count += 1;
+            }
+        };
+
+        match self.page {
+            Page::Home => {
+                if !self.status_note.is_empty() {
+                    out.description = Text::new(&self.status_note);
+                } else if let Some(engine) = self.active_engine() {
+                    out.description = Text::new(&format!(
+                        "{} | {}",
+                        engine.manifest.display_name,
+                        engine.status_detail()
+                    ));
+                } else {
+                    out.description =
+                        Text::new("Install an engine under engines/<id>/engine.json on the SD card.");
+                }
+            }
+            Page::Versions => {
+                out.title = Text::new("Version & resources");
+                out.description =
+                    Text::new("Discovered engines from engines/*/engine.json.");
+                for (i, e) in self.engines.iter().take(ROWS - 1).enumerate() {
+                    let st = if i == self.selected_engine {
+                        SELECTED
+                    } else if e.has_engine {
+                        ACTIVE
+                    } else {
+                        DISABLED
+                    };
+                    push_row(&e.manifest.display_name, &e.status_detail(), st);
+                }
+                if self.engines.is_empty() {
+                    push_row(
+                        "No engines discovered",
+                        "Drop engines/<id>/engine.json + .rpx",
+                        DISABLED,
+                    );
+                }
+                push_row("About Horizon Wii U", "Horizon Night launcher", ACTIVE);
+            }
+            Page::Profiles => {
+                out.title = Text::new("Profiles");
+                out.description = Text::new(if online_id.is_some() {
+                    "Microsoft account active; select an offline profile or manage sign-in."
+                } else {
+                    "Choose an offline profile or sign in with Microsoft."
+                });
+                for (i, p) in self.prefs.profiles.iter().take(3).enumerate() {
+                    let st = if online_id.is_none() && i == self.prefs.profile {
+                        SELECTED
+                    } else {
+                        ACTIVE
+                    };
+                    push_row(&p.name, &p.identity, st);
+                }
+                push_row("Add offline profile", "Create a local player name", ACTIVE);
+                let ms_detail = self
+                    .online
+                    .selected_label()
+                    .map(|(name, st)| format!("{name} ({st})"))
+                    .unwrap_or_else(|| "Sign in with Microsoft".to_owned());
+                push_row("Microsoft account", &ms_detail, ACTIVE);
+                push_row("Back", "", ACTIVE);
+            }
+            Page::Microsoft => {}
+            Page::Library => {
+                out.title = Text::new("Worlds & servers");
+                out.description = Text::new("Choose a local world or saved server target.");
+                push_row(
+                    "Local worlds",
+                    &format!("{} world(s) in saves/", self.worlds.len()),
+                    ACTIVE,
+                );
+                push_row(
+                    "Saved servers",
+                    &format!("{} server(s)", self.prefs.servers.len()),
+                    ACTIVE,
+                );
+                push_row(
+                    "Open game menu",
+                    "Launch directly to the Minecraft title screen",
+                    if self.selected_world.is_none() {
+                        SELECTED
+                    } else {
+                        ACTIVE
+                    },
+                );
+                push_row("Rescan SD card", "Refresh engines/ and saves/", ACTIVE);
+                push_row("Back", "", ACTIVE);
+            }
+            Page::Worlds => {
+                out.title = Text::new("Local worlds");
+                out.description = Text::new("Select a world to open on launch.");
+                for w in self.worlds.iter().take(ROWS - 1) {
+                    let st = if self.selected_world.as_deref() == Some(w.as_str()) {
+                        SELECTED
+                    } else {
+                        ACTIVE
+                    };
+                    push_row(w, "Local save", st);
+                }
+                push_row("Back", "", ACTIVE);
+            }
+            Page::Servers => {
+                out.title = Text::new("Saved servers");
+                out.description = Text::new("Manage multiplayer bookmarks.");
+                for (i, s) in self.prefs.servers.iter().take(ROWS - 2).enumerate() {
+                    let st = if self.prefs.server == Some(i) {
+                        SELECTED
+                    } else {
+                        ACTIVE
+                    };
+                    push_row(&s.name, &s.address, st);
+                }
+                push_row("Add server", "Enter host[:port]", ACTIVE);
+                push_row("Back", "", ACTIVE);
+            }
+            Page::Settings => {
+                out.title = Text::new("Settings");
+                out.description = Text::new("Input and launcher preferences.");
+                push_row(
+                    "Swap A and B",
+                    if self.prefs.settings.swap_ab { "On" } else { "Off" },
+                    if self.prefs.settings.swap_ab { SELECTED } else { ACTIVE },
+                );
+                push_row(
+                    "Swap X and Y",
+                    if self.prefs.settings.swap_xy { "On" } else { "Off" },
+                    if self.prefs.settings.swap_xy { SELECTED } else { ACTIVE },
+                );
+                push_row(
+                    "GamePad touch",
+                    if self.prefs.settings.touch { "On" } else { "Off" },
+                    if self.prefs.settings.touch { SELECTED } else { ACTIVE },
+                );
+                push_row("Back", "", ACTIVE);
+            }
+            Page::AgentControl => {
+                out.title = Text::new("Agent Control");
+                let ip = horizon_client_platform::cafe_net::assigned_ipv4()
+                    .map(|ip| format!("{ip}"))
+                    .unwrap_or_else(|_| "offline".into());
+                let mcp_status = if self.mcp_service.is_some() {
+                    format!("Native MCP ready ({ip})")
+                } else {
+                    format!("MCP vault uninitialized ({ip})")
+                };
+                out.description = Text::new(&mcp_status);
+                push_row("Back", "Return to Play", ACTIVE);
+            }
+            Page::About => {
+                out.title = Text::new("About Horizon Wii U");
+                out.description =
+                    Text::new("Horizon Night standalone launcher with version-agnostic engine contract.");
+                push_row("Engine contract", "engines/<id>/engine.json v1", DISABLED);
+                push_row(
+                    "Discovered engines",
+                    &format!("{} installed", self.engines.len()),
+                    DISABLED,
+                );
+                push_row("Back", "", ACTIVE);
+            }
+        }
+    }
+
+    fn handle_command(&mut self, command: u8, index: u8, input: &str) {
+        if self.page == Page::Microsoft {
+            if command == TICK {
+                let _ = self.online.tick();
+                return;
+            }
+            if command == SHUTDOWN {
+                self.online.shutdown();
+                return;
+            }
+            if self.online.command(command, index, input) {
+                self.page = Page::Profiles;
+            }
+            return;
+        }
+        match command {
+            OPEN_PROFILES => self.page = Page::Profiles,
+            OPEN_LIBRARY => {
+                self.refresh_worlds();
+                self.page = Page::Library;
+            }
+            OPEN_VERSIONS => {
+                self.refresh_engines();
+                self.page = Page::Versions;
+            }
+            OPEN_SETTINGS => self.page = Page::Settings,
+            OPEN_AGENT => self.page = Page::AgentControl,
+            BACK => {
+                self.prompt = TextPrompt::None;
+                self.page = match self.page {
+                    Page::Worlds | Page::Servers => Page::Library,
+                    Page::About => Page::Versions,
+                    _ => Page::Home,
+                };
+            }
+            TEXT_ACCEPTED => {
+                let text = input.trim();
+                match self.prompt {
+                    TextPrompt::NewProfile if night_store::identity(text) => {
+                        self.prefs.profiles.push(Profile {
+                            name: text.to_owned(),
+                            identity: text.to_owned(),
+                        });
+                        self.prefs.profile = self.prefs.profiles.len() - 1;
+                        let _ = self.store.commit(&self.prefs);
+                    }
+                    TextPrompt::NewServerAddress => {
+                        if let Some(addr) = night_store::endpoint(text) {
+                            self.prefs.servers.push(Server {
+                                name: addr.chars().take(24).collect(),
+                                address: addr,
+                            });
+                            let _ = self.store.commit(&self.prefs);
+                        }
+                    }
+                    _ => {}
+                }
+                self.prompt = TextPrompt::None;
+            }
+            TEXT_CANCELLED | TEXT_UNAVAILABLE => {
+                self.prompt = TextPrompt::None;
+            }
+            ACTIVATE => self.activate(usize::from(index)),
+            TICK => {
+                let _ = self.online.tick();
+            }
+            SHUTDOWN => {
+                self.online.shutdown();
+            }
+            _ => {}
+        }
+    }
+
+    fn activate(&mut self, idx: usize) {
+        match self.page {
+            Page::Versions => {
+                let shown = self.engines.len().min(ROWS - 1);
+                if idx < shown {
+                    if self.engines[idx].has_engine {
+                        self.selected_engine = idx;
+                        let id = self.engines[idx].manifest.id.clone();
+                        let name = self.engines[idx].manifest.display_name.clone();
+                        let _ = write_selected_engine(&self.base, &id);
+                        self.status_note = format!("Selected {name}.");
+                        self.page = Page::Home;
+                    }
+                } else {
+                    self.page = Page::About;
+                }
+            }
+            Page::Profiles => {
+                let n = self.prefs.profiles.len().min(3);
+                if idx < n {
+                    let _ = self.online.offline();
+                    self.prefs.profile = idx;
+                    let _ = self.store.commit(&self.prefs);
+                    self.page = Page::Home;
+                } else if idx == n {
+                    self.prompt = TextPrompt::NewProfile;
+                } else if idx == n + 1 {
+                    self.online.open();
+                    self.page = Page::Microsoft;
+                } else {
+                    self.page = Page::Home;
+                }
+            }
+            Page::Library => match idx {
+                0 => self.page = Page::Worlds,
+                1 => self.page = Page::Servers,
+                2 => {
+                    self.selected_world = None;
+                    self.page = Page::Home;
+                }
+                3 => {
+                    self.refresh_engines();
+                    self.refresh_worlds();
+                    self.status_note = format!("Rescanned: {} engine(s).", self.engines.len());
+                    self.page = Page::Home;
+                }
+                _ => self.page = Page::Home,
+            },
+            Page::Worlds => {
+                let shown = self.worlds.len().min(ROWS - 1);
+                if idx < shown {
+                    self.selected_world = Some(self.worlds[idx].clone());
+                    self.page = Page::Home;
+                } else {
+                    self.page = Page::Library;
+                }
+            }
+            Page::Servers => {
+                let n = self.prefs.servers.len().min(ROWS - 2);
+                if idx < n {
+                    self.prefs.server = Some(idx);
+                    let _ = self.store.commit(&self.prefs);
+                    self.page = Page::Home;
+                } else if idx == n {
+                    self.prompt = TextPrompt::NewServerAddress;
+                } else {
+                    self.page = Page::Library;
+                }
+            }
+            Page::Settings => {
+                match idx {
+                    0 => self.prefs.settings.swap_ab = !self.prefs.settings.swap_ab,
+                    1 => self.prefs.settings.swap_xy = !self.prefs.settings.swap_xy,
+                    2 => self.prefs.settings.touch = !self.prefs.settings.touch,
+                    _ => {
+                        self.page = Page::Home;
+                        return;
+                    }
+                }
+                let _ = self.store.commit(&self.prefs);
+            }
+            Page::About => self.page = Page::Versions,
+            Page::AgentControl | Page::Home | Page::Microsoft => self.page = Page::Home,
+        }
+    }
+
+    fn launch_selected(&mut self) -> i32 {
+        let Some(engine) = self.active_engine().cloned() else {
+            report("Horizon Night: cannot launch, no engines discovered");
+            return RESOURCES;
+        };
+        if !engine.is_ready() {
+            report(&format!(
+                "Horizon Night: engine {} not ready ({})",
+                engine.manifest.id,
+                engine.status_detail()
+            ));
+            return RESOURCES;
+        }
+        let (prof_name, prof_id, online_id) = self.active_profile();
+        let launcher_rel = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";
+        let c_root = CString::new(self.base.to_string_lossy().as_ref()).unwrap();
+        let c_ver = CString::new(engine.manifest.minecraft_version.as_str()).unwrap();
+        let c_eng = CString::new(engine.engine_rpx_rel.as_str()).unwrap();
+        let c_lch = CString::new(launcher_rel).unwrap();
+        let c_pn = CString::new(prof_name.as_str()).unwrap();
+        let c_pi = CString::new(prof_id.as_str()).unwrap();
+        let c_inst = CString::new(self.prefs.instance.as_str()).unwrap();
+        let c_world = self
+            .selected_world
+            .as_deref()
+            .and_then(|w| CString::new(w).ok());
+        let c_token = online_id
+            .as_ref()
+            .and_then(|id| CString::new(id.access_token()).ok());
+
+        let w_rc = unsafe {
+            horizon_wiiu_write_launch_ticket(
+                c_root.as_ptr(),
+                c_ver.as_ptr(),
+                c_eng.as_ptr(),
+                c_lch.as_ptr(),
+                c_pn.as_ptr(),
+                c_pi.as_ptr(),
+                c_inst.as_ptr(),
+                c_world.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                std::ptr::null(),
+                c_token.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            )
+        };
+        if w_rc != 0 {
+            return FAILED;
+        }
+        let rc = unsafe { horizon_wiiu_aroma_launch_rpx(c_eng.as_ptr()) };
+        if rc == 0 {
+            report(&format!(
+                "Horizon Night: Aroma chain-load initiated -> {}",
+                engine.engine_rpx_rel
+            ));
+            return RETURNED;
+        }
+        self.status_note = format!(
+            "Ticket ready for {} (boot engine RPX directly in Cemu).",
+            engine.manifest.display_name
+        );
+        RETURNED
+    }
+}
+
+fn state() -> &'static Mutex<NightLauncherState> {
+    static STATE: OnceLock<Mutex<NightLauncherState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(NightLauncherState::new(PathBuf::from(app_root()))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn horizon_night_local(
+    output: *mut LocalMenu,
+    command: u8,
+    index: u8,
+    input: *const u8,
+    len: usize,
+) {
+    if output.is_null() || input.is_null() || len > 1024 {
+        return;
+    }
+    let Ok(text) = std::str::from_utf8(std::slice::from_raw_parts(input, len)) else {
+        return;
+    };
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    guard.handle_command(command, index, text);
+    guard.fill_menu(&mut *output);
+}
+
+#[no_mangle]
+pub extern "C" fn horizon_hosted_game_run() -> i32 {
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    guard.launch_selected()
+}
+
+#[no_mangle]
+pub extern "C" fn horizon_night_mcp_tick(_on_home: bool) -> bool {
+    false
+}

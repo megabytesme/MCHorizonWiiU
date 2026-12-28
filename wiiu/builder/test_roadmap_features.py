@@ -33,6 +33,18 @@ class BootSplashTests(unittest.TestCase):
             args = native.boot_splash_args(Path(tmp))
             self.assertEqual(args, ["--author=MCHorizonPorts"])
 
+    def test_boot_splash_generator_and_night_engine_contract_are_version_agnostic(self) -> None:
+        gen_src = (ROOT / "tools" / "generate_boot_assets.py").read_text(encoding="utf-8")
+        for forbidden in ("Unified Launcher", "26.3", "26.4.1"):
+            self.assertNotIn(forbidden, gen_src)
+        reg_src = (ROOT / "wiiu" / "night_launcher" / "src" / "engine_registry.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("ENGINE_CONTRACT_VERSION: u32 = 1", reg_src)
+        self.assertIn("engine.json", reg_src)
+        for forbidden in ('"26.3"', '"26.4.1"'):
+            self.assertNotIn(forbidden, reg_src)
+
 
 class NativeModBuilderTests(unittest.TestCase):
     def _make_hmod(self, path: Path, mod_id: str = "sample_native", kind: str = "native-mod") -> Path:
