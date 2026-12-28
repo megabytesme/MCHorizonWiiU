@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "platform": "wiiu",
+  "launcher": {
+    "version": "0.4.0",
+    "abi_version": 1,
+    "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/launcher-v0.4.0/HorizonWiiU.wuhb",
+    "sha256": "12773e16ddd64a80d0b60bf9a30227168a03a51a913a72ddfe94de5bce76c441"
+  },
+  "engines": [
+    {
+      "id": "26.4.1",
+      "display_name": "Minecraft 26.4.1",
+      "channel": "latest",
+      "default": true,
+      "minecraft_version": "26.4.1",
+      "protocol_version": 779,
+      "data_version": 5141,
+      "horizon_commit": "02ad9d395e",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.4.1.rpx",
+      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1/horizon-engine-26.4.1.rpx",
+      "sha256": "7506804388f426d81047f2734d5a6e2f6c70834cee6907a80a2afa4287ba7729",
+      "size_bytes": 42176449,
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    },
+    {
+      "id": "26.3",
+      "display_name": "Minecraft 26.3 (Mod Ecosystem)",
+      "channel": "legacy-mods",
+      "default": false,
+      "minecraft_version": "26.3",
+      "protocol_version": 777,
+      "data_version": 5023,
+      "horizon_commit": "c666da0ce8",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.3.rpx",
+      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3/horizon-engine-26.3.rpx",
+      "sha256": "5feedbd2985c77501400a6544cb6fdf0f68fe65a47e99bb41f7cbde61af514f4",
+      "size_bytes": 40503338,
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    }
+  ]
+}

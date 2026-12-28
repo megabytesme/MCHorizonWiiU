@@ -1,6 +1,6 @@
 [package]
 name = "horizon-wiiu-night-launcher"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
 publish = false
 
@@ -17,7 +17,11 @@ horizon-client-platform = { path = "../../crates/horizon-client-platform", featu
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+wasmtime = { version = "50", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "pulley"] }
 zeroize = "1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [workspace]
 
@@ -28,3 +32,6 @@ codegen-units = 1
 
 [patch.crates-io]
 getrandom = { path = "../../third_party/getrandom-0.4.4" }
+target-lexicon = { path = "../../third_party/target-lexicon-0.13.6" }
+wasmtime-internal-cranelift = { path = "../../third_party/wasmtime-internal-cranelift-50.0.4" }
+wasmtime = { path = "../../third_party/wasmtime-50.0.4" }

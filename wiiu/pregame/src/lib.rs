@@ -27,3 +27,6 @@ pub const ACCEPT: u32 = 4;
 pub const BACK: u32 = 8;
 pub const LEFT: u32 = 16;
 pub const RIGHT: u32 = 32;
+pub const ZL: u32 = 64;
+pub const ZR: u32 = 128;
+pub const BUTTON_Y: u32 = 256;

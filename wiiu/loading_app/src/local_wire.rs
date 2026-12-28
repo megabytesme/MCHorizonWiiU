@@ -25,6 +25,10 @@ pub const TEXT_UNAVAILABLE: u8 = 11;
 pub const TICK: u8 = 12;
 pub const SHUTDOWN: u8 = 13;
 pub const OPEN_AGENT: u8 = 14;
+pub const CYCLE_ENGINE_PREV: u8 = 15;
+pub const CYCLE_ENGINE_NEXT: u8 = 16;
+pub const OPEN_MODS: u8 = 17;
+pub const HOME_CTA: u8 = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
@@ -71,6 +75,10 @@ pub struct LocalMenu {
     pub description: Text<100>,
     pub profile: Text<28>,
     pub play_detail: Text<52>,
+    pub play_cta: Text<24>,
+    pub engine_pill: Text<36>,
+    pub worlds_summary: Text<32>,
+    pub mods_summary: Text<32>,
     pub rows: [LocalRow; ROWS],
     pub count: u8,
     pub mode: u8,

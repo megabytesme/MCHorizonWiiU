@@ -180,7 +180,10 @@ static uint32_t map_buttons(uint32_t buttons)
           (buttons & VPAD_BUTTON_A ? 4 : 0) |
           (buttons & VPAD_BUTTON_B ? 8 : 0) |
           (buttons & VPAD_BUTTON_LEFT ? 16 : 0) |
-          (buttons & VPAD_BUTTON_RIGHT ? 32 : 0);
+          (buttons & VPAD_BUTTON_RIGHT ? 32 : 0) |
+          (buttons & VPAD_BUTTON_ZL ? 64 : 0) |
+          (buttons & VPAD_BUTTON_ZR ? 128 : 0) |
+          (buttons & VPAD_BUTTON_Y ? 256 : 0);
 }
 
 int32_t shell_poll_input(LauncherSample *samples)

@@ -28,6 +28,7 @@ pub enum Action {
     Play,
     Profiles,
     Library,
+    Mods,
     Versions,
     Settings,
     AgentControl,
@@ -231,7 +232,13 @@ impl View {
     }
 
     pub fn footer(self) -> &'static str {
-        if self.settings.swap_buttons {
+        if self.page == Page::Home && self.local.is_some() {
+            if self.settings.swap_buttons {
+                "ZL/ZR Engine   Y Picker   B Select"
+            } else {
+                "ZL/ZR Engine   Y Picker   A Select"
+            }
+        } else if self.settings.swap_buttons {
             "D-pad Move    B Select    A Back"
         } else {
             "D-pad Move    A Select    B Back"
@@ -267,17 +274,32 @@ impl View {
             Play if self.resources == ResourceSelection::BuiltInDemo => {
                 ("Start demo", "Built-in fixture", Available)
             }
-            Play => (
-                "Start Game",
-                self.local
+            Play => {
+                let cta = self
+                    .local
                     .as_ref()
-                    .map_or(self.resources.label(), |menu| menu.play_detail.as_str()),
-                if self.resources == ResourceSelection::Unavailable {
+                    .map(|m| m.play_cta.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("[A] PLAY");
+                let state = if self.local.is_some() {
+                    if cta == "Update Launcher" {
+                        Disabled
+                    } else {
+                        Available
+                    }
+                } else if self.resources == ResourceSelection::Unavailable {
                     Disabled
                 } else {
                     Available
-                },
-            ),
+                };
+                (
+                    cta,
+                    self.local
+                        .as_ref()
+                        .map_or(self.resources.label(), |menu| menu.play_detail.as_str()),
+                    state,
+                )
+            }
             Profiles => (
                 "Profiles",
                 self.local
@@ -285,10 +307,33 @@ impl View {
                     .map_or(self.profile.name(), |m| m.profile.as_str()),
                 Available,
             ),
-            Library => ("Worlds & servers", "Select a launch target", Available),
-            Versions if self.local.is_some() => {
-                ("Version & resources", "Installations and About", Available)
-            }
+            Library => (
+                "Worlds & servers",
+                self.local
+                    .as_ref()
+                    .map(|m| m.worlds_summary.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Select a launch target"),
+                Available,
+            ),
+            Mods => (
+                "Mods",
+                self.local
+                    .as_ref()
+                    .map(|m| m.mods_summary.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Browse & install .hmod"),
+                Available,
+            ),
+            Versions if self.local.is_some() => (
+                self.local
+                    .as_ref()
+                    .map(|m| m.engine_pill.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("[ZL] < Minecraft 26.4.1 > [ZR]"),
+                "[Y] Engine Picker",
+                Available,
+            ),
             Versions => ("Version & resources", env!("CARGO_PKG_VERSION"), Available),
             Settings => ("Settings", "Controller and touch", Available),
             #[cfg(horizon_wiiu_native_mcp)]
@@ -356,10 +401,11 @@ impl View {
         use Action::*;
         match page {
             Page::Home if self.local.is_some() => &[
+                Versions,
                 Play,
                 Profiles,
                 Library,
-                Versions,
+                Mods,
                 Settings,
                 AgentControl,
                 Quit,
@@ -621,6 +667,20 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
                 _ => {}
             }
         }
+        if self.view.page == Page::Home && self.view.local.is_some() {
+            if pressed & crate::ZL != 0 {
+                self.local_intent = Some((local_wire::CYCLE_ENGINE_PREV, 0));
+                return;
+            }
+            if pressed & crate::ZR != 0 {
+                self.local_intent = Some((local_wire::CYCLE_ENGINE_NEXT, 0));
+                return;
+            }
+            if pressed & crate::BUTTON_Y != 0 {
+                self.dispatch(Action::Versions);
+                return;
+            }
+        }
         match pressed & (UP | DOWN) {
             UP => self.move_focus(false),
             DOWN => self.move_focus(true),
@@ -691,17 +751,21 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
         }
         use Action::*;
         match action {
-            Profiles | Library | Versions | Settings if self.view.local.is_some() => {
+            Profiles | Library | Mods | Versions | Settings if self.view.local.is_some() => {
                 self.local_return = Some(action);
                 let kind = match action {
                     Profiles => local_wire::OPEN_PROFILES,
                     Library => local_wire::OPEN_LIBRARY,
+                    Mods => local_wire::OPEN_MODS,
                     Versions => local_wire::OPEN_VERSIONS,
                     _ => local_wire::OPEN_SETTINGS,
                 };
                 self.local_intent = Some((kind, 0));
             }
             Local(index) => self.local_intent = Some((local_wire::ACTIVATE, index)),
+            Play if self.view.local.is_some_and(|m| m.ready == 0) => {
+                self.local_intent = Some((local_wire::HOME_CTA, 0));
+            }
             Play | TestStartupError => {
                 let mode = if action == Play {
                     StartMode::Normal
@@ -762,7 +826,7 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
                 }
             }
             DismissError => self.show(Page::Home, None),
-            Library | DemoResources | GameResources | PairAgent | MicrosoftSignIn => {}
+            Library | Mods | DemoResources | GameResources | PairAgent | MicrosoftSignIn => {}
         }
     }
 

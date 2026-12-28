@@ -16,6 +16,8 @@ mod night_store;
 #[path = "../../loading_app/src/night_online.rs"]
 mod night_online;
 mod engine_registry;
+mod hub;
+mod wasm_precompile;
 
 mod mcp {
     pub fn launcher_allowed() -> bool {
@@ -169,6 +171,7 @@ enum Page {
     Profiles,
     Microsoft,
     Versions,
+    Mods,
     Library,
     Worlds,
     Servers,
@@ -190,6 +193,8 @@ struct NightLauncherState {
     prefs: Preferences,
     online: Online,
     engines: Vec<DiscoveredEngine>,
+    catalog: Option<hub::ReleasesCatalog>,
+    catalog_mods: Vec<hub::CatalogModEntry>,
     selected_engine: usize,
     worlds: Vec<String>,
     selected_world: Option<String>,
@@ -210,6 +215,8 @@ impl NightLauncherState {
             prefs,
             online,
             engines: Vec::new(),
+            catalog: None,
+            catalog_mods: Vec::new(),
             selected_engine: 0,
             worlds: Vec::new(),
             selected_world: None,
@@ -218,6 +225,7 @@ impl NightLauncherState {
             status_note: String::new(),
             mcp_service: None,
         };
+        state.catalog = hub::fetch_releases_catalog(&state.base);
         state.refresh_engines();
         state.refresh_worlds();
         state.try_start_mcp();
@@ -235,7 +243,67 @@ impl NightLauncherState {
     }
 
     fn refresh_engines(&mut self) {
-        self.engines = discover_engines(&self.base);
+        let mut engines = discover_engines(&self.base);
+        // Merge catalog entries from releases-v1.json so uninstalled versions can be selected & downloaded.
+        if let Some(cat) = &self.catalog {
+            for entry in &cat.engines {
+                if !engines.iter().any(|e| e.manifest.id == entry.id) {
+                    let resources_rel = format!(".local/horizon-client/{}", entry.minecraft_version);
+                    let resources_dir = self.base.join(&resources_rel);
+                    let has_data = resources_dir.join("horizon-data.bin").is_file()
+                        || resources_dir.join("horizon-resources.json").is_file();
+                    let engine_rpx_path = self
+                        .base
+                        .join("engines")
+                        .join(&entry.id)
+                        .join(entry.effective_entrypoint());
+                    engines.push(DiscoveredEngine {
+                        manifest: engine_registry::EngineManifest {
+                            contract_version: engine_registry::ENGINE_CONTRACT_VERSION,
+                            launcher_abi_min: entry.launcher_abi_min,
+                            launcher_abi_max: entry.launcher_abi_max,
+                            id: entry.id.clone(),
+                            display_name: entry.display_name.clone(),
+                            channel: entry.channel.clone(),
+                            minecraft_version: entry.minecraft_version.clone(),
+                            protocol_version: entry.protocol_version,
+                            data_version: entry.data_version,
+                            horizon_commit: entry.horizon_commit.clone(),
+                            resource_schema: entry.resource_schema,
+                            archive_format: entry.archive_format.clone(),
+                            entrypoint: entry.effective_entrypoint(),
+                            sha256: if entry.sha256.is_empty() {
+                                None
+                            } else {
+                                Some(entry.sha256.clone())
+                            },
+                            resources_rel_path: Some(resources_rel),
+                            capabilities: entry.capabilities.clone(),
+                            supports_content_mods: None,
+                            supports_wasm_mods: None,
+                        },
+                        engine_rpx_rel: format!(
+                            "wiiu/apps/HorizonWiiU/engines/{}/{}",
+                            entry.id,
+                            entry.effective_entrypoint()
+                        ),
+                        engine_rpx_path,
+                        resources_dir,
+                        engine_bytes: 0,
+                        data_bytes: 0,
+                        has_engine: false,
+                        has_data,
+                        abi_compatible: entry.abi_compatible(),
+                    });
+                }
+            }
+        }
+        engines.sort_by(|a, b| {
+            engine_registry::parse_version_key(&b.manifest.minecraft_version)
+                .cmp(&engine_registry::parse_version_key(&a.manifest.minecraft_version))
+                .then_with(|| a.manifest.id.cmp(&b.manifest.id))
+        });
+        self.engines = engines;
         report(&format!(
             "Horizon Night: discovered {} engine(s) under {}/engines",
             self.engines.len(),
@@ -243,12 +311,28 @@ impl NightLauncherState {
         ));
         for (i, e) in self.engines.iter().enumerate() {
             report(&format!(
-                "Horizon Night:   [{i}] id={} ver={} rpx={} data={}",
-                e.manifest.id, e.manifest.minecraft_version, e.has_engine, e.has_data
+                "Horizon Night:   [{i}] id={} ver={} rpx={} data={} abi_ok={}",
+                e.manifest.id,
+                e.manifest.minecraft_version,
+                e.has_engine,
+                e.has_data,
+                e.abi_compatible
             ));
         }
         if let Some(saved) = read_selected_engine(&self.base) {
             if let Some(idx) = self.engines.iter().position(|e| e.manifest.id == saved) {
+                self.selected_engine = idx;
+                return;
+            }
+        }
+        // Default to catalog's default engine (26.4.1) if present, else first ready engine.
+        if let Some(default_id) = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.engines.iter().find(|e| e.default))
+            .map(|e| e.id.as_str())
+        {
+            if let Some(idx) = self.engines.iter().position(|e| e.manifest.id == default_id) {
                 self.selected_engine = idx;
                 return;
             }
@@ -258,6 +342,24 @@ impl NightLauncherState {
             .iter()
             .position(DiscoveredEngine::is_ready)
             .unwrap_or(0);
+    }
+
+    fn installed_mod_count(&self, engine_id: &str) -> usize {
+        let dir = self.base.join("mods").join(engine_id);
+        fs::read_dir(dir)
+            .ok()
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| {
+                        e.path()
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("hmod"))
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
     }
 
     fn refresh_worlds(&mut self) {
@@ -307,6 +409,30 @@ impl NightLauncherState {
 
         if let Some(engine) = self.active_engine() {
             out.ready = u8::from(engine.is_ready());
+            out.engine_pill = Text::new(&format!(
+                "[ZL] < Minecraft {} > [ZR]",
+                engine.manifest.minecraft_version
+            ));
+            let cta = if !engine.abi_compatible {
+                "Update Launcher"
+            } else if !engine.has_engine {
+                "[A] Download Engine"
+            } else if !engine.has_data {
+                "[A] Prepare Assets"
+            } else {
+                "[A] PLAY"
+            };
+            out.play_cta = Text::new(cta);
+            let mod_count = self.installed_mod_count(&engine.manifest.id);
+            out.worlds_summary = Text::new(&format!(
+                "{} worlds ({})",
+                self.worlds.len(),
+                engine.manifest.minecraft_version
+            ));
+            out.mods_summary = Text::new(&format!(
+                "{mod_count} mods ({})",
+                engine.manifest.minecraft_version
+            ));
             let target_suffix = self
                 .selected_world
                 .as_deref()
@@ -318,6 +444,10 @@ impl NightLauncherState {
             ));
         } else {
             out.ready = 0;
+            out.engine_pill = Text::new("[ZL] < No Engine > [ZR]");
+            out.play_cta = Text::new("[A] Download Engine");
+            out.worlds_summary = Text::new(&format!("{} worlds", self.worlds.len()));
+            out.mods_summary = Text::new("0 mods");
             out.play_detail = Text::new("No engines found in engines/");
         }
 
@@ -359,27 +489,65 @@ impl NightLauncherState {
                 }
             }
             Page::Versions => {
-                out.title = Text::new("Version & resources");
+                out.title = Text::new("Engine Picker & Updates");
                 out.description =
-                    Text::new("Discovered engines from engines/*/engine.json.");
-                for (i, e) in self.engines.iter().take(ROWS - 1).enumerate() {
-                    let st = if i == self.selected_engine {
-                        SELECTED
-                    } else if e.has_engine {
-                        ACTIVE
-                    } else {
+                    Text::new("Select an installed engine or download one from releases-v1.json.");
+                for (i, e) in self.engines.iter().take(ROWS - 2).enumerate() {
+                    let st = if !e.abi_compatible {
                         DISABLED
+                    } else if i == self.selected_engine {
+                        SELECTED
+                    } else {
+                        ACTIVE
                     };
-                    push_row(&e.manifest.display_name, &e.status_detail(), st);
+                    let detail = if !e.abi_compatible {
+                        "Launcher Update Required".to_owned()
+                    } else if e.has_engine {
+                        e.status_detail()
+                    } else {
+                        "Tap [A] to Download".to_owned()
+                    };
+                    push_row(&e.manifest.display_name, &detail, st);
                 }
-                if self.engines.is_empty() {
+                if let Some(cat) = &self.catalog {
+                    let label = if cat.launcher.version != hub::LAUNCHER_VERSION {
+                        format!("Update Horizon Night to v{}", cat.launcher.version)
+                    } else {
+                        format!("Horizon Night v{} (Up to date)", hub::LAUNCHER_VERSION)
+                    };
+                    push_row(&label, "Check releases-v1.json", ACTIVE);
+                } else {
+                    push_row("Check for updates", "Fetch releases-v1.json", ACTIVE);
+                }
+                push_row("About Horizon Wii U", "Engine contract v1", ACTIVE);
+            }
+            Page::Mods => {
+                let ver = self
+                    .active_engine()
+                    .map(|e| e.manifest.minecraft_version.as_str())
+                    .unwrap_or("26.4.1");
+                out.title = Text::new("Mods Browser");
+                out.description = Text::new(&format!(
+                    "horizon-mods compatible with Minecraft {ver} (mods/{ver}/)."
+                ));
+                for m in self.catalog_mods.iter().take(ROWS - 2) {
+                    let st = if m.installed { SELECTED } else { ACTIVE };
+                    let detail = if m.installed {
+                        format!("Installed ({})", m.kind)
+                    } else {
+                        format!("{} v{} - [A] Install", m.kind, m.version)
+                    };
+                    push_row(&m.name, &detail, st);
+                }
+                if self.catalog_mods.is_empty() {
                     push_row(
-                        "No engines discovered",
-                        "Drop engines/<id>/engine.json + .rpx",
+                        "No catalog mods loaded",
+                        "Press Refresh Mods to fetch horizon-mods",
                         DISABLED,
                     );
                 }
-                push_row("About Horizon Wii U", "Horizon Night launcher", ACTIVE);
+                push_row("Refresh Mods", "Fetch horizon-rust/horizon-mods", ACTIVE);
+                push_row("Back", "", ACTIVE);
             }
             Page::Profiles => {
                 out.title = Text::new("Profiles");
@@ -531,6 +699,42 @@ impl NightLauncherState {
                 self.refresh_engines();
                 self.page = Page::Versions;
             }
+            OPEN_MODS => {
+                if let Some(eng) = self.active_engine().cloned() {
+                    self.catalog_mods = hub::fetch_compatible_mods(
+                        &self.base,
+                        &eng.manifest.id,
+                        &eng.manifest.horizon_commit,
+                        &eng.manifest.capabilities,
+                    );
+                }
+                self.page = Page::Mods;
+            }
+            CYCLE_ENGINE_PREV => {
+                if !self.engines.is_empty() {
+                    self.selected_engine = if self.selected_engine == 0 {
+                        self.engines.len() - 1
+                    } else {
+                        self.selected_engine - 1
+                    };
+                    if let Some(e) = self.active_engine() {
+                        let _ = write_selected_engine(&self.base, &e.manifest.id);
+                        self.status_note = format!("Selected {}.", e.manifest.display_name);
+                    }
+                }
+            }
+            CYCLE_ENGINE_NEXT => {
+                if !self.engines.is_empty() {
+                    self.selected_engine = (self.selected_engine + 1) % self.engines.len();
+                    if let Some(e) = self.active_engine() {
+                        let _ = write_selected_engine(&self.base, &e.manifest.id);
+                        self.status_note = format!("Selected {}.", e.manifest.display_name);
+                    }
+                }
+            }
+            HOME_CTA => {
+                self.handle_home_cta();
+            }
             OPEN_SETTINGS => self.page = Page::Settings,
             OPEN_AGENT => self.page = Page::AgentControl,
             BACK => {
@@ -582,18 +786,76 @@ impl NightLauncherState {
     fn activate(&mut self, idx: usize) {
         match self.page {
             Page::Versions => {
-                let shown = self.engines.len().min(ROWS - 1);
+                let shown = self.engines.len().min(ROWS - 2);
                 if idx < shown {
-                    if self.engines[idx].has_engine {
+                    let chosen = self.engines[idx].clone();
+                    if !chosen.abi_compatible {
+                        self.status_note = "Launcher Update Required for this engine.".to_owned();
+                    } else if chosen.has_engine {
                         self.selected_engine = idx;
-                        let id = self.engines[idx].manifest.id.clone();
-                        let name = self.engines[idx].manifest.display_name.clone();
-                        let _ = write_selected_engine(&self.base, &id);
-                        self.status_note = format!("Selected {name}.");
+                        let _ = write_selected_engine(&self.base, &chosen.manifest.id);
+                        self.status_note = format!("Selected {}.", chosen.manifest.display_name);
+                        self.page = Page::Home;
+                    } else if let Some(cat_entry) = self
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.engines.iter().find(|e| e.id == chosen.manifest.id))
+                        .cloned()
+                    {
+                        self.status_note = match hub::download_engine_from_catalog(&self.base, &cat_entry) {
+                            Ok(msg) => {
+                                self.refresh_engines();
+                                let _ = write_selected_engine(&self.base, &cat_entry.id);
+                                msg
+                            }
+                            Err(err) => format!("Download failed: {err}"),
+                        };
                         self.page = Page::Home;
                     }
+                } else if idx == shown {
+                    self.catalog = hub::fetch_releases_catalog(&self.base);
+                    if let Some(cat) = self.catalog.clone() {
+                        if cat.launcher.version != hub::LAUNCHER_VERSION && !cat.launcher.download_url.is_empty() {
+                            self.status_note = match hub::download_launcher_update(&self.base, &cat.launcher) {
+                                Ok(msg) => msg,
+                                Err(e) => format!("Launcher update failed: {e}"),
+                            };
+                        } else {
+                            self.refresh_engines();
+                            self.status_note = format!("Catalog refreshed (v{} up to date).", hub::LAUNCHER_VERSION);
+                        }
+                    } else {
+                        self.status_note = "Offline: could not reach releases-v1.json.".to_owned();
+                    }
+                    self.page = Page::Home;
                 } else {
                     self.page = Page::About;
+                }
+            }
+            Page::Mods => {
+                let shown = self.catalog_mods.len().min(ROWS - 2);
+                if idx < shown {
+                    if let Some(eng) = self.active_engine().cloned() {
+                        let m = self.catalog_mods[idx].clone();
+                        self.status_note = match hub::install_mod_to_engine(&self.base, &eng.manifest.id, &m) {
+                            Ok(msg) => {
+                                self.catalog_mods[idx].installed = true;
+                                msg
+                            }
+                            Err(err) => format!("Mod install failed: {err}"),
+                        };
+                    }
+                } else if idx == shown {
+                    if let Some(eng) = self.active_engine().cloned() {
+                        self.catalog_mods = hub::fetch_compatible_mods(
+                            &self.base,
+                            &eng.manifest.id,
+                            &eng.manifest.horizon_commit,
+                            &eng.manifest.capabilities,
+                        );
+                    }
+                } else {
+                    self.page = Page::Home;
                 }
             }
             Page::Profiles => {
@@ -665,11 +927,59 @@ impl NightLauncherState {
         }
     }
 
+    fn handle_home_cta(&mut self) {
+        let Some(engine) = self.active_engine().cloned() else {
+            self.page = Page::Versions;
+            return;
+        };
+        if !engine.abi_compatible {
+            self.status_note = "Launcher Update Required for this engine.".to_owned();
+            return;
+        }
+        if !engine.has_engine {
+            if let Some(cat_entry) = self
+                .catalog
+                .as_ref()
+                .and_then(|c| c.engines.iter().find(|e| e.id == engine.manifest.id))
+                .cloned()
+            {
+                self.status_note = match hub::download_engine_from_catalog(&self.base, &cat_entry) {
+                    Ok(msg) => {
+                        self.refresh_engines();
+                        msg
+                    }
+                    Err(err) => format!("Engine download failed: {err}"),
+                };
+            } else {
+                self.status_note = "Engine not in catalog; drop engine.json + .rpx in engines/.".to_owned();
+            }
+            return;
+        }
+        if !engine.has_data {
+            if self.online.active().is_none() {
+                self.status_note = "Sign in with Microsoft (or copy PC-prepared horizon-data.bin) to prepare assets.".to_owned();
+                return;
+            }
+            self.status_note = match hub::prepare_assets_streaming(&self.base, &engine.manifest.minecraft_version) {
+                Ok(msg) => {
+                    self.refresh_engines();
+                    msg
+                }
+                Err(err) => format!("Asset preparation failed: {err}"),
+            };
+        }
+    }
+
     fn launch_selected(&mut self) -> i32 {
         let Some(engine) = self.active_engine().cloned() else {
             report("Horizon Night: cannot launch, no engines discovered");
             return RESOURCES;
         };
+        if !engine.abi_compatible {
+            self.status_note = "Launcher Update Required".to_owned();
+            report("Horizon Night: Launcher Update Required");
+            return RESOURCES;
+        }
         if !engine.is_ready() {
             report(&format!(
                 "Horizon Night: engine {} not ready ({})",
@@ -677,6 +987,19 @@ impl NightLauncherState {
                 engine.status_detail()
             ));
             return RESOURCES;
+        }
+        // Gate P3: Precompile any new/changed WASM .hmod payloads to cache/pulley32be/<sha256>.cwasm
+        let pre = wasm_precompile::precompile_engine_mods(&self.base, &engine.manifest.id);
+        report(&format!(
+            "Horizon Night pulley32be precompile ({}): scanned={} compiled={} cached={} errors={}",
+            engine.manifest.id,
+            pre.scanned,
+            pre.compiled,
+            pre.cached,
+            pre.errors.len()
+        ));
+        for err in &pre.errors {
+            report(&format!("Horizon Night pulley32be warn: {err}"));
         }
         let (prof_name, prof_id, online_id) = self.active_profile();
         let launcher_rel = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";

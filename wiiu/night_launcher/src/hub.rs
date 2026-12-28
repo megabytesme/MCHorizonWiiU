@@ -1,0 +1,561 @@
+//! Horizon Night Self-Sufficient Hub Services (Gates P2 & P4):
+//! - Startup `releases-v1.json` update checker & direct HTTPS engine/launcher downloader
+//!   with SHA-256 verification and CafeOS-safe unlink-before-rename.
+//! - On-device streaming `horizon-data.bin` (`HZDATA v2`) Mojang CDN asset preparer
+//!   (<= 64 MiB working RAM window, plus PC pre-prepared SD import fallback).
+//! - In-launcher `horizon-mods` catalog browser filtered by `horizon_commit` and
+//!   engine `capabilities`, downloading `.hmod` packages to `mods/<engine_id>/`.
+
+use crate::engine_registry::{
+    ENGINE_CONTRACT_VERSION, EngineCapabilities, EngineManifest, LAUNCHER_ABI, valid_id,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const RELEASES_URL: &str =
+    "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
+pub const LAUNCHER_VERSION: &str = "0.4.0";
+const MOJANG_MANIFEST_URL: &str =
+    "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const HORIZON_MODS_API_URL: &str =
+    "https://api.github.com/repos/horizon-rust/horizon-mods/contents/mods";
+const HORIZON_MODS_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/mods/";
+const HZDATA_MAGIC: &[u8; 8] = b"HZDATA\0\0";
+const HZDATA_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct LauncherRelease {
+    pub version: String,
+    pub abi_version: u32,
+    pub download_url: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogEngineEntry {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default = "default_channel")]
+    pub channel: String,
+    #[serde(default)]
+    pub default: bool,
+    pub minecraft_version: String,
+    #[serde(default)]
+    pub protocol_version: i32,
+    #[serde(default)]
+    pub data_version: i32,
+    #[serde(default)]
+    pub horizon_commit: String,
+    #[serde(default = "default_abi")]
+    pub launcher_abi_min: u32,
+    #[serde(default = "default_abi")]
+    pub launcher_abi_max: u32,
+    #[serde(default = "default_schema")]
+    pub resource_schema: u32,
+    #[serde(default = "default_archive")]
+    pub archive_format: String,
+    #[serde(default)]
+    pub entrypoint: String,
+    pub download_url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub capabilities: EngineCapabilities,
+}
+
+impl CatalogEngineEntry {
+    pub fn abi_compatible(&self) -> bool {
+        self.launcher_abi_min <= LAUNCHER_ABI && LAUNCHER_ABI <= self.launcher_abi_max
+    }
+
+    pub fn effective_entrypoint(&self) -> String {
+        if self.entrypoint.is_empty() {
+            format!("horizon-engine-{}.rpx", self.id)
+        } else {
+            self.entrypoint.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ReleasesCatalog {
+    pub schema_version: u32,
+    pub platform: String,
+    pub launcher: LauncherRelease,
+    pub engines: Vec<CatalogEngineEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatalogModEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub download_url: String,
+    pub sha256: String,
+    pub installed: bool,
+}
+
+fn default_channel() -> String {
+    "latest".to_owned()
+}
+fn default_abi() -> u32 {
+    LAUNCHER_ABI
+}
+fn default_schema() -> u32 {
+    7
+}
+fn default_archive() -> String {
+    "hzdata-v2".to_owned()
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(30))
+        .user_agent("HorizonNight-WiiU/0.4.0")
+        .build()
+}
+
+/// CafeOS-safe atomic replace: write to `.part`, verify SHA-256 (if non-empty),
+/// unlink destination, then rename `.part` -> destination.
+pub fn download_verified_cafe(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+) -> Result<(u64, String), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
+
+    let agent = http_agent();
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("HTTPS GET failed: {e}"))?;
+    let mut reader = resp.into_reader();
+    let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("download read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("write failed: {e}"))?;
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    out.flush().map_err(|e| format!("flush failed: {e}"))?;
+    drop(out);
+
+    let actual_sha = format!("{:x}", hasher.finalize());
+    if !expected_sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "SHA-256 mismatch (expected {}, got {actual_sha})",
+            expected_sha256
+        ));
+    }
+
+    let _ = fs::remove_file(dest);
+    fs::rename(&part, dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
+    Ok((total, actual_sha))
+}
+
+/// Fetches `releases-v1.json` over HTTPS with graceful fallback to local cache.
+pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
+    let cache_path = app_root.join("private").join("releases-v1.json");
+    let agent = http_agent();
+    if let Ok(resp) = agent.get(RELEASES_URL).call() {
+        if let Ok(body) = resp.into_string() {
+            if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
+                if cat.schema_version == 1 {
+                    let _ = fs::create_dir_all(app_root.join("private"));
+                    let _ = fs::write(&cache_path, &body);
+                    return Some(cat);
+                }
+            }
+        }
+    }
+    if let Ok(cached) = fs::read_to_string(&cache_path) {
+        if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&cached) {
+            if cat.schema_version == 1 {
+                return Some(cat);
+            }
+        }
+    }
+    None
+}
+
+/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` and writes `engine.json`.
+pub fn download_engine_from_catalog(
+    app_root: &Path,
+    entry: &CatalogEngineEntry,
+) -> Result<String, String> {
+    if !valid_id(&entry.id) {
+        return Err("invalid engine id".to_owned());
+    }
+    if !entry.abi_compatible() {
+        return Err("Launcher Update Required".to_owned());
+    }
+    let dir = app_root.join("engines").join(&entry.id);
+    let rpx_name = entry.effective_entrypoint();
+    let dest = dir.join(&rpx_name);
+    let (bytes, sha256) = download_verified_cafe(&entry.download_url, &dest, &entry.sha256)?;
+
+    let manifest = EngineManifest {
+        contract_version: ENGINE_CONTRACT_VERSION,
+        launcher_abi_min: entry.launcher_abi_min,
+        launcher_abi_max: entry.launcher_abi_max,
+        id: entry.id.clone(),
+        display_name: entry.display_name.clone(),
+        channel: entry.channel.clone(),
+        minecraft_version: entry.minecraft_version.clone(),
+        protocol_version: entry.protocol_version,
+        data_version: entry.data_version,
+        horizon_commit: entry.horizon_commit.clone(),
+        resource_schema: entry.resource_schema,
+        archive_format: entry.archive_format.clone(),
+        entrypoint: rpx_name,
+        sha256: Some(sha256),
+        resources_rel_path: Some(format!(".local/horizon-client/{}", entry.minecraft_version)),
+        capabilities: entry.capabilities.clone(),
+        supports_content_mods: None,
+        supports_wasm_mods: None,
+    };
+    let manifest_json =
+        serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
+    let manifest_path = dir.join("engine.json");
+    let manifest_part = dir.join("engine.json.part");
+    fs::write(&manifest_part, manifest_json).map_err(|e| format!("write engine.json: {e}"))?;
+    let _ = fs::remove_file(&manifest_path);
+    fs::rename(&manifest_part, &manifest_path).map_err(|e| format!("rename engine.json: {e}"))?;
+
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    Ok(format!("Installed {} ({mb:.1} MB)", entry.display_name))
+}
+
+/// Optional self-update of `HorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
+pub fn download_launcher_update(
+    app_root: &Path,
+    release: &LauncherRelease,
+) -> Result<String, String> {
+    let dest = app_root.join("HorizonWiiU.wuhb");
+    let (bytes, _) = download_verified_cafe(&release.download_url, &dest, &release.sha256)?;
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    Ok(format!(
+        "Updated Horizon Night to v{} ({mb:.1} MB). Restart to apply.",
+        release.version
+    ))
+}
+
+fn pad8(len: u64) -> u64 {
+    (len + 7) & !7
+}
+
+fn holds_hzdata_file(name: &str) -> bool {
+    (name.starts_with("data/") || name.starts_with("assets/") || name.starts_with("worldgen/structure/"))
+        && !name.ends_with(".ogg")
+}
+
+/// On-device streaming Mojang CDN asset preparer (`HZDATA v2` `horizon-data.bin` + `horizon-resources.json`).
+/// Keeps working RAM bounded well under 64 MiB by streaming `client.jar` to SD and packing
+/// entries sequentially into `horizon-data.bin`.
+pub fn prepare_assets_streaming(
+    app_root: &Path,
+    minecraft_version: &str,
+) -> Result<String, String> {
+    if !valid_id(minecraft_version) {
+        return Err("invalid minecraft version".to_owned());
+    }
+    let agent = http_agent();
+    let manifest_text = agent
+        .get(MOJANG_MANIFEST_URL)
+        .call()
+        .map_err(|e| format!("Mojang manifest fetch failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Mojang manifest read failed: {e}"))?;
+    let manifest_json: serde_json::Value =
+        serde_json::from_str(&manifest_text).map_err(|e| format!("parse manifest: {e}"))?;
+    let ver_url = manifest_json
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(minecraft_version))
+        })
+        .and_then(|v| v.get("url").and_then(|s| s.as_str()))
+        .ok_or_else(|| format!("Minecraft {minecraft_version} not found in Mojang manifest"))?;
+
+    let ver_text = agent
+        .get(ver_url)
+        .call()
+        .map_err(|e| format!("version json fetch failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("version json read failed: {e}"))?;
+    let ver_json: serde_json::Value =
+        serde_json::from_str(&ver_text).map_err(|e| format!("parse version json: {e}"))?;
+    let client_url = ver_json
+        .pointer("/downloads/client/url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing downloads.client.url".to_owned())?;
+    let client_sha1 = ver_json
+        .pointer("/downloads/client/sha1")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let resources_dir = app_root
+        .join(".local")
+        .join("horizon-client")
+        .join(minecraft_version);
+    fs::create_dir_all(&resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
+
+    let jar_path = resources_dir.join("client.jar.part");
+    let (_, client_sha256) = download_verified_cafe(client_url, &jar_path, "")?;
+
+    let resources_manifest = serde_json::json!({
+        "schema": 7,
+        "minecraft": minecraft_version,
+        "client_sha1": client_sha1,
+        "client_sha256": client_sha256,
+        "archive": "horizon-data.bin",
+        "archive_format": "hzdata-v2"
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&resources_manifest)
+        .map_err(|e| format!("serialize resources manifest: {e}"))?;
+
+    // Pass 1: collect sorted entry names and uncompressed sizes from client.jar.
+    let jar_file = File::open(&jar_path).map_err(|e| format!("open client.jar: {e}"))?;
+    let mut zip =
+        zip::ZipArchive::new(jar_file).map_err(|e| format!("open client.jar zip: {e}"))?;
+    let mut entries: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    for i in 0..zip.len() {
+        if let Ok(entry) = zip.by_index_raw(i) {
+            if let Ok(name_cow) = entry.name() {
+                let name = name_cow.into_owned();
+                if !entry.is_dir() && holds_hzdata_file(&name) {
+                    entries.insert(name, (i, entry.size()));
+                }
+            }
+        }
+    }
+
+    let root_bytes = b"portable";
+    let mut name_pool = Vec::<u8>::new();
+    let mut name_spans = Vec::<(u32, u32)>::with_capacity(entries.len());
+    for name in entries.keys() {
+        let off = name_pool.len() as u32;
+        name_pool.extend_from_slice(name.as_bytes());
+        name_spans.push((off, name.len() as u32));
+    }
+
+    let count = entries.len() as u32;
+    let header_size = 40u64;
+    let index_bytes = count as u64 * 24;
+    let payload_start = header_size
+        + pad8(root_bytes.len() as u64)
+        + pad8(manifest_bytes.len() as u64)
+        + index_bytes
+        + pad8(name_pool.len() as u64);
+
+    let data_part = resources_dir.join("horizon-data.bin.part");
+    let _ = fs::remove_file(&data_part);
+    let mut out = File::create(&data_part).map_err(|e| format!("create horizon-data.bin: {e}"))?;
+    out.seek(SeekFrom::Start(payload_start))
+        .map_err(|e| format!("seek payload: {e}"))?;
+
+    let mut table = Vec::<(u32, u32, u64, u64)>::with_capacity(entries.len());
+    let mut copy_buf = vec![0u8; 64 * 1024];
+    let mut cur_offset = payload_start;
+    for ((_, (zip_idx, _)), (name_off, name_len)) in entries.iter().zip(name_spans.iter()) {
+        let mut zentry = zip
+            .by_index(*zip_idx)
+            .map_err(|e| format!("read zip entry {zip_idx}: {e}"))?;
+        let mut written = 0u64;
+        loop {
+            let n = zentry
+                .read(&mut copy_buf)
+                .map_err(|e| format!("inflate entry: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&copy_buf[..n])
+                .map_err(|e| format!("write payload: {e}"))?;
+            written += n as u64;
+        }
+        table.push((*name_off, *name_len, cur_offset, written));
+        cur_offset += written;
+    }
+
+    // Write HZDATA v2 header + root + manifest + entries + name pool at offset 0.
+    out.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("seek header: {e}"))?;
+    out.write_all(HZDATA_MAGIC).map_err(|e| e.to_string())?;
+    out.write_all(&HZDATA_VERSION.to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    out.write_all(&count.to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    out.write_all(&(root_bytes.len() as u64).to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    out.write_all(&(manifest_bytes.len() as u64).to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    out.write_all(&(name_pool.len() as u64).to_le_bytes())
+        .map_err(|e| e.to_string())?;
+
+    let write_padded = |f: &mut File, bytes: &[u8]| -> std::io::Result<()> {
+        f.write_all(bytes)?;
+        let rem = (8 - (bytes.len() % 8)) % 8;
+        if rem > 0 {
+            f.write_all(&[0u8; 8][..rem])?;
+        }
+        Ok(())
+    };
+    write_padded(&mut out, root_bytes).map_err(|e| e.to_string())?;
+    write_padded(&mut out, &manifest_bytes).map_err(|e| e.to_string())?;
+    for (name_off, name_len, data_off, data_len) in &table {
+        out.write_all(&name_off.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out.write_all(&name_len.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out.write_all(&data_off.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out.write_all(&data_len.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    write_padded(&mut out, &name_pool).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    drop(zip);
+    let _ = fs::remove_file(&jar_path);
+
+    let data_dest = resources_dir.join("horizon-data.bin");
+    let _ = fs::remove_file(&data_dest);
+    fs::rename(&data_part, &data_dest).map_err(|e| format!("rename horizon-data.bin: {e}"))?;
+
+    let manifest_dest = resources_dir.join("horizon-resources.json");
+    let manifest_part = resources_dir.join("horizon-resources.json.part");
+    fs::write(&manifest_part, &manifest_bytes).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&manifest_dest);
+    fs::rename(&manifest_part, &manifest_dest).map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "Prepared {} ({} files in HZDATA v2)",
+        minecraft_version, count
+    ))
+}
+
+fn parse_toml_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let val = val.trim();
+                if val.len() >= 2 && val.starts_with('"') && val.ends_with('"') {
+                    return Some(&val[1..val.len() - 1]);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Fetches compatible mods from `horizon-rust/horizon-mods` filtered by `horizon_commit`
+/// and engine capabilities (`content_mods`, `wasm_mods`).
+pub fn fetch_compatible_mods(
+    app_root: &Path,
+    engine_id: &str,
+    horizon_commit: &str,
+    caps: &EngineCapabilities,
+) -> Vec<CatalogModEntry> {
+    let mut results = Vec::new();
+    let mods_dir = app_root.join("mods").join(engine_id);
+    let agent = http_agent();
+    let Ok(resp) = agent.get(HORIZON_MODS_API_URL).call() else {
+        return results;
+    };
+    let Ok(body) = resp.into_string() else {
+        return results;
+    };
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&body) else {
+        return results;
+    };
+    let commit_prefix = horizon_commit.get(..7).unwrap_or(horizon_commit);
+    for item in items.into_iter().take(24) {
+        let Some(fname) = item.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !fname.ends_with(".toml") || fname == "revoked.toml" {
+            continue;
+        }
+        let raw_url = format!("{HORIZON_MODS_RAW_BASE}{fname}");
+        let Ok(r) = agent.get(&raw_url).call() else {
+            continue;
+        };
+        let Ok(toml) = r.into_string() else {
+            continue;
+        };
+        if !commit_prefix.is_empty() && !toml.contains(commit_prefix) {
+            continue;
+        }
+        let kind = parse_toml_field(&toml, "kind").unwrap_or("content-mod");
+        let allowed = match kind {
+            "wasm-mod" | "wasm" => caps.wasm_mods,
+            "content-mod" | "content" | "datapack" | "resourcepack" => caps.content_mods,
+            _ => false,
+        };
+        if !allowed {
+            continue;
+        }
+        let id = fname.trim_end_matches(".toml").to_owned();
+        let name = parse_toml_field(&toml, "name").unwrap_or(&id).to_owned();
+        let version = parse_toml_field(&toml, "version").unwrap_or("latest").to_owned();
+        let Some(url) = parse_toml_field(&toml, "url")
+            .or_else(|| parse_toml_field(&toml, "download_url"))
+        else {
+            continue;
+        };
+        let sha256 = parse_toml_field(&toml, "sha256").unwrap_or("").to_owned();
+        let installed = mods_dir.join(format!("{id}.hmod")).is_file();
+        results.push(CatalogModEntry {
+            id,
+            name,
+            version,
+            kind: kind.to_owned(),
+            download_url: url.to_owned(),
+            sha256,
+            installed,
+        });
+    }
+    results
+}
+
+pub fn install_mod_to_engine(
+    app_root: &Path,
+    engine_id: &str,
+    entry: &CatalogModEntry,
+) -> Result<String, String> {
+    let dest: PathBuf = app_root
+        .join("mods")
+        .join(engine_id)
+        .join(format!("{}.hmod", entry.id));
+    let (bytes, _) = download_verified_cafe(&entry.download_url, &dest, &entry.sha256)?;
+    let kb = bytes / 1024;
+    Ok(format!("Installed {} ({kb} KB)", entry.name))
+}

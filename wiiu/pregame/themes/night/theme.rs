@@ -188,6 +188,33 @@ impl Layout {
 
     fn row_rect(self, view: View, index: usize) -> Rect {
         match view.page {
+            Page::Home if view.local.is_some() && index == 0 => {
+                // Engine Version Pill immediately to the left of [A] PLAY on Home dock.
+                if self.display == Display::Tv {
+                    Rect::new(self.inset, 294.0, 354.0, 76.0)
+                } else {
+                    Rect::new(self.inset, 215.0, 440.0, 76.0)
+                }
+            }
+            Page::Home if view.local.is_some() && index == 1 => {
+                // Primary contextual CTA ([A] PLAY / Download Engine / Prepare Assets) right of Pill.
+                if self.display == Display::Tv {
+                    Rect::new(self.inset + 370.0, 294.0, 290.0, 76.0)
+                } else {
+                    Rect::new(self.inset + 456.0, 215.0, 320.0, 76.0)
+                }
+            }
+            Page::Home if view.local.is_some() => {
+                let group = self.home_rows();
+                let list_count = view.rows().len().saturating_sub(2).max(1);
+                let step = group.h / list_count as f32;
+                Rect::new(
+                    group.x + 10.0,
+                    group.y + (index.saturating_sub(2) as f32) * step + 5.0,
+                    group.w - 20.0,
+                    step - 10.0,
+                )
+            }
             Page::Home if index == 0 => {
                 let y = if self.display == Display::Tv {
                     294.0
@@ -368,10 +395,12 @@ fn button(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool) {
     } else {
         23.0
     };
+    let max_w = (rect.w - offset - 18.0).max(40.0);
+    let px = (max_w / Font::Ui.advance(row.label, 1.0).max(1.0)).min(31.0);
     Font::Ui.draw(
         canvas,
-        [rect.x + offset, rect.y + rect.h / 2.0 + 10.0],
-        31.0,
+        [rect.x + offset, rect.y + rect.h / 2.0 + px * 0.32],
+        px,
         if enabled { INK } else { MUTED },
         row.label,
     );
@@ -520,9 +549,12 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32) 
         let focused = view.focused == Some(row.action);
         if matches!(view.page, Page::Loading | Page::Session | Page::Error)
             || row.action == Action::Play
+            || (view.page == Page::Home && view.local.is_some() && row.action == Action::Versions)
         {
             button(canvas, rect, row, focused);
-            if row.action == Action::Play || row.action == Action::SaveAndQuit {
+            if row.action == Action::SaveAndQuit
+                || (row.action == Action::Play && view.local.is_none())
+            {
                 let x = rect.x + rect.w + 22.0;
                 let right = if view.page == Page::Home && layout.display == Display::Tv {
                     layout.home_rows().x - 20.0

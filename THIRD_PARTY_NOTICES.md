@@ -1,5 +1,14 @@
 # Third-party notices
 
+## Horizon upstream licensing
+
+- **MCHorizonWiiU original code** (`wiiu/`, `tools/`, `docs/`) and pre-`59dff1a36bb` Horizon patches remain licensed under the **MIT License** (`LICENSE`).
+- **Horizon upstream commits from `fb1135c6020` (2026-11-15) onward** — including `26.3` (`c666da0ce8`) and `26.4.1` (`02ad9d395e`) — are licensed under **LGPL-3.0-or-later**. Canonical texts are included in `LICENSES/LGPL-3.0.txt` and `LICENSES/GPL-3.0.txt`.
+
+## Wasmtime & Pulley32BE (`third_party/wasmtime-50.0.4`, `third_party/wasmtime-internal-cranelift-50.0.4`, `third_party/target-lexicon-0.13.6`)
+
+`MCHorizonWiiU` uses [Wasmtime](https://github.com/bytecodealliance/wasmtime) 50.0.4 and `pulley-interpreter` (Bytecode Alliance) with minimal CafeOS overlays for 32-bit big-endian PowerPC (`pulley32be`). Wasmtime and `target-lexicon` are licensed under **Apache-2.0 WITH LLVM-exception**.
+
 ## ring Cafe patch
 
 `wiiu/ring/ring-0.17.14-cafe.patch` adapts the ISC-licensed `src/rand.rs`
