@@ -444,8 +444,7 @@ impl NightLauncherState {
                 if !engines.iter().any(|e| e.manifest.id == entry.id) {
                     let resources_rel = format!(".local/horizon-client/{}", entry.minecraft_version);
                     let resources_dir = self.base.join(&resources_rel);
-                    let has_data = resources_dir.join("horizon-data.bin").is_file()
-                        || resources_dir.join("horizon-resources.json").is_file();
+                    let has_data = resources_dir.join("registries.json").is_file();
                     let engine_rpx_path = self
                         .base
                         .join("engines")
@@ -1246,11 +1245,11 @@ impl NightLauncherState {
             return;
         }
         if !engine.has_data {
-            if self.online.active().is_none() {
-                self.status_note = "Sign in with Microsoft (or copy PC-prepared horizon-data.bin) to prepare assets.".to_owned();
-                return;
-            }
-            self.start_async_asset_prepare(engine.manifest.minecraft_version);
+            self.status_note = format!(
+                "Prepare {} resources with Horizon.Builder on PC and copy to sd:/wiiu/apps/MCHorizonWiiU/engines/{}/resources/.",
+                engine.manifest.minecraft_version, engine.manifest.id
+            );
+            return;
         }
     }
 

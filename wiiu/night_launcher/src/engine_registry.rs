@@ -234,10 +234,15 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
     let has_engine = engine_bytes > 0;
 
     let resources_dir = app_root.join(manifest.effective_resources_rel_path());
-    let data_bytes = file_size(&resources_dir.join("horizon-data.bin"))
-        .or_else(|| file_size(&resources_dir.join("horizon-resources.json")))
-        .unwrap_or(0);
-    let has_data = data_bytes > 0;
+    let registries_bytes = file_size(&resources_dir.join("registries.json")).unwrap_or(0);
+    let data_bytes = if registries_bytes > 0 {
+        file_size(&resources_dir.join("horizon-data.bin"))
+            .or_else(|| file_size(&resources_dir.join("horizon-resources.json")))
+            .unwrap_or(registries_bytes)
+    } else {
+        0
+    };
+    let has_data = registries_bytes > 0;
 
     Some(DiscoveredEngine {
         engine_rpx_rel: strip_sd_prefix(&engine_rpx_path),
