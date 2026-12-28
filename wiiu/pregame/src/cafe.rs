@@ -149,8 +149,9 @@ fn open_view() -> Option<FrameStorage> {
 
 // Optional LocalMenu command and reply bit shared with the Night engine's
 // hosted.rs. A frozen host ignores the command and never returns this bit.
+// Must NOT collide with local_wire::CYCLE_ENGINE_PREV (15)..HOME_CTA (18)!
 #[cfg(horizon_wiiu_native_mcp)]
-const POLL_AGENT_QUIT: u8 = 15;
+const POLL_AGENT_QUIT: u8 = 19;
 #[cfg(horizon_wiiu_native_mcp)]
 const AGENT_QUIT_REQUESTED: u8 = 8;
 
