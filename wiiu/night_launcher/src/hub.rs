@@ -151,6 +151,8 @@ pub struct CatalogModEntry {
     pub authors: String,
     pub license: String,
     pub tags: String,
+    pub icon_url: String,
+    pub screenshots: Vec<String>,
     pub download_url: String,
     pub sha256: String,
     pub installed: bool,
@@ -262,8 +264,8 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.4.1.rpx".to_owned(),
                 download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.4.1.rpx".to_owned(),
-                sha256: "37c5b325bcdf211b68520fc21bef818332ac675deeecf21610dea87469c18cf1".to_owned(),
-                size_bytes: 42183831,
+                sha256: "55e8a7c6b5f16a805775579c09293b3dbd504dd01a96bf530cd406a4e20b7b13".to_owned(),
+                size_bytes: 42182517,
                 capabilities: EngineCapabilities {
                     content_mods: true,
                     wasm_mods: true,
@@ -286,8 +288,8 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.3.rpx".to_owned(),
                 download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.3.rpx".to_owned(),
-                sha256: "ce435595c682ec8f8757e18c422785ef07f7a8d743c6aebe44fb26fb0a1bb8d7".to_owned(),
-                size_bytes: 40502924,
+                sha256: "07c611e1b173f55dfded4b0c9448f0554706dc41f2a23e6a0f010545030c0687".to_owned(),
+                size_bytes: 40501720,
                 capabilities: EngineCapabilities {
                     content_mods: true,
                     wasm_mods: true,
@@ -428,6 +430,7 @@ pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
 }
 
 /// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` with live progress.
+/// Refreshes live `releases-v1.json` first so a stale cached/builtin SHA-256 never fails verification.
 pub fn download_engine_with_progress(
     app_root: &Path,
     entry: &CatalogEngineEntry,
@@ -436,6 +439,21 @@ pub fn download_engine_with_progress(
     if !valid_id(&entry.id) {
         return Err("invalid engine id".to_owned());
     }
+    let mut live_entry = entry.clone();
+    if let Ok(resp) = http_agent().get(RELEASES_URL).call() {
+        if let Ok(body) = resp.into_string() {
+            if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
+                if cat.schema_version == 1 {
+                    let _ = fs::create_dir_all(app_root.join("private"));
+                    let _ = fs::write(app_root.join("private").join("releases-v1.json"), &body);
+                    if let Some(found) = cat.engines.into_iter().find(|e| e.id == entry.id) {
+                        live_entry = found;
+                    }
+                }
+            }
+        }
+    }
+    let entry = &live_entry;
     if !entry.abi_compatible() {
         return Err("Launcher Update Required".to_owned());
     }
@@ -676,7 +694,8 @@ pub fn prepare_assets_with_progress(
     let jar_path = resources_dir.join("client.jar");
     download_verified_cafe_progress(client_url, &jar_path, "", client_size, progress.clone())?;
 
-    // Phase 3: Extract assets/, data/, pack.png from client.jar, then registries.json last
+    // Phase 3: Extract assets/, data/, pack.png from client.jar, download real panorama faces,
+    // pack portable HZDATA v2 `horizon-data.bin`, then extract registries.json last.
     let count = extract_zip_to_dir(
         &jar_path,
         &resources_dir,
@@ -684,6 +703,15 @@ pub fn prepare_assets_with_progress(
         progress.as_ref(),
         "[3/3] Extracting Minecraft assets",
     )?;
+    download_panorama_from_asset_index(&agent, &resources_dir, progress.as_ref());
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("[3/3] Packing horizon-data.bin for {minecraft_version}...");
+            g.received = 0;
+            g.total = 0;
+        }
+    }
+    let _ = build_portable_horizon_data_bin(&resources_dir, progress.as_ref());
     extract_zip_to_dir(
         &oracle_zip,
         &resources_dir,
@@ -698,6 +726,199 @@ pub fn prepare_assets_with_progress(
     Ok(format!(
         "Minecraft {minecraft_version} assets ready ({count} files extracted)!"
     ))
+}
+
+fn download_panorama_from_asset_index(
+    agent: &ureq::Agent,
+    resources_dir: &Path,
+    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+) {
+    let idx_path = resources_dir.join("asset-index.json");
+    let Ok(text) = fs::read_to_string(&idx_path) else {
+        return;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(objects) = root.get("objects").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let bg_dir = resources_dir
+        .join("assets")
+        .join("minecraft")
+        .join("textures")
+        .join("gui")
+        .join("title")
+        .join("background");
+    let _ = fs::create_dir_all(&bg_dir);
+    let names = [
+        "panorama_0.png",
+        "panorama_1.png",
+        "panorama_2.png",
+        "panorama_3.png",
+        "panorama_4.png",
+        "panorama_5.png",
+        "panorama_overlay.png",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        let key = format!("minecraft/textures/gui/title/background/{name}");
+        let Some(hash) = objects
+            .get(&key)
+            .and_then(|o| o.get("hash"))
+            .and_then(|h| h.as_str())
+        else {
+            continue;
+        };
+        if hash.len() < 4 {
+            continue;
+        }
+        if let Some(p) = progress {
+            if let Ok(mut g) = p.lock() {
+                g.detail = format!("[3/3] Downloading title panorama ({}/7)...", i + 1);
+                g.received = (i + 1) as u64;
+                g.total = names.len() as u64;
+            }
+        }
+        let url = format!(
+            "https://resources.download.minecraft.net/{}/{hash}",
+            &hash[..2]
+        );
+        if let Ok(resp) = agent.get(&url).call() {
+            let mut bytes = Vec::new();
+            if resp.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                let out_path = bg_dir.join(name);
+                let part = out_path.with_extension("part");
+                if fs::write(&part, &bytes).is_ok() {
+                    let _ = fs::remove_file(&out_path);
+                    let _ = fs::rename(&part, &out_path);
+                }
+            }
+        }
+    }
+}
+
+fn collect_hzdata_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf, u64)>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(name_os) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        let rel = if prefix.is_empty() {
+            name_os
+        } else {
+            format!("{prefix}/{name_os}")
+        };
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                collect_hzdata_files(&path, &rel, out);
+            } else if meta.is_file() && holds_hzdata_file(&rel) {
+                out.push((rel, path, meta.len()));
+            }
+        }
+    }
+}
+
+fn build_portable_horizon_data_bin(
+    resources_dir: &Path,
+    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+) -> Result<(), String> {
+    let src_bytes = fs::read(resources_dir.join("horizon-resources.json"))
+        .map_err(|e| format!("read horizon-resources.json: {e}"))?;
+    let mut items: Vec<(String, PathBuf, u64)> = Vec::with_capacity(24000);
+    collect_hzdata_files(&resources_dir.join("assets"), "assets", &mut items);
+    collect_hzdata_files(&resources_dir.join("data"), "data", &mut items);
+    collect_hzdata_files(
+        &resources_dir.join("worldgen").join("structure"),
+        "worldgen/structure",
+        &mut items,
+    );
+    if items.is_empty() {
+        return Err("no files to pack into horizon-data.bin".to_owned());
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut pool = Vec::with_capacity(items.len() * 64);
+    for (rel, _, _) in &items {
+        pool.extend_from_slice(rel.as_bytes());
+    }
+
+    let root_tag = b"portable";
+    let root_len = root_tag.len() as u64;
+    let source_len = src_bytes.len() as u64;
+    let pool_len = pool.len() as u64;
+    let count = items.len() as u32;
+    let index_len = (count as u64) * 24;
+    let index_end = 40 + pad8(root_len) + pad8(source_len) + index_len + pad8(pool_len);
+
+    let out_path = resources_dir.join("horizon-data.bin");
+    let part_path = resources_dir.join("horizon-data.bin.part");
+    let _ = fs::remove_file(&part_path);
+    let mut out = File::create(&part_path).map_err(|e| format!("create horizon-data.bin: {e}"))?;
+
+    let mut hdr = [0u8; 40];
+    hdr[0..8].copy_from_slice(HZDATA_MAGIC);
+    hdr[8..12].copy_from_slice(&HZDATA_VERSION.to_le_bytes());
+    hdr[12..16].copy_from_slice(&count.to_le_bytes());
+    hdr[16..24].copy_from_slice(&root_len.to_le_bytes());
+    hdr[24..32].copy_from_slice(&source_len.to_le_bytes());
+    hdr[32..40].copy_from_slice(&pool_len.to_le_bytes());
+
+    let zeros = [0u8; 8];
+    out.write_all(&hdr).map_err(|e| e.to_string())?;
+    out.write_all(root_tag).map_err(|e| e.to_string())?;
+    out.write_all(&src_bytes).map_err(|e| e.to_string())?;
+    out.write_all(&zeros[..(pad8(source_len) - source_len) as usize])
+        .map_err(|e| e.to_string())?;
+
+    let mut entry_buf = vec![0u8; index_len as usize];
+    let mut name_off = 0u32;
+    let mut data_off = index_end;
+    for (i, (rel, _, fsz)) in items.iter().enumerate() {
+        let nlen = rel.len() as u32;
+        let e = &mut entry_buf[i * 24..(i + 1) * 24];
+        e[0..4].copy_from_slice(&name_off.to_le_bytes());
+        e[4..8].copy_from_slice(&nlen.to_le_bytes());
+        e[8..16].copy_from_slice(&data_off.to_le_bytes());
+        e[16..24].copy_from_slice(&fsz.to_le_bytes());
+        name_off += nlen;
+        data_off += *fsz;
+    }
+    out.write_all(&entry_buf).map_err(|e| e.to_string())?;
+    out.write_all(&pool).map_err(|e| e.to_string())?;
+    out.write_all(&zeros[..(pad8(pool_len) - pool_len) as usize])
+        .map_err(|e| e.to_string())?;
+
+    let mut io_buf = vec![0u8; 64 * 1024];
+    let total_items = items.len() as u64;
+    for (i, (_, path, fsz)) in items.iter().enumerate() {
+        if *fsz > 0 {
+            let mut hi = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+            loop {
+                let n = hi.read(&mut io_buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&io_buf[..n]).map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(p) = progress {
+            if (i + 1) % 400 == 0 || i + 1 == items.len() {
+                if let Ok(mut g) = p.lock() {
+                    g.detail = format!("[3/3] Packing horizon-data.bin ({}/{total_items})...", i + 1);
+                    g.received = (i + 1) as u64;
+                    g.total = total_items;
+                }
+            }
+        }
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    let _ = fs::remove_file(&out_path);
+    fs::rename(&part_path, &out_path).map_err(|e| format!("rename horizon-data.bin: {e}"))?;
+    Ok(())
 }
 
 fn parse_toml_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -810,6 +1031,21 @@ pub fn fetch_compatible_mods(
                     .join(" ")
             })
             .unwrap_or_default();
+        let icon_url = proj
+            .get("icon")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let screenshots = proj
+            .get("screenshots")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .take(4)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let installed = mods_dir.join(format!("{id}.hmod")).is_file();
         results.push(CatalogModEntry {
             id: id.to_owned(),
@@ -821,6 +1057,8 @@ pub fn fetch_compatible_mods(
             authors,
             license,
             tags,
+            icon_url,
+            screenshots,
             download_url: url.to_owned(),
             sha256: sha256.to_owned(),
             installed,

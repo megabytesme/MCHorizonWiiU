@@ -4,14 +4,23 @@ use crate::session::SessionStatus;
 
 const ATLAS_WIDTH: u32 = 512;
 const ATLAS_HEIGHT: u32 = 400;
-const W: f32 = ATLAS_WIDTH as f32;
-const H: f32 = ATLAS_HEIGHT as f32;
+const TEX_W: f32 = 1024.0;
+const TEX_H: f32 = 512.0;
 pub const ATLAS: Atlas = Atlas {
     width: ATLAS_WIDTH,
     height: ATLAS_HEIGHT,
     pixels: include_bytes!("night-atlas.rgba"),
-    white: [309.5 / W, 0.5 / H],
+    white: [309.5 / TEX_W, 0.5 / TEX_H],
 };
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MediaOverlay {
+    pub icon_mask: u8,
+    pub is_detail: u8,
+    pub has_screenshot: u8,
+    pub _pad: u8,
+}
 const GLYPHS: &[u8] = include_bytes!("night-fonts.bin");
 
 const PAGE: Color = Color::rgb(0x0e0b26);
@@ -27,7 +36,7 @@ const RAISED: Color = Color::rgb(0x231c4a);
 const WHITE: Color = Color::rgb(0xffffff);
 
 fn art(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::new(x / W, y / H, w / W, h / H)
+    Rect::new(x / TEX_W, y / TEX_H, w / TEX_W, h / TEX_H)
 }
 
 #[derive(Clone, Copy)]
@@ -301,7 +310,7 @@ fn rounded(canvas: &mut Canvas<'_>, rect: Rect, radius: f32, color: Color) {
     }
 }
 
-fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout) {
+fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout, media: MediaOverlay) {
     let x = layout.inset;
     canvas.texture(
         Rect::new(x, 39.0, 42.0, 42.0),
@@ -317,6 +326,13 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout) {
     } else {
         164.0
     };
+    let detail_icon = media.is_detail != 0 && (media.icon_mask & 1) != 0;
+    let detail_shot = media.is_detail != 0 && media.has_screenshot != 0;
+    if detail_icon {
+        let icon_rect = Rect::new(x, baseline - 52.0, 64.0, 64.0);
+        rounded(canvas, Rect::new(icon_rect.x - 2.0, icon_rect.y - 2.0, 68.0, 68.0), 8.0, FOCUS);
+        canvas.texture(icon_rect, art(512.0, 0.0, 64.0, 64.0), WHITE);
+    }
     let title_x = if view.page == Page::Error {
         rounded(
             canvas,
@@ -325,10 +341,17 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout) {
             DANGER,
         );
         x + 28.0
+    } else if detail_icon {
+        x + 78.0
     } else {
         x
     };
-    let size = if layout.display == Display::Tv {
+    let max_text_w = if detail_shot {
+        (layout.width() - 344.0).max(320.0)
+    } else {
+        layout.width()
+    };
+    let size: f32 = if layout.display == Display::Tv {
         69.0
     } else {
         64.0
@@ -340,7 +363,9 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout) {
         }
         _ => Font::Display,
     };
-    font.draw(canvas, [title_x, baseline], size, INK, view.title());
+    let title_max_w = (max_text_w - (title_x - x)).max(200.0);
+    let fitted_size = size.min(title_max_w / Font::Ui.advance(view.title(), 1.0).max(1.0));
+    font.draw(canvas, [title_x, baseline], fitted_size, INK, view.title());
     let desc_px: f32 = if layout.display == Display::Tv {
         28.0
     } else {
@@ -349,10 +374,21 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout) {
     Font::Ui.draw(
         canvas,
         [x, baseline + 40.0],
-        desc_px.min(layout.width() / Font::Ui.advance(view.description(), 1.0).max(1.0)),
+        desc_px.min(max_text_w / Font::Ui.advance(view.description(), 1.0).max(1.0)),
         SOFT,
         view.description(),
     );
+
+    if detail_shot {
+        let (shot_w, shot_h, shot_y) = if layout.display == Display::Tv {
+            (256.0, 144.0, 110.0)
+        } else {
+            (208.0, 117.0, 108.0)
+        };
+        let shot_x = layout.right - shot_w;
+        rounded(canvas, Rect::new(shot_x - 3.0, shot_y - 3.0, shot_w + 6.0, shot_h + 6.0), 10.0, FOCUS);
+        canvas.texture(Rect::new(shot_x, shot_y, shot_w, shot_h), art(512.0, 64.0, 320.0, 180.0), WHITE);
+    }
 
     if view.page == Page::Versions {
         Font::Mono.right(
@@ -421,7 +457,7 @@ fn icon_triangle(canvas: &mut Canvas<'_>, x: f32, y: f32) {
     }
 }
 
-fn list_row(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool) {
+fn list_row(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool, icon_slot: Option<u32>) {
     let selected = row.state == ActionState::Selected;
     if focused {
         rounded(canvas, rect, 11.0, FOCUS);
@@ -439,12 +475,25 @@ fn list_row(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool) {
     let label = if disabled { MUTED } else { INK };
     let baseline = rect.y + rect.h / 2.0 + 10.0;
     let marker_x = rect.x + rect.w - 32.0;
+    let icon_indent = if let Some(slot) = icon_slot {
+        let icon_sz = (rect.h - 10.0).clamp(28.0, 44.0);
+        let ix = rect.x + 12.0;
+        let iy = rect.y + (rect.h - icon_sz) / 2.0;
+        canvas.texture(
+            Rect::new(ix, iy, icon_sz, icon_sz),
+            art(512.0 + (slot as f32) * 64.0, 0.0, 64.0, 64.0),
+            WHITE,
+        );
+        icon_sz + 14.0
+    } else {
+        0.0
+    };
     let detail_width = Font::Mono.advance(row.detail, 21.0).min(rect.w * 0.57);
-    let label_width = rect.w - detail_width - 72.0;
+    let label_width = (rect.w - detail_width - 72.0 - icon_indent).max(80.0);
     let label_size = (label_width / Font::Ui.advance(row.label, 1.0).max(1.0)).min(29.0);
     Font::Ui.draw(
         canvas,
-        [rect.x + 17.0, baseline],
+        [rect.x + 17.0 + icon_indent, baseline],
         label_size,
         label,
         row.label,
@@ -510,7 +559,7 @@ fn loading(canvas: &mut Canvas<'_>, view: View, layout: Layout, frame: u32) {
     Font::Mono.draw_bytes(canvas, [x + w - 87.0, y + 38.0], 26.0, INK, shown);
 }
 
-pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32) {
+pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, media: MediaOverlay) {
     let layout = Layout::for_display(display);
     canvas.background = PAGE;
     canvas.texture(
@@ -518,7 +567,7 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32) 
         art(0.0, 0.0, 256.0, 144.0),
         WHITE,
     );
-    header(canvas, view, layout);
+    header(canvas, view, layout, media);
 
     let count = view.rows().len();
     let group = match view.page {
@@ -565,7 +614,16 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32) 
                 Font::Mono.draw(canvas, [x, rect.y + 46.0], size, SOFT, row.detail);
             }
         } else {
-            list_row(canvas, rect, row, focused);
+            let icon_slot = if view.page == Page::Local
+                && media.is_detail == 0
+                && index < 3
+                && (media.icon_mask & (1u8 << index)) != 0
+            {
+                Some(index as u32)
+            } else {
+                None
+            };
+            list_row(canvas, rect, row, focused, icon_slot);
             if index + 1 < count {
                 canvas.solid(
                     Rect::new(rect.x + 16.0, rect.y + rect.h + 4.0, rect.w - 32.0, 1.0),

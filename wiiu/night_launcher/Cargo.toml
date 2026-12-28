@@ -14,6 +14,7 @@ horizon-wiiu-security = { path = "../security" }
 horizon-wiiu-entropy = { path = "../entropy" }
 horizon-wiiu-fs = { path = "../fs" }
 horizon-client-platform = { path = "../../crates/horizon-client-platform", features = ["cafe"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

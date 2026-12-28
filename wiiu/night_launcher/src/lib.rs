@@ -17,6 +17,7 @@ mod night_store;
 mod night_online;
 mod engine_registry;
 mod hub;
+mod mod_media;
 mod wasm_precompile;
 
 mod mcp {
@@ -197,12 +198,14 @@ struct NightLauncherState {
     online: Online,
     engines: Vec<DiscoveredEngine>,
     catalog: Option<hub::ReleasesCatalog>,
+    catalog_bg: Arc<Mutex<Option<hub::ReleasesCatalog>>>,
     catalog_mods: Vec<hub::CatalogModEntry>,
     mods_page: usize,
     mods_search: String,
     selected_mod: Option<hub::CatalogModEntry>,
     mods_loading: Arc<Mutex<Option<Vec<hub::CatalogModEntry>>>>,
     mods_fetching: bool,
+    media: mod_media::ModMediaManager,
     progress: Arc<Mutex<hub::ProgressState>>,
     selected_engine: usize,
     worlds: Vec<String>,
@@ -219,19 +222,23 @@ impl NightLauncherState {
         let (store, prefs) = Store::open(base.clone());
         let provider = Provider::new(Some(MICROSOFT_CLIENT_ID));
         let online = Online::new(&base, provider);
+        let media = mod_media::ModMediaManager::new(&base);
+        let catalog_bg = Arc::new(Mutex::new(None));
         let mut state = Self {
-            base,
+            base: base.clone(),
             store,
             prefs,
             online,
             engines: Vec::new(),
             catalog: None,
+            catalog_bg: catalog_bg.clone(),
             catalog_mods: Vec::new(),
             mods_page: 0,
             mods_search: String::new(),
             selected_mod: None,
             mods_loading: Arc::new(Mutex::new(None)),
             mods_fetching: false,
+            media,
             progress: Arc::new(Mutex::new(hub::ProgressState::default())),
             selected_engine: 0,
             worlds: Vec::new(),
@@ -243,6 +250,21 @@ impl NightLauncherState {
         };
         // Avoid synchronous HTTPS/TLS or MCP vault init on the CafeOS main thread during boot.
         state.catalog = Some(hub::load_cached_or_default_catalog(&state.base));
+        // Fetch live releases-v1.json catalog asynchronously in the background on startup.
+        let _ = std::thread::Builder::new()
+            .name("night-catalog".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                if let Some(cat) = hub::fetch_releases_catalog(&base) {
+                    report(&format!(
+                        "Horizon Night: fetched live releases-v1.json ({} engines)",
+                        cat.engines.len()
+                    ));
+                    if let Ok(mut g) = catalog_bg.lock() {
+                        *g = Some(cat);
+                    }
+                }
+            });
         state.refresh_engines();
         state.refresh_worlds();
         state
@@ -1413,6 +1435,67 @@ pub unsafe extern "C" fn horizon_night_local(
 pub extern "C" fn horizon_hosted_game_run() -> i32 {
     let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
     guard.launch_selected()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NightMediaOverlay {
+    pub icon_mask: u8,
+    pub is_detail: u8,
+    pub has_screenshot: u8,
+    pub _pad: u8,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn horizon_night_poll_media(
+    out_overlay: *mut NightMediaOverlay,
+    upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
+) {
+    if out_overlay.is_null() {
+        return;
+    }
+    let Ok(mut guard) = state().try_lock() else {
+        *out_overlay = NightMediaOverlay::default();
+        return;
+    };
+    let fresh_cat = guard
+        .catalog_bg
+        .try_lock()
+        .ok()
+        .and_then(|mut bg| bg.take());
+    if let Some(cat) = fresh_cat {
+        guard.catalog = Some(cat);
+    }
+    let mut overlay = NightMediaOverlay::default();
+    match guard.page {
+        Page::Mods => {
+            let per_page = 3usize;
+            let page = guard.mods_page;
+            let urls: Vec<String> = guard
+                .filtered_mods()
+                .into_iter()
+                .skip(page * per_page)
+                .take(per_page)
+                .map(|m| m.icon_url.clone())
+                .collect();
+            let u0 = urls.first().map(String::as_str).unwrap_or("");
+            let u1 = urls.get(1).map(String::as_str).unwrap_or("");
+            let u2 = urls.get(2).map(String::as_str).unwrap_or("");
+            let (mask, _) = guard.media.sync_slots([u0, u1, u2], "", upload_cb);
+            overlay.icon_mask = mask;
+        }
+        Page::ModDetail => {
+            overlay.is_detail = 1;
+            if let Some(m) = guard.selected_mod.clone() {
+                let shot = m.screenshots.first().map(String::as_str).unwrap_or("");
+                let (mask, has_shot) = guard.media.sync_slots([m.icon_url.as_str(), "", ""], shot, upload_cb);
+                overlay.icon_mask = mask & 1;
+                overlay.has_screenshot = if has_shot { 1 } else { 0 };
+            }
+        }
+        _ => {}
+    }
+    *out_overlay = overlay;
 }
 
 #[no_mangle]

@@ -1,0 +1,281 @@
+//! Asynchronous Mod Browser media fetcher, pure-Rust decoder (PNG/JPEG/WebP),
+//! SD thumbnail cache, and bounded in-RAM LRU (`<= 8 MiB`) for Wii U Horizon Night.
+
+use image::imageops::FilterType;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+pub const ICON_W: u32 = 64;
+pub const ICON_H: u32 = 64;
+pub const ICON_BYTES: usize = (ICON_W * ICON_H * 4) as usize; // 16 KiB
+
+pub const SHOT_W: u32 = 320;
+pub const SHOT_H: u32 = 180;
+pub const SHOT_BYTES: usize = (SHOT_W * SHOT_H * 4) as usize; // 225 KiB
+
+/// Strict in-RAM decoded thumbnail budget (8 MiB, well within the 16 MiB cap).
+const MAX_RAM_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum raw HTTP image download size to protect MEM2 during decode.
+const MAX_DOWNLOAD_BYTES: usize = 6 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    Icon,
+    Screenshot,
+}
+
+impl MediaKind {
+    pub fn dims(self) -> (u32, u32) {
+        match self {
+            Self::Icon => (ICON_W, ICON_H),
+            Self::Screenshot => (SHOT_W, SHOT_H),
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Icon => "icon",
+            Self::Screenshot => "shot",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MediaKey {
+    kind: MediaKind,
+    url: String,
+}
+
+struct MediaRequest {
+    key: MediaKey,
+}
+
+struct CacheInner {
+    entries: HashMap<MediaKey, Arc<Vec<u8>>>,
+    lru: VecDeque<MediaKey>,
+    ram_bytes: usize,
+    in_flight: HashSet<MediaKey>,
+    failed: HashSet<MediaKey>,
+}
+
+impl CacheInner {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+            ram_bytes: 0,
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+
+    fn insert(&mut self, key: MediaKey, rgba: Vec<u8>) {
+        let sz = rgba.len();
+        if let Some(old) = self.entries.remove(&key) {
+            self.ram_bytes = self.ram_bytes.saturating_sub(old.len());
+            self.lru.retain(|k| k != &key);
+        }
+        while self.ram_bytes + sz > MAX_RAM_BYTES {
+            if let Some(evict) = self.lru.pop_front() {
+                if let Some(old) = self.entries.remove(&evict) {
+                    self.ram_bytes = self.ram_bytes.saturating_sub(old.len());
+                }
+            } else {
+                break;
+            }
+        }
+        self.ram_bytes += sz;
+        self.entries.insert(key.clone(), Arc::new(rgba));
+        self.lru.push_back(key);
+    }
+
+    fn get(&mut self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
+        let val = self.entries.get(key).cloned()?;
+        self.lru.retain(|k| k != key);
+        self.lru.push_back(key.clone());
+        Some(val)
+    }
+}
+
+pub struct ModMediaManager {
+    cache: Arc<Mutex<CacheInner>>,
+    tx: Option<Sender<MediaRequest>>,
+    // Track what is currently uploaded to the 4 GX2 atlas slots so we only patch on change.
+    uploaded_icons: [Option<String>; 3],
+    uploaded_shot: Option<String>,
+}
+
+impl ModMediaManager {
+    pub fn new(app_root: &Path) -> Self {
+        let cache = Arc::new(Mutex::new(CacheInner::new()));
+        let cache_dir = app_root.join("cache").join("mod_media");
+        let (tx, rx) = mpsc::channel::<MediaRequest>();
+        let worker_cache = cache.clone();
+        let spawn_ok = std::thread::Builder::new()
+            .name("night-media".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(12))
+                    .timeout_read(Duration::from_secs(30))
+                    .user_agent("HorizonNight-WiiU/1.0.0")
+                    .build();
+                while let Ok(req) = rx.recv() {
+                    let result = fetch_or_load_cached(&agent, &cache_dir, &req.key);
+                    if let Ok(mut g) = worker_cache.lock() {
+                        g.in_flight.remove(&req.key);
+                        match result {
+                            Ok(rgba) => g.insert(req.key, rgba),
+                            Err(_) => {
+                                g.failed.insert(req.key);
+                            }
+                        }
+                    }
+                }
+            })
+            .is_ok();
+
+        Self {
+            cache,
+            tx: spawn_ok.then_some(tx),
+            uploaded_icons: [None, None, None],
+            uploaded_shot: None,
+        }
+    }
+
+    /// Ensures the requested media URL is cached or queued for async download/decode.
+    /// Returns the decoded RGBA buffer if immediately available.
+    pub fn request_or_get(&mut self, kind: MediaKind, url: &str) -> Option<Arc<Vec<u8>>> {
+        if url.is_empty() {
+            return None;
+        }
+        let key = MediaKey {
+            kind,
+            url: url.to_owned(),
+        };
+        let mut g = self.cache.lock().ok()?;
+        if let Some(buf) = g.get(&key) {
+            return Some(buf);
+        }
+        if !g.in_flight.contains(&key) && !g.failed.contains(&key) {
+            if let Some(tx) = &self.tx {
+                g.in_flight.insert(key.clone());
+                let _ = tx.send(MediaRequest { key });
+            }
+        }
+        None
+    }
+
+    /// Synchronizes the 3 icon slots (at x=512, 576, 640, y=0) and 1 screenshot slot
+    /// (at x=512, y=64) with the GX2 HUD atlas via `upload_cb(x, y, w, h, rgba_ptr)`.
+    /// Returns `(icon_mask, has_screenshot)`.
+    pub fn sync_slots(
+        &mut self,
+        icon_urls: [&str; 3],
+        shot_url: &str,
+        upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
+    ) -> (u8, bool) {
+        let mut icon_mask = 0u8;
+        for (slot, url) in icon_urls.iter().enumerate() {
+            if url.is_empty() {
+                continue;
+            }
+            if let Some(rgba) = self.request_or_get(MediaKind::Icon, url) {
+                if rgba.len() == ICON_BYTES {
+                    if self.uploaded_icons[slot].as_deref() != Some(*url) {
+                        let x = 512 + (slot as u32) * ICON_W;
+                        unsafe { upload_cb(x, 0, ICON_W, ICON_H, rgba.as_ptr()) };
+                        self.uploaded_icons[slot] = Some((*url).to_owned());
+                    }
+                    icon_mask |= 1u8 << slot;
+                }
+            }
+        }
+        let mut has_shot = false;
+        if !shot_url.is_empty() {
+            if let Some(rgba) = self.request_or_get(MediaKind::Screenshot, shot_url) {
+                if rgba.len() == SHOT_BYTES {
+                    if self.uploaded_shot.as_deref() != Some(shot_url) {
+                        unsafe { upload_cb(512, 64, SHOT_W, SHOT_H, rgba.as_ptr()) };
+                        self.uploaded_shot = Some(shot_url.to_owned());
+                    }
+                    has_shot = true;
+                }
+            }
+        }
+        (icon_mask, has_shot)
+    }
+}
+
+fn cache_file_path(cache_dir: &Path, key: &MediaKey) -> PathBuf {
+    let mut h = Sha256::new();
+    h.update(key.kind.prefix().as_bytes());
+    h.update(b":");
+    h.update(key.url.as_bytes());
+    let digest = format!("{:x}", h.finalize());
+    cache_dir.join(format!("{}_{}.rgba", key.kind.prefix(), &digest[..20]))
+}
+
+fn fetch_or_load_cached(
+    agent: &ureq::Agent,
+    cache_dir: &Path,
+    key: &MediaKey,
+) -> Result<Vec<u8>, String> {
+    let (tw, th) = key.kind.dims();
+    let expected_len = (tw * th * 4) as usize;
+    let path = cache_file_path(cache_dir, key);
+
+    // Fast path: check SD thumbnail cache
+    if let Ok(bytes) = fs::read(&path) {
+        if bytes.len() == expected_len {
+            return Ok(bytes);
+        }
+    }
+
+    // Download over HTTPS with a strict size cap
+    let resp = agent
+        .get(&key.url)
+        .call()
+        .map_err(|e| format!("GET {}: {e}", key.url))?;
+    let mut raw = Vec::new();
+    resp.into_reader()
+        .take((MAX_DOWNLOAD_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read {}: {e}", key.url))?;
+    if raw.is_empty() || raw.len() > MAX_DOWNLOAD_BYTES {
+        return Err("image empty or too large".to_owned());
+    }
+
+    // Decode PNG, JPEG, or WebP in pure Rust and downscale to bounded RGBA thumbnail
+    let img = image::load_from_memory(&raw).map_err(|e| format!("decode image: {e}"))?;
+    let rgba_img = img.to_rgba8();
+    let resized = if rgba_img.width() == tw && rgba_img.height() == th {
+        rgba_img
+    } else {
+        image::imageops::resize(&rgba_img, tw, th, FilterType::Triangle)
+    };
+    let out = resized.into_raw();
+    if out.len() != expected_len {
+        return Err("unexpected RGBA size".to_owned());
+    }
+
+    // Persist to SD cache using CafeOS-safe unlink-before-rename
+    let _ = fs::create_dir_all(cache_dir);
+    let part = path.with_extension("part");
+    if let Ok(mut f) = File::create(&part) {
+        if f.write_all(&out).is_ok() && f.flush().is_ok() {
+            drop(f);
+            let _ = fs::remove_file(&path);
+            let _ = fs::rename(&part, &path);
+        } else {
+            let _ = fs::remove_file(&part);
+        }
+    }
+    Ok(out)
+}

@@ -1,6 +1,8 @@
 /* WUT owns GX2 display targets. Rust owns the launcher and session state. */
 #include "hud.h"
 
+#include <stdlib.h>
+#include <string.h>
 #include <coreinit/debug.h>
 #include <coreinit/foreground.h>
 #include <coreinit/thread.h>
@@ -232,10 +234,37 @@ int32_t shell_poll_input(LauncherSample *samples)
    return count;
 }
 
+#define SHELL_ATLAS_WIDTH  1024u
+#define SHELL_ATLAS_HEIGHT 512u
+#define MAX_ATLAS_PATCHES  4u
+
+static HorizonHudPatch pending_patches[MAX_ATLAS_PATCHES];
+static uint32_t pending_patch_count = 0;
+
+void shell_queue_atlas_patch(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba)
+{
+   if (!rgba || !w || !h || pending_patch_count >= MAX_ATLAS_PATCHES) return;
+   if (x + w > SHELL_ATLAS_WIDTH || y + h > SHELL_ATLAS_HEIGHT) return;
+   pending_patches[pending_patch_count++] = (HorizonHudPatch){
+      .x = x, .y = y, .width = w, .height = h, .rgba = rgba, .length = (size_t)w * h * 4,
+   };
+}
+
 bool shell_create_view(const uint8_t *atlas, uint32_t width, uint32_t height, uint32_t capacity)
 {
-   return horizon_gx2_hud_create(&view, _binary_pregame_gsh_start, width, height,
-                                atlas, (size_t)width * height * 4, capacity) == HORIZON_HUD_OK;
+   if (!atlas || width > SHELL_ATLAS_WIDTH || height > SHELL_ATLAS_HEIGHT) return false;
+   const size_t full_bytes = (size_t)SHELL_ATLAS_WIDTH * SHELL_ATLAS_HEIGHT * 4;
+   uint8_t *expanded = calloc(1, full_bytes);
+   if (!expanded) return false;
+   for (uint32_t y = 0; y < height; ++y) {
+      memcpy(expanded + ((size_t)y * SHELL_ATLAS_WIDTH) * 4,
+             atlas + ((size_t)y * width) * 4, (size_t)width * 4);
+   }
+   const HorizonHudResult res = horizon_gx2_hud_create(
+      &view, _binary_pregame_gsh_start, SHELL_ATLAS_WIDTH, SHELL_ATLAS_HEIGHT,
+      expanded, full_bytes, capacity);
+   free(expanded);
+   return res == HORIZON_HUD_OK;
 }
 
 static void clear_night(uint32_t color)
@@ -257,10 +286,14 @@ static bool draw(const HorizonHudVertex *vertices, uint32_t count,
    const HorizonHudRun run = {.end = count, .blend = HORIZON_HUD_ALPHA};
    const HorizonHudFrame frame = {
       .vertices = vertices, .vertex_count = count, .runs = &run, .run_count = 1,
+      .patches = (output == 0 && pending_patch_count > 0) ? pending_patches : NULL,
+      .patch_count = (output == 0) ? pending_patch_count : 0,
       .viewport_width = VIEW_WIDTH, .viewport_height = VIEW_HEIGHT, .scale = 1.0f,
    };
-   return horizon_gx2_hud_draw_to_output(view, &frame, (w - width) / 2, (h - height) / 2,
-                                         width, height, output) == HORIZON_HUD_OK;
+   const bool ok = horizon_gx2_hud_draw_to_output(view, &frame, (w - width) / 2, (h - height) / 2,
+                                                  width, height, output) == HORIZON_HUD_OK;
+   if (output == 0) pending_patch_count = 0;
+   return ok;
 }
 
 bool shell_present(const HorizonHudVertex *tv_vertices, uint32_t tv_count, uint32_t tv_color,

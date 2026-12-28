@@ -45,6 +45,12 @@ extern "C" {
     fn horizon_swkbd_close();
     fn shell_poll_input(samples: *mut Sample) -> i32;
     fn shell_create_view(atlas: *const u8, width: u32, height: u32, capacity: u32) -> bool;
+    fn shell_queue_atlas_patch(x: u32, y: u32, w: u32, h: u32, rgba: *const u8);
+    #[cfg(horizon_wiiu_hosted)]
+    fn horizon_night_poll_media(
+        out_overlay: *mut theme::MediaOverlay,
+        upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
+    );
     fn shell_present(
         tv: *const Vertex,
         tv_count: u32,
@@ -374,10 +380,15 @@ extern "C" fn horizon_pregame_run() -> i32 {
             unsafe { core::slice::from_raw_parts_mut(pixels.add(CAPACITY), CAPACITY) },
             &atlas,
         );
+        let mut media = theme::MediaOverlay::default();
+        #[cfg(horizon_wiiu_hosted)]
+        if view.page == Page::Local {
+            unsafe { horizon_night_poll_media(&mut media, shell_queue_atlas_patch) };
+        }
         // The fixture uses the launcher renderer for its live page. A real
         // host instead borrows live_driver() and gives it this foreground frame.
-        theme::paint(&mut tv, view, Display::Tv, frame);
-        theme::paint(&mut drc, view, Display::GamePad, frame);
+        theme::paint(&mut tv, view, Display::Tv, frame, media);
+        theme::paint(&mut drc, view, Display::GamePad, frame, media);
 
         let (Some((tv_ptr, tv_count, tv_color)), Some((drc_ptr, drc_count, drc_color))) =
             (tv.output(), drc.output())
