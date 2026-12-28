@@ -517,9 +517,71 @@ fn holds_hzdata_file(name: &str) -> bool {
         && !name.ends_with(".ogg")
 }
 
-/// On-device streaming Mojang CDN asset preparer (`HZDATA v2` `horizon-data.bin` + `horizon-resources.json`).
-/// Keeps working RAM bounded well under 64 MiB by streaming `client.jar` to SD and packing
-/// entries sequentially into `horizon-data.bin`.
+fn oracle_zip_sha256_for(minecraft_version: &str) -> &'static str {
+    match minecraft_version {
+        "26.4.1" => "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
+        "26.3" => "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
+        _ => "",
+    }
+}
+
+fn extract_zip_to_dir<F>(
+    zip_path: &Path,
+    dest_dir: &Path,
+    filter: F,
+    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+    label: &str,
+) -> Result<u64, String>
+where
+    F: Fn(&str) -> bool,
+{
+    let file = File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("parse zip: {e}"))?;
+    let total = zip.len() as u64;
+    let mut extracted = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.into_owned();
+        if entry.is_dir() || name.is_empty() || name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+            continue;
+        }
+        if !filter(&name) {
+            continue;
+        }
+        let out_path = dest_dir.join(&name);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        let mut out = File::create(&out_path).map_err(|e| format!("create {name}: {e}"))?;
+        loop {
+            let n = entry.read(&mut buf).map_err(|e| format!("inflate {name}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| format!("write {name}: {e}"))?;
+        }
+        extracted += 1;
+        if let Some(p) = progress {
+            if extracted % 80 == 0 || (i as u64) + 1 == total {
+                if let Ok(mut g) = p.lock() {
+                    g.detail = format!("{label} ({}/{total})...", i + 1);
+                    g.received = (i as u64) + 1;
+                    g.total = total;
+                }
+            }
+        }
+    }
+    Ok(extracted)
+}
+
+/// Self-contained one-click on-device asset preparer:
+/// 1) Downloads & verifies Horizon parity oracles (`horizon-oracles-<ver>.zip`, ~7.5 MB).
+/// 2) Streams Mojang official `client.jar` (~40 MB) and extracts `assets/`, `data/`, `pack.png`.
+/// 3) Writes `registries.json` last as an atomic readiness gate.
 pub fn prepare_assets_with_progress(
     app_root: &Path,
     minecraft_version: &str,
@@ -528,9 +590,40 @@ pub fn prepare_assets_with_progress(
     if !valid_id(minecraft_version) {
         return Err("invalid minecraft version".to_owned());
     }
+    let resources_dir = app_root
+        .join(".local")
+        .join("horizon-client")
+        .join(minecraft_version);
+    fs::create_dir_all(&resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
+
+    // Phase 1: Download & extract Horizon parity oracles
+    let oracle_url = format!(
+        "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-oracles-{minecraft_version}.zip"
+    );
+    let expected_oracle_sha = oracle_zip_sha256_for(minecraft_version);
+    let oracle_zip = resources_dir.join("horizon-oracles.zip.part");
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("Fetching Mojang manifest for {minecraft_version}...");
+            g.detail = format!("[1/3] Downloading Minecraft {minecraft_version} parity data...");
+            g.received = 0;
+            g.total = 0;
+        }
+    }
+    download_verified_cafe_progress(&oracle_url, &oracle_zip, expected_oracle_sha, 0, progress.clone())?;
+    extract_zip_to_dir(
+        &oracle_zip,
+        &resources_dir,
+        |name| name != "registries.json",
+        progress.as_ref(),
+        "[1/3] Extracting parity data",
+    )?;
+
+    // Phase 2: Fetch Mojang official manifest & stream client.jar
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("[2/3] Fetching Mojang manifest for {minecraft_version}...");
+            g.received = 0;
+            g.total = 0;
         }
     }
     let agent = http_agent();
@@ -552,11 +645,6 @@ pub fn prepare_assets_with_progress(
         .and_then(|v| v.get("url").and_then(|s| s.as_str()))
         .ok_or_else(|| format!("Minecraft {minecraft_version} not found in Mojang manifest"))?;
 
-    if let Some(p) = &progress {
-        if let Ok(mut g) = p.lock() {
-            g.detail = format!("Downloading {minecraft_version} metadata...");
-        }
-    }
     let ver_text = agent
         .get(ver_url)
         .call()
@@ -569,173 +657,42 @@ pub fn prepare_assets_with_progress(
         .pointer("/downloads/client/url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing downloads.client.url".to_owned())?;
-    let client_sha1 = ver_json
-        .pointer("/downloads/client/sha1")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let client_size = ver_json
         .pointer("/downloads/client/size")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
 
-    let resources_dir = app_root
-        .join(".local")
-        .join("horizon-client")
-        .join(minecraft_version);
-    fs::create_dir_all(&resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
-
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("Downloading Minecraft {minecraft_version} client.jar...");
+            g.detail = format!("[2/3] Downloading Minecraft {minecraft_version} assets...");
             g.total = client_size;
             g.received = 0;
         }
     }
     let jar_path = resources_dir.join("client.jar.part");
-    let (_, client_sha256) = download_verified_cafe_progress(
-        client_url,
+    download_verified_cafe_progress(client_url, &jar_path, "", client_size, progress.clone())?;
+
+    // Phase 3: Extract assets/, data/, pack.png from client.jar, then registries.json last
+    let count = extract_zip_to_dir(
         &jar_path,
-        "",
-        client_size,
-        progress.clone(),
+        &resources_dir,
+        |name| name.starts_with("assets/") || name.starts_with("data/") || name == "pack.png",
+        progress.as_ref(),
+        "[3/3] Extracting Minecraft assets",
+    )?;
+    extract_zip_to_dir(
+        &oracle_zip,
+        &resources_dir,
+        |name| name == "registries.json",
+        None,
+        "Finalizing",
     )?;
 
-    if let Some(p) = &progress {
-        if let Ok(mut g) = p.lock() {
-            g.detail = format!("Packing HZDATA v2 archive for {minecraft_version}...");
-            g.received = 0;
-            g.total = 0;
-        }
-    }
-
-    let resources_manifest = serde_json::json!({
-        "schema": 7,
-        "minecraft": minecraft_version,
-        "client_sha1": client_sha1,
-        "client_sha256": client_sha256,
-        "archive": "horizon-data.bin",
-        "archive_format": "hzdata-v2"
-    });
-    let manifest_bytes = serde_json::to_vec_pretty(&resources_manifest)
-        .map_err(|e| format!("serialize resources manifest: {e}"))?;
-
-    // Pass 1: collect sorted entry names and uncompressed sizes from client.jar.
-    let jar_file = File::open(&jar_path).map_err(|e| format!("open client.jar: {e}"))?;
-    let mut zip =
-        zip::ZipArchive::new(jar_file).map_err(|e| format!("open client.jar zip: {e}"))?;
-    let mut entries: BTreeMap<String, (usize, u64)> = BTreeMap::new();
-    for i in 0..zip.len() {
-        if let Ok(entry) = zip.by_index_raw(i) {
-            if let Ok(name_cow) = entry.name() {
-                let name = name_cow.into_owned();
-                if !entry.is_dir() && holds_hzdata_file(&name) {
-                    entries.insert(name, (i, entry.size()));
-                }
-            }
-        }
-    }
-
-    let root_bytes = b"portable";
-    let mut name_pool = Vec::<u8>::new();
-    let mut name_spans = Vec::<(u32, u32)>::with_capacity(entries.len());
-    for name in entries.keys() {
-        let off = name_pool.len() as u32;
-        name_pool.extend_from_slice(name.as_bytes());
-        name_spans.push((off, name.len() as u32));
-    }
-
-    let count = entries.len() as u32;
-    let header_size = 40u64;
-    let index_bytes = count as u64 * 24;
-    let payload_start = header_size
-        + pad8(root_bytes.len() as u64)
-        + pad8(manifest_bytes.len() as u64)
-        + index_bytes
-        + pad8(name_pool.len() as u64);
-
-    let data_part = resources_dir.join("horizon-data.bin.part");
-    let _ = fs::remove_file(&data_part);
-    let mut out = File::create(&data_part).map_err(|e| format!("create horizon-data.bin: {e}"))?;
-    out.seek(SeekFrom::Start(payload_start))
-        .map_err(|e| format!("seek payload: {e}"))?;
-
-    let mut table = Vec::<(u32, u32, u64, u64)>::with_capacity(entries.len());
-    let mut copy_buf = vec![0u8; 64 * 1024];
-    let mut cur_offset = payload_start;
-    for ((_, (zip_idx, _)), (name_off, name_len)) in entries.iter().zip(name_spans.iter()) {
-        let mut zentry = zip
-            .by_index(*zip_idx)
-            .map_err(|e| format!("read zip entry {zip_idx}: {e}"))?;
-        let mut written = 0u64;
-        loop {
-            let n = zentry
-                .read(&mut copy_buf)
-                .map_err(|e| format!("inflate entry: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&copy_buf[..n])
-                .map_err(|e| format!("write payload: {e}"))?;
-            written += n as u64;
-        }
-        table.push((*name_off, *name_len, cur_offset, written));
-        cur_offset += written;
-    }
-
-    // Write HZDATA v2 header + root + manifest + entries + name pool at offset 0.
-    out.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("seek header: {e}"))?;
-    out.write_all(HZDATA_MAGIC).map_err(|e| e.to_string())?;
-    out.write_all(&HZDATA_VERSION.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    out.write_all(&count.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    out.write_all(&(root_bytes.len() as u64).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    out.write_all(&(manifest_bytes.len() as u64).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    out.write_all(&(name_pool.len() as u64).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-
-    let write_padded = |f: &mut File, bytes: &[u8]| -> std::io::Result<()> {
-        f.write_all(bytes)?;
-        let rem = (8 - (bytes.len() % 8)) % 8;
-        if rem > 0 {
-            f.write_all(&[0u8; 8][..rem])?;
-        }
-        Ok(())
-    };
-    write_padded(&mut out, root_bytes).map_err(|e| e.to_string())?;
-    write_padded(&mut out, &manifest_bytes).map_err(|e| e.to_string())?;
-    for (name_off, name_len, data_off, data_len) in &table {
-        out.write_all(&name_off.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-        out.write_all(&name_len.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-        out.write_all(&data_off.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-        out.write_all(&data_len.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    write_padded(&mut out, &name_pool).map_err(|e| e.to_string())?;
-    out.flush().map_err(|e| e.to_string())?;
-    drop(out);
-    drop(zip);
     let _ = fs::remove_file(&jar_path);
-
-    let data_dest = resources_dir.join("horizon-data.bin");
-    let _ = fs::remove_file(&data_dest);
-    fs::rename(&data_part, &data_dest).map_err(|e| format!("rename horizon-data.bin: {e}"))?;
-
-    let manifest_dest = resources_dir.join("horizon-resources.json");
-    let manifest_part = resources_dir.join("horizon-resources.json.part");
-    fs::write(&manifest_part, &manifest_bytes).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&manifest_dest);
-    fs::rename(&manifest_part, &manifest_dest).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&oracle_zip);
 
     Ok(format!(
-        "Prepared {} ({} files in HZDATA v2)",
-        minecraft_version, count
+        "Minecraft {minecraft_version} assets ready ({count} files extracted)!"
     ))
 }
 

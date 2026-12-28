@@ -5,8 +5,8 @@
     "version": "1.0.0",
     "abi_version": 1,
     "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
-    "sha256": "f4aae1e951433cd3948c4a22e2d971593ba16d439b478200a9739c09f4d2b244",
-    "size_bytes": 4391600
+    "sha256": "09a287a04cf3b892d8f75e7e6dde2b8e410a3bde67998b2805781b0b2611fcb2",
+    "size_bytes": 4425360
   },
   "engines": [
     {

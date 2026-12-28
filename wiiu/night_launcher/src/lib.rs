@@ -1245,10 +1245,7 @@ impl NightLauncherState {
             return;
         }
         if !engine.has_data {
-            self.status_note = format!(
-                "Prepare {} resources with Horizon.Builder on PC and copy to sd:/wiiu/apps/MCHorizonWiiU/engines/{}/resources/.",
-                engine.manifest.minecraft_version, engine.manifest.id
-            );
+            self.start_async_asset_prepare(engine.manifest.minecraft_version);
             return;
         }
     }
