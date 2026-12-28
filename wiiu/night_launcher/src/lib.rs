@@ -1345,6 +1345,7 @@ impl NightLauncherState {
         for err in &pre.errors {
             report(&format!("Horizon Night pulley32be warn: {err}"));
         }
+        hub::sync_mods_to_horizon_mods(&self.base, &engine.manifest.id);
         let (prof_name, prof_id, online_id) = self.active_profile();
         let launcher_rel = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
         let c_root = CString::new(self.base.to_string_lossy().as_ref()).unwrap();

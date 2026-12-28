@@ -1116,6 +1116,44 @@ pub fn fetch_compatible_mods(
     results
 }
 
+pub fn sync_mods_to_horizon_mods(app_root: &Path, engine_id: &str) {
+    let src_dir = app_root.join("mods").join(engine_id);
+    let dst_dir = app_root.join("horizon-mods");
+    let _ = fs::create_dir_all(&dst_dir);
+    let mut keep = std::collections::BTreeSet::new();
+    if let Ok(rd) = fs::read_dir(&src_dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("hmod") {
+                if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                    keep.insert(fname.to_owned());
+                    let target = dst_dir.join(fname);
+                    let need_copy = match (fs::metadata(&path), fs::metadata(&target)) {
+                        (Ok(sm), Ok(tm)) => sm.len() != tm.len(),
+                        _ => true,
+                    };
+                    if need_copy {
+                        let _ = fs::remove_file(&target);
+                        let _ = fs::copy(&path, &target);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(&dst_dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("hmod") {
+                if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                    if !keep.contains(fname) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn install_mod_to_engine_progress(
     app_root: &Path,
     engine_id: &str,
@@ -1131,6 +1169,7 @@ pub fn install_mod_to_engine_progress(
         .join(format!("{}.hmod", entry.id));
     let (bytes, _) =
         download_verified_cafe_progress(&entry.download_url, &dest, &entry.sha256, 0, progress)?;
+    sync_mods_to_horizon_mods(app_root, engine_id);
     let kb = (bytes / 1024).max(1);
     Ok(format!("Installed {} v{} ({kb} KB)", entry.name, entry.version))
 }
