@@ -719,9 +719,14 @@ pub fn prepare_assets_with_progress(
     let _ = extract_zip_to_dir(
         &jar_path,
         &resources_dir,
-        |name| name == "pack.png",
+        |name| {
+            name == "pack.png"
+                || name.starts_with("assets/minecraft/font/")
+                || name.starts_with("assets/minecraft/atlases/")
+                || name.starts_with("data/minecraft/tags/timeline/")
+        },
         None,
-        "Extracting pack.png",
+        "Extracting font and atlas descriptors",
     );
     extract_zip_to_dir(
         &oracle_zip,
