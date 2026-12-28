@@ -2,9 +2,9 @@
   "schema_version": 1,
   "platform": "wiiu",
   "launcher": {
-    "version": "0.4.0",
+    "version": "1.0.0",
     "abi_version": 1,
-    "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/launcher-v0.4.0/HorizonWiiU.wuhb",
+    "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/HorizonWiiU.wuhb",
     "sha256": "12773e16ddd64a80d0b60bf9a30227168a03a51a913a72ddfe94de5bce76c441"
   },
   "engines": [
@@ -22,9 +22,9 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.4.1.rpx",
-      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1/horizon-engine-26.4.1.rpx",
-      "sha256": "7506804388f426d81047f2734d5a6e2f6c70834cee6907a80a2afa4287ba7729",
-      "size_bytes": 42176449,
+      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.4.1.rpx",
+      "sha256": "37c5b325bcdf211b68520fc21bef818332ac675deeecf21610dea87469c18cf1",
+      "size_bytes": 42183831,
       "capabilities": {
         "content_mods": true,
         "wasm_mods": true,
@@ -46,9 +46,9 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.3.rpx",
-      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3/horizon-engine-26.3.rpx",
-      "sha256": "5feedbd2985c77501400a6544cb6fdf0f68fe65a47e99bb41f7cbde61af514f4",
-      "size_bytes": 40503338,
+      "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.3.rpx",
+      "sha256": "ce435595c682ec8f8757e18c422785ef07f7a8d743c6aebe44fb26fb0a1bb8d7",
+      "size_bytes": 40502924,
       "capabilities": {
         "content_mods": true,
         "wasm_mods": true,

@@ -18,7 +18,7 @@
   "series": [
     {
       "file": "patches/c666da0ce8ba97d5542e9d321d40f9df10455e29/0001-wiiu-26.3-port.patch",
-      "sha256": "38b9080c74bd7969551487e3e3253172ff685d13f23998fba8497c2231e81327",
+      "sha256": "9230710dcd7268121cbc2aeca39b5656b00ecf9c223eb29764a6613afeff8809",
       "input_tree": "ea4bf802b8dbc07d5bbdb13499c86ce94cbb9ec1",
       "output_tree": "e40f96217abd6472a4cd68b0534f3c41c88da7a2"
     }
