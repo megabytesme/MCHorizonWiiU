@@ -206,6 +206,7 @@ struct NightLauncherState {
 
 impl NightLauncherState {
     fn new(base: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&base);
         let (store, prefs) = Store::open(base.clone());
         let provider = Provider::new(Some(MICROSOFT_CLIENT_ID));
         let online = Online::new(&base, provider);
@@ -225,10 +226,10 @@ impl NightLauncherState {
             status_note: String::new(),
             mcp_service: None,
         };
-        state.catalog = hub::fetch_releases_catalog(&state.base);
+        // Avoid synchronous HTTPS/TLS or MCP vault init on the CafeOS main thread during boot.
+        state.catalog = Some(hub::load_cached_or_default_catalog(&state.base));
         state.refresh_engines();
         state.refresh_worlds();
-        state.try_start_mcp();
         state
     }
 

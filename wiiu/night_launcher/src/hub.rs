@@ -19,7 +19,7 @@ use std::time::Duration;
 
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "0.4.0";
+pub const LAUNCHER_VERSION: &str = "1.0.0";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_API_URL: &str =
@@ -122,8 +122,102 @@ fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(30))
-        .user_agent("HorizonNight-WiiU/0.4.0")
+        .user_agent("HorizonNight-WiiU/1.0.0")
         .build()
+}
+
+/// Runs a network/TLS closure on a dedicated worker thread with a 2 MiB stack
+/// so `rustls`/`ring` never overflows the CafeOS main thread stack.
+fn with_large_stack<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("night-net".to_owned())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(f)
+        .map_err(|e| format!("failed to spawn network thread: {e}"))?;
+    handle
+        .join()
+        .map_err(|_| "network worker thread panicked".to_owned())
+}
+
+/// Built-in default catalog for instant zero-network startup on a blank SD card.
+pub fn builtin_default_catalog() -> ReleasesCatalog {
+    ReleasesCatalog {
+        schema_version: 1,
+        platform: "wiiu".to_owned(),
+        launcher: LauncherRelease {
+            version: LAUNCHER_VERSION.to_owned(),
+            abi_version: LAUNCHER_ABI,
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/HorizonWiiU.wuhb".to_owned(),
+            sha256: String::new(),
+        },
+        engines: vec![
+            CatalogEngineEntry {
+                id: "26.4.1".to_owned(),
+                display_name: "Minecraft 26.4.1".to_owned(),
+                channel: "latest".to_owned(),
+                default: true,
+                minecraft_version: "26.4.1".to_owned(),
+                protocol_version: 779,
+                data_version: 5141,
+                horizon_commit: "02ad9d395e".to_owned(),
+                launcher_abi_min: LAUNCHER_ABI,
+                launcher_abi_max: LAUNCHER_ABI,
+                resource_schema: 7,
+                archive_format: "hzdata-v2".to_owned(),
+                entrypoint: "horizon-engine-26.4.1.rpx".to_owned(),
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.4.1.rpx".to_owned(),
+                sha256: "37c5b325bcdf211b68520fc21bef818332ac675deeecf21610dea87469c18cf1".to_owned(),
+                size_bytes: 42183831,
+                capabilities: EngineCapabilities {
+                    content_mods: true,
+                    wasm_mods: true,
+                    shader_packs: false,
+                    baked_native_mods: Vec::new(),
+                },
+            },
+            CatalogEngineEntry {
+                id: "26.3".to_owned(),
+                display_name: "Minecraft 26.3 (Mod Ecosystem)".to_owned(),
+                channel: "legacy-mods".to_owned(),
+                default: false,
+                minecraft_version: "26.3".to_owned(),
+                protocol_version: 777,
+                data_version: 5023,
+                horizon_commit: "c666da0ce8".to_owned(),
+                launcher_abi_min: LAUNCHER_ABI,
+                launcher_abi_max: LAUNCHER_ABI,
+                resource_schema: 7,
+                archive_format: "hzdata-v2".to_owned(),
+                entrypoint: "horizon-engine-26.3.rpx".to_owned(),
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-engine-26.3.rpx".to_owned(),
+                sha256: "ce435595c682ec8f8757e18c422785ef07f7a8d743c6aebe44fb26fb0a1bb8d7".to_owned(),
+                size_bytes: 40502924,
+                capabilities: EngineCapabilities {
+                    content_mods: true,
+                    wasm_mods: true,
+                    shader_packs: false,
+                    baked_native_mods: Vec::new(),
+                },
+            },
+        ],
+    }
+}
+
+/// Loads cached `private/releases-v1.json` or falls back to built-in defaults with zero network I/O.
+pub fn load_cached_or_default_catalog(app_root: &Path) -> ReleasesCatalog {
+    let cache_path = app_root.join("private").join("releases-v1.json");
+    if let Ok(cached) = fs::read_to_string(&cache_path) {
+        if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&cached) {
+            if cat.schema_version == 1 {
+                return cat;
+            }
+        }
+    }
+    builtin_default_catalog()
 }
 
 /// CafeOS-safe atomic replace: write to `.part`, verify SHA-256 (if non-empty),
@@ -133,74 +227,77 @@ pub fn download_verified_cafe(
     dest: &Path,
     expected_sha256: &str,
 ) -> Result<(u64, String), String> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    }
-    let part = dest.with_extension("part");
-    let _ = fs::remove_file(&part);
-
-    let agent = http_agent();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("HTTPS GET failed: {e}"))?;
-    let mut reader = resp.into_reader();
-    let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("download read failed: {e}"))?;
-        if n == 0 {
-            break;
+    let url = url.to_owned();
+    let dest = dest.to_path_buf();
+    let expected = expected_sha256.to_owned();
+    with_large_stack(move || {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        out.write_all(&buf[..n])
-            .map_err(|e| format!("write failed: {e}"))?;
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-    out.flush().map_err(|e| format!("flush failed: {e}"))?;
-    drop(out);
-
-    let actual_sha = format!("{:x}", hasher.finalize());
-    if !expected_sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+        let part = dest.with_extension("part");
         let _ = fs::remove_file(&part);
-        return Err(format!(
-            "SHA-256 mismatch (expected {}, got {actual_sha})",
-            expected_sha256
-        ));
-    }
 
-    let _ = fs::remove_file(dest);
-    fs::rename(&part, dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
-    Ok((total, actual_sha))
+        let agent = http_agent();
+        let resp = agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("HTTPS GET failed: {e}"))?;
+        let mut reader = resp.into_reader();
+        let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("download read failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("write failed: {e}"))?;
+            hasher.update(&buf[..n]);
+            total += n as u64;
+        }
+        out.flush().map_err(|e| format!("flush failed: {e}"))?;
+        drop(out);
+
+        let actual_sha = format!("{:x}", hasher.finalize());
+        if !expected.is_empty() && !actual_sha.eq_ignore_ascii_case(&expected) {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "SHA-256 mismatch (expected {}, got {actual_sha})",
+                expected
+            ));
+        }
+
+        let _ = fs::remove_file(&dest);
+        fs::rename(&part, &dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
+        Ok((total, actual_sha))
+    })?
 }
 
-/// Fetches `releases-v1.json` over HTTPS with graceful fallback to local cache.
+/// Fetches `releases-v1.json` over HTTPS on a 2 MiB stack worker thread with graceful cache fallback.
 pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
-    let cache_path = app_root.join("private").join("releases-v1.json");
-    let agent = http_agent();
-    if let Ok(resp) = agent.get(RELEASES_URL).call() {
-        if let Ok(body) = resp.into_string() {
-            if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
-                if cat.schema_version == 1 {
-                    let _ = fs::create_dir_all(app_root.join("private"));
-                    let _ = fs::write(&cache_path, &body);
-                    return Some(cat);
+    let root = app_root.to_path_buf();
+    with_large_stack(move || {
+        let cache_path = root.join("private").join("releases-v1.json");
+        let agent = http_agent();
+        if let Ok(resp) = agent.get(RELEASES_URL).call() {
+            if let Ok(body) = resp.into_string() {
+                if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&body) {
+                    if cat.schema_version == 1 {
+                        let _ = fs::create_dir_all(root.join("private"));
+                        let _ = fs::write(&cache_path, &body);
+                        return Some(cat);
+                    }
                 }
             }
         }
-    }
-    if let Ok(cached) = fs::read_to_string(&cache_path) {
-        if let Ok(cat) = serde_json::from_str::<ReleasesCatalog>(&cached) {
-            if cat.schema_version == 1 {
-                return Some(cat);
-            }
-        }
-    }
-    None
+        Some(load_cached_or_default_catalog(&root))
+    })
+    .ok()
+    .flatten()
 }
 
 /// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` and writes `engine.json`.
