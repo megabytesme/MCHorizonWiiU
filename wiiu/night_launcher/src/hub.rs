@@ -22,12 +22,58 @@ pub const RELEASES_URL: &str =
 pub const LAUNCHER_VERSION: &str = "1.0.0";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const HORIZON_MODS_API_URL: &str =
-    "https://api.github.com/repos/horizon-rust/horizon-mods/contents/mods";
-const HORIZON_MODS_RAW_BASE: &str =
-    "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/mods/";
+const HORIZON_MODS_INDEX_URL: &str =
+    "https://horizon-rust.github.io/horizon-mods/index.json";
 const HZDATA_MAGIC: &[u8; 8] = b"HZDATA\0\0";
 const HZDATA_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, Default)]
+pub struct ProgressState {
+    pub active: bool,
+    pub title: String,
+    pub detail: String,
+    pub received: u64,
+    pub total: u64,
+    pub done: bool,
+    pub error: Option<String>,
+    pub result_message: Option<String>,
+    pub refresh_engines: bool,
+}
+
+impl ProgressState {
+    pub fn bar_text(&self) -> String {
+        let width = 18usize;
+        if self.total > 0 {
+            let pct = ((self.received.saturating_mul(100)) / self.total).min(100);
+            let filled = ((pct as usize) * width) / 100;
+            let mut bar = String::with_capacity(width + 10);
+            bar.push('[');
+            for i in 0..width {
+                bar.push(if i < filled { '#' } else { '-' });
+            }
+            bar.push_str(&format!("] {pct}%"));
+            bar
+        } else {
+            "[######------------] ...".to_owned()
+        }
+    }
+
+    pub fn size_text(&self) -> String {
+        if self.total > 0 {
+            format!(
+                "{:.1} / {:.1} MB",
+                self.received as f64 / (1024.0 * 1024.0),
+                self.total as f64 / (1024.0 * 1024.0)
+            )
+        } else if self.received > 0 {
+            format!("{:.1} MB", self.received as f64 / (1024.0 * 1024.0))
+        } else if !self.detail.is_empty() {
+            self.detail.clone()
+        } else {
+            "Connecting...".to_owned()
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LauncherRelease {
@@ -120,8 +166,8 @@ fn default_archive() -> String {
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(120))
         .user_agent("HorizonNight-WiiU/1.0.0")
         .build()
 }
@@ -220,6 +266,81 @@ pub fn load_cached_or_default_catalog(app_root: &Path) -> ReleasesCatalog {
     builtin_default_catalog()
 }
 
+/// CafeOS-safe atomic replace with optional live progress reporting.
+pub fn download_verified_cafe_progress(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+) -> Result<(u64, String), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
+
+    let agent = http_agent();
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("HTTPS GET failed: {e}"))?;
+    let content_len = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(expected_size);
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.total = content_len;
+            g.received = 0;
+        }
+    }
+    let mut reader = resp.into_reader();
+    let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    let mut last_report = 0u64;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("download read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("write failed: {e}"))?;
+        hasher.update(&buf[..n]);
+        total += n as u64;
+        if total - last_report >= 262_144 || (content_len > 0 && total >= content_len) {
+            last_report = total;
+            if let Some(p) = &progress {
+                if let Ok(mut g) = p.lock() {
+                    g.received = total;
+                    if content_len > 0 {
+                        g.total = content_len;
+                    }
+                }
+            }
+        }
+    }
+    out.flush().map_err(|e| format!("flush failed: {e}"))?;
+    drop(out);
+
+    let actual_sha = format!("{:x}", hasher.finalize());
+    if !expected_sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "SHA-256 mismatch (expected {}, got {actual_sha})",
+            expected_sha256
+        ));
+    }
+
+    let _ = fs::remove_file(dest);
+    fs::rename(&part, dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
+    Ok((total, actual_sha))
+}
+
 /// CafeOS-safe atomic replace: write to `.part`, verify SHA-256 (if non-empty),
 /// unlink destination, then rename `.part` -> destination.
 pub fn download_verified_cafe(
@@ -230,51 +351,7 @@ pub fn download_verified_cafe(
     let url = url.to_owned();
     let dest = dest.to_path_buf();
     let expected = expected_sha256.to_owned();
-    with_large_stack(move || {
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
-        let part = dest.with_extension("part");
-        let _ = fs::remove_file(&part);
-
-        let agent = http_agent();
-        let resp = agent
-            .get(&url)
-            .call()
-            .map_err(|e| format!("HTTPS GET failed: {e}"))?;
-        let mut reader = resp.into_reader();
-        let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("download read failed: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])
-                .map_err(|e| format!("write failed: {e}"))?;
-            hasher.update(&buf[..n]);
-            total += n as u64;
-        }
-        out.flush().map_err(|e| format!("flush failed: {e}"))?;
-        drop(out);
-
-        let actual_sha = format!("{:x}", hasher.finalize());
-        if !expected.is_empty() && !actual_sha.eq_ignore_ascii_case(&expected) {
-            let _ = fs::remove_file(&part);
-            return Err(format!(
-                "SHA-256 mismatch (expected {}, got {actual_sha})",
-                expected
-            ));
-        }
-
-        let _ = fs::remove_file(&dest);
-        fs::rename(&part, &dest).map_err(|e| format!("rename to {}: {e}", dest.display()))?;
-        Ok((total, actual_sha))
-    })?
+    with_large_stack(move || download_verified_cafe_progress(&url, &dest, &expected, 0, None))?
 }
 
 /// Fetches `releases-v1.json` over HTTPS on a 2 MiB stack worker thread with graceful cache fallback.
@@ -300,10 +377,11 @@ pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
     .flatten()
 }
 
-/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` and writes `engine.json`.
-pub fn download_engine_from_catalog(
+/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` with live progress.
+pub fn download_engine_with_progress(
     app_root: &Path,
     entry: &CatalogEngineEntry,
+    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
 ) -> Result<String, String> {
     if !valid_id(&entry.id) {
         return Err("invalid engine id".to_owned());
@@ -314,7 +392,13 @@ pub fn download_engine_from_catalog(
     let dir = app_root.join("engines").join(&entry.id);
     let rpx_name = entry.effective_entrypoint();
     let dest = dir.join(&rpx_name);
-    let (bytes, sha256) = download_verified_cafe(&entry.download_url, &dest, &entry.sha256)?;
+    let (bytes, sha256) = download_verified_cafe_progress(
+        &entry.download_url,
+        &dest,
+        &entry.sha256,
+        entry.size_bytes,
+        progress,
+    )?;
 
     let manifest = EngineManifest {
         contract_version: ENGINE_CONTRACT_VERSION,
@@ -348,6 +432,16 @@ pub fn download_engine_from_catalog(
     Ok(format!("Installed {} ({mb:.1} MB)", entry.display_name))
 }
 
+/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` and writes `engine.json`.
+pub fn download_engine_from_catalog(
+    app_root: &Path,
+    entry: &CatalogEngineEntry,
+) -> Result<String, String> {
+    let root = app_root.to_path_buf();
+    let entry = entry.clone();
+    with_large_stack(move || download_engine_with_progress(&root, &entry, None))?
+}
+
 /// Optional self-update of `HorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
 pub fn download_launcher_update(
     app_root: &Path,
@@ -374,12 +468,18 @@ fn holds_hzdata_file(name: &str) -> bool {
 /// On-device streaming Mojang CDN asset preparer (`HZDATA v2` `horizon-data.bin` + `horizon-resources.json`).
 /// Keeps working RAM bounded well under 64 MiB by streaming `client.jar` to SD and packing
 /// entries sequentially into `horizon-data.bin`.
-pub fn prepare_assets_streaming(
+pub fn prepare_assets_with_progress(
     app_root: &Path,
     minecraft_version: &str,
+    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
 ) -> Result<String, String> {
     if !valid_id(minecraft_version) {
         return Err("invalid minecraft version".to_owned());
+    }
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("Fetching Mojang manifest for {minecraft_version}...");
+        }
     }
     let agent = http_agent();
     let manifest_text = agent
@@ -400,6 +500,11 @@ pub fn prepare_assets_streaming(
         .and_then(|v| v.get("url").and_then(|s| s.as_str()))
         .ok_or_else(|| format!("Minecraft {minecraft_version} not found in Mojang manifest"))?;
 
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("Downloading {minecraft_version} metadata...");
+        }
+    }
     let ver_text = agent
         .get(ver_url)
         .call()
@@ -416,6 +521,10 @@ pub fn prepare_assets_streaming(
         .pointer("/downloads/client/sha1")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let client_size = ver_json
+        .pointer("/downloads/client/size")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
 
     let resources_dir = app_root
         .join(".local")
@@ -423,8 +532,29 @@ pub fn prepare_assets_streaming(
         .join(minecraft_version);
     fs::create_dir_all(&resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
 
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("Downloading Minecraft {minecraft_version} client.jar...");
+            g.total = client_size;
+            g.received = 0;
+        }
+    }
     let jar_path = resources_dir.join("client.jar.part");
-    let (_, client_sha256) = download_verified_cafe(client_url, &jar_path, "")?;
+    let (_, client_sha256) = download_verified_cafe_progress(
+        client_url,
+        &jar_path,
+        "",
+        client_size,
+        progress.clone(),
+    )?;
+
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("Packing HZDATA v2 archive for {minecraft_version}...");
+            g.received = 0;
+            g.total = 0;
+        }
+    }
 
     let resources_manifest = serde_json::json!({
         "schema": 7,
@@ -573,74 +703,100 @@ fn parse_toml_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-/// Fetches compatible mods from `horizon-rust/horizon-mods` filtered by `horizon_commit`
-/// and engine capabilities (`content_mods`, `wasm_mods`).
+/// Fetches non-native mods from `https://horizon-rust.github.io/horizon-mods/index.json`
+/// strictly filtered by `game == engine_id` (per-version aware) and engine capabilities.
 pub fn fetch_compatible_mods(
     app_root: &Path,
     engine_id: &str,
-    horizon_commit: &str,
+    _horizon_commit: &str,
     caps: &EngineCapabilities,
 ) -> Vec<CatalogModEntry> {
     let mut results = Vec::new();
     let mods_dir = app_root.join("mods").join(engine_id);
     let agent = http_agent();
-    let Ok(resp) = agent.get(HORIZON_MODS_API_URL).call() else {
+    let Ok(resp) = agent.get(HORIZON_MODS_INDEX_URL).call() else {
         return results;
     };
     let Ok(body) = resp.into_string() else {
         return results;
     };
-    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&body) else {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&body) else {
         return results;
     };
-    let commit_prefix = horizon_commit.get(..7).unwrap_or(horizon_commit);
-    for item in items.into_iter().take(24) {
-        let Some(fname) = item.get("name").and_then(|v| v.as_str()) else {
+    let Some(projects) = root.get("projects").and_then(|v| v.as_array()) else {
+        return results;
+    };
+    for proj in projects {
+        let Some(id) = proj.get("id").and_then(|v| v.as_str()) else {
             continue;
         };
-        if !fname.ends_with(".toml") || fname == "revoked.toml" {
-            continue;
-        }
-        let raw_url = format!("{HORIZON_MODS_RAW_BASE}{fname}");
-        let Ok(r) = agent.get(&raw_url).call() else {
-            continue;
-        };
-        let Ok(toml) = r.into_string() else {
-            continue;
-        };
-        if !commit_prefix.is_empty() && !toml.contains(commit_prefix) {
-            continue;
-        }
-        let kind = parse_toml_field(&toml, "kind").unwrap_or("content-mod");
+        let kind = proj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let allowed = match kind {
-            "wasm-mod" | "wasm" => caps.wasm_mods,
-            "content-mod" | "content" | "datapack" | "resourcepack" => caps.content_mods,
+            "mod" => caps.content_mods || caps.wasm_mods,
+            "resourcepack" | "datapack" => caps.content_mods,
+            "shader" | "shaderpack" => caps.shader_packs,
             _ => false,
         };
         if !allowed {
             continue;
         }
-        let id = fname.trim_end_matches(".toml").to_owned();
-        let name = parse_toml_field(&toml, "name").unwrap_or(&id).to_owned();
-        let version = parse_toml_field(&toml, "version").unwrap_or("latest").to_owned();
-        let Some(url) = parse_toml_field(&toml, "url")
-            .or_else(|| parse_toml_field(&toml, "download_url"))
-        else {
+        let Some(versions) = proj.get("versions").and_then(|v| v.as_array()) else {
             continue;
         };
-        let sha256 = parse_toml_field(&toml, "sha256").unwrap_or("").to_owned();
+        let matching = versions.iter().find(|v| {
+            v.get("game")
+                .and_then(|g| g.as_str())
+                .is_some_and(|g| g == engine_id)
+        });
+        let Some(ver_obj) = matching else {
+            continue;
+        };
+        let version = ver_obj
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest");
+        let Some(file_obj) = ver_obj.get("file").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(url) = file_obj.get("url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let sha256 = file_obj
+            .get("sha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let name = proj.get("name").and_then(|v| v.as_str()).unwrap_or(id);
         let installed = mods_dir.join(format!("{id}.hmod")).is_file();
         results.push(CatalogModEntry {
-            id,
-            name,
-            version,
+            id: id.to_owned(),
+            name: name.to_owned(),
+            version: version.to_owned(),
             kind: kind.to_owned(),
             download_url: url.to_owned(),
-            sha256,
+            sha256: sha256.to_owned(),
             installed,
         });
+        if results.len() >= 60 {
+            break;
+        }
     }
     results
+}
+
+pub fn install_mod_to_engine_progress(
+    app_root: &Path,
+    engine_id: &str,
+    entry: &CatalogModEntry,
+    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+) -> Result<String, String> {
+    let dest: PathBuf = app_root
+        .join("mods")
+        .join(engine_id)
+        .join(format!("{}.hmod", entry.id));
+    let (bytes, _) =
+        download_verified_cafe_progress(&entry.download_url, &dest, &entry.sha256, 0, progress)?;
+    let kb = (bytes / 1024).max(1);
+    Ok(format!("Installed {} v{} ({kb} KB)", entry.name, entry.version))
 }
 
 pub fn install_mod_to_engine(
@@ -648,11 +804,8 @@ pub fn install_mod_to_engine(
     engine_id: &str,
     entry: &CatalogModEntry,
 ) -> Result<String, String> {
-    let dest: PathBuf = app_root
-        .join("mods")
-        .join(engine_id)
-        .join(format!("{}.hmod", entry.id));
-    let (bytes, _) = download_verified_cafe(&entry.download_url, &dest, &entry.sha256)?;
-    let kb = bytes / 1024;
-    Ok(format!("Installed {} ({kb} KB)", entry.name))
+    let root = app_root.to_path_buf();
+    let eid = engine_id.to_owned();
+    let entry = entry.clone();
+    with_large_stack(move || install_mod_to_engine_progress(&root, &eid, &entry, None))?
 }

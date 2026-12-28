@@ -7,7 +7,7 @@
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[path = "../../loading_app/src/local_wire.rs"]
 mod local_wire;
@@ -177,6 +177,7 @@ enum Page {
     Servers,
     Settings,
     AgentControl,
+    Progress,
     About,
 }
 
@@ -195,6 +196,9 @@ struct NightLauncherState {
     engines: Vec<DiscoveredEngine>,
     catalog: Option<hub::ReleasesCatalog>,
     catalog_mods: Vec<hub::CatalogModEntry>,
+    mods_loading: Arc<Mutex<Option<Vec<hub::CatalogModEntry>>>>,
+    mods_fetching: bool,
+    progress: Arc<Mutex<hub::ProgressState>>,
     selected_engine: usize,
     worlds: Vec<String>,
     selected_world: Option<String>,
@@ -218,6 +222,9 @@ impl NightLauncherState {
             engines: Vec::new(),
             catalog: None,
             catalog_mods: Vec::new(),
+            mods_loading: Arc::new(Mutex::new(None)),
+            mods_fetching: false,
+            progress: Arc::new(Mutex::new(hub::ProgressState::default())),
             selected_engine: 0,
             worlds: Vec::new(),
             selected_world: None,
@@ -237,9 +244,187 @@ impl NightLauncherState {
         if self.mcp_service.is_some() {
             return;
         }
-        if let Ok(service) = Service::open(&self.base, NightMcpBackend) {
-            report("Horizon Night: Native MCP vault initialized");
-            self.mcp_service = Some(service);
+        let base = self.base.clone();
+        let res = std::thread::Builder::new()
+            .name("night-mcp-init".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || Service::open(&base, NightMcpBackend))
+            .ok()
+            .and_then(|h| h.join().ok());
+        match res {
+            Some(Ok(service)) => {
+                report("Horizon Night: Native MCP vault initialized");
+                self.mcp_service = Some(service);
+                self.status_note = "Agent Control MCP vault initialized.".to_owned();
+            }
+            Some(Err(e)) => {
+                self.status_note = format!("MCP init failed: {e:?}");
+            }
+            None => {
+                self.status_note = "Failed to spawn MCP init thread.".to_owned();
+            }
+        }
+    }
+
+    fn start_async_mods_fetch(&mut self) {
+        if self.mods_fetching {
+            return;
+        }
+        let Some(eng) = self.active_engine().cloned() else {
+            return;
+        };
+        self.mods_fetching = true;
+        if let Ok(mut slot) = self.mods_loading.lock() {
+            *slot = None;
+        }
+        let base = self.base.clone();
+        let eid = eng.manifest.id.clone();
+        let commit = eng.manifest.horizon_commit.clone();
+        let caps = eng.manifest.capabilities.clone();
+        let slot = Arc::clone(&self.mods_loading);
+        let _ = std::thread::Builder::new()
+            .name("night-mods".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let fetched = hub::fetch_compatible_mods(&base, &eid, &commit, &caps);
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(fetched);
+                }
+            });
+    }
+
+    fn start_async_engine_download(&mut self, entry: hub::CatalogEngineEntry) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Downloading {}", entry.display_name),
+                detail: "Connecting to GitHub Releases...".to_owned(),
+                received: 0,
+                total: entry.size_bytes,
+                done: false,
+                error: None,
+                result_message: None,
+                refresh_engines: true,
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-dl-eng".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let res = hub::download_engine_with_progress(&base, &entry, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => {
+                            let _ = write_selected_engine(&base, &entry.id);
+                            g.result_message = Some(msg);
+                        }
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
+    fn start_async_asset_prepare(&mut self, mc_ver: String) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Preparing Minecraft {mc_ver} Assets"),
+                detail: "Fetching Mojang manifest...".to_owned(),
+                received: 0,
+                total: 0,
+                done: false,
+                error: None,
+                result_message: None,
+                refresh_engines: true,
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-prep".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let res = hub::prepare_assets_with_progress(&base, &mc_ver, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => g.result_message = Some(msg),
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
+    fn start_async_mod_install(&mut self, engine_id: String, entry: hub::CatalogModEntry) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Installing {}", entry.name),
+                detail: format!("Downloading {} v{}...", entry.name, entry.version),
+                received: 0,
+                total: 0,
+                done: false,
+                error: None,
+                result_message: None,
+                refresh_engines: false,
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-dl-mod".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let res = hub::install_mod_to_engine_progress(&base, &engine_id, &entry, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => g.result_message = Some(msg),
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
+    fn poll_background_jobs(&mut self) {
+        if self.mods_fetching {
+            if let Ok(mut slot) = self.mods_loading.lock() {
+                if let Some(mods) = slot.take() {
+                    self.catalog_mods = mods;
+                    self.mods_fetching = false;
+                }
+            }
+        }
+        if self.page == Page::Progress {
+            let finished = self.progress.lock().ok().and_then(|mut g| {
+                if g.done && g.error.is_none() {
+                    let msg = g.result_message.take().unwrap_or_else(|| "Done.".to_owned());
+                    let refresh = g.refresh_engines;
+                    g.done = false;
+                    Some((msg, refresh))
+                } else {
+                    None
+                }
+            });
+            if let Some((msg, need_refresh)) = finished {
+                self.status_note = msg;
+                if need_refresh {
+                    self.refresh_engines();
+                    self.page = Page::Home;
+                } else {
+                    self.start_async_mods_fetch();
+                    self.page = Page::Mods;
+                }
+            }
         }
     }
 
@@ -540,10 +725,16 @@ impl NightLauncherState {
                     };
                     push_row(&m.name, &detail, st);
                 }
-                if self.catalog_mods.is_empty() {
+                if self.mods_fetching {
                     push_row(
-                        "No catalog mods loaded",
-                        "Press Refresh Mods to fetch horizon-mods",
+                        "Loading compatible mods...",
+                        &format!("Fetching horizon-mods for {ver}"),
+                        DISABLED,
+                    );
+                } else if self.catalog_mods.is_empty() {
+                    push_row(
+                        &format!("No mods found for {ver}"),
+                        "Press Refresh Mods to retry",
                         DISABLED,
                     );
                 }
@@ -658,7 +849,25 @@ impl NightLauncherState {
                     format!("MCP vault uninitialized ({ip})")
                 };
                 out.description = Text::new(&mcp_status);
+                if self.mcp_service.is_none() {
+                    push_row("Initialize Agent Control", "Create local MCP vault on SD", ACTIVE);
+                } else {
+                    push_row("Agent Control Active", &format!("Listening on {ip}"), SELECTED);
+                }
                 push_row("Back", "Return to Play", ACTIVE);
+            }
+            Page::Progress => {
+                if let Ok(g) = self.progress.lock() {
+                    out.title = Text::new(if g.title.is_empty() { "Working..." } else { &g.title });
+                    if let Some(err) = &g.error {
+                        out.description = Text::new(&format!("Failed: {err}"));
+                        push_row("Back", "Return to menu", ACTIVE);
+                    } else {
+                        out.description = Text::new(&g.detail);
+                        push_row(&g.bar_text(), &g.size_text(), SELECTED);
+                        push_row("Please wait...", "Do not power off the Wii U", DISABLED);
+                    }
+                }
             }
             Page::About => {
                 out.title = Text::new("About Horizon Wii U");
@@ -701,15 +910,8 @@ impl NightLauncherState {
                 self.page = Page::Versions;
             }
             OPEN_MODS => {
-                if let Some(eng) = self.active_engine().cloned() {
-                    self.catalog_mods = hub::fetch_compatible_mods(
-                        &self.base,
-                        &eng.manifest.id,
-                        &eng.manifest.horizon_commit,
-                        &eng.manifest.capabilities,
-                    );
-                }
                 self.page = Page::Mods;
+                self.start_async_mods_fetch();
             }
             CYCLE_ENGINE_PREV => {
                 if !self.engines.is_empty() {
@@ -776,6 +978,7 @@ impl NightLauncherState {
             ACTIVATE => self.activate(usize::from(index)),
             TICK => {
                 let _ = self.online.tick();
+                self.poll_background_jobs();
             }
             SHUTDOWN => {
                 self.online.shutdown();
@@ -803,15 +1006,7 @@ impl NightLauncherState {
                         .and_then(|c| c.engines.iter().find(|e| e.id == chosen.manifest.id))
                         .cloned()
                     {
-                        self.status_note = match hub::download_engine_from_catalog(&self.base, &cat_entry) {
-                            Ok(msg) => {
-                                self.refresh_engines();
-                                let _ = write_selected_engine(&self.base, &cat_entry.id);
-                                msg
-                            }
-                            Err(err) => format!("Download failed: {err}"),
-                        };
-                        self.page = Page::Home;
+                        self.start_async_engine_download(cat_entry);
                     }
                 } else if idx == shown {
                     self.catalog = hub::fetch_releases_catalog(&self.base);
@@ -835,26 +1030,13 @@ impl NightLauncherState {
             }
             Page::Mods => {
                 let shown = self.catalog_mods.len().min(ROWS - 2);
-                if idx < shown {
+                if !self.mods_fetching && idx < shown {
                     if let Some(eng) = self.active_engine().cloned() {
                         let m = self.catalog_mods[idx].clone();
-                        self.status_note = match hub::install_mod_to_engine(&self.base, &eng.manifest.id, &m) {
-                            Ok(msg) => {
-                                self.catalog_mods[idx].installed = true;
-                                msg
-                            }
-                            Err(err) => format!("Mod install failed: {err}"),
-                        };
+                        self.start_async_mod_install(eng.manifest.id, m);
                     }
-                } else if idx == shown {
-                    if let Some(eng) = self.active_engine().cloned() {
-                        self.catalog_mods = hub::fetch_compatible_mods(
-                            &self.base,
-                            &eng.manifest.id,
-                            &eng.manifest.horizon_commit,
-                            &eng.manifest.capabilities,
-                        );
-                    }
+                } else if idx == shown || (self.catalog_mods.is_empty() && idx == 1) {
+                    self.start_async_mods_fetch();
                 } else {
                     self.page = Page::Home;
                 }
@@ -923,8 +1105,21 @@ impl NightLauncherState {
                 }
                 let _ = self.store.commit(&self.prefs);
             }
+            Page::AgentControl => {
+                if idx == 0 && self.mcp_service.is_none() {
+                    self.try_start_mcp();
+                } else {
+                    self.page = Page::Home;
+                }
+            }
+            Page::Progress => {
+                let can_exit = self.progress.lock().map(|g| !g.active).unwrap_or(true);
+                if can_exit {
+                    self.page = Page::Home;
+                }
+            }
             Page::About => self.page = Page::Versions,
-            Page::AgentControl | Page::Home | Page::Microsoft => self.page = Page::Home,
+            Page::Home | Page::Microsoft => self.page = Page::Home,
         }
     }
 
@@ -944,13 +1139,7 @@ impl NightLauncherState {
                 .and_then(|c| c.engines.iter().find(|e| e.id == engine.manifest.id))
                 .cloned()
             {
-                self.status_note = match hub::download_engine_from_catalog(&self.base, &cat_entry) {
-                    Ok(msg) => {
-                        self.refresh_engines();
-                        msg
-                    }
-                    Err(err) => format!("Engine download failed: {err}"),
-                };
+                self.start_async_engine_download(cat_entry);
             } else {
                 self.status_note = "Engine not in catalog; drop engine.json + .rpx in engines/.".to_owned();
             }
@@ -961,13 +1150,7 @@ impl NightLauncherState {
                 self.status_note = "Sign in with Microsoft (or copy PC-prepared horizon-data.bin) to prepare assets.".to_owned();
                 return;
             }
-            self.status_note = match hub::prepare_assets_streaming(&self.base, &engine.manifest.minecraft_version) {
-                Ok(msg) => {
-                    self.refresh_engines();
-                    msg
-                }
-                Err(err) => format!("Asset preparation failed: {err}"),
-            };
+            self.start_async_asset_prepare(engine.manifest.minecraft_version);
         }
     }
 

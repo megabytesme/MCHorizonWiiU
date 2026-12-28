@@ -469,6 +469,7 @@ pub struct Launcher<'a, F: SessionFactory> {
     pending: Option<StartMode>,
     foreground: bool,
     previous_buttons: Option<u32>,
+    engine_cycle_cooldown: u8,
     touch_ready: bool,
     touch_held: bool,
     touch_action: Option<Action>,
@@ -506,6 +507,7 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             pending: None,
             foreground: true,
             previous_buttons: None,
+            engine_cycle_cooldown: 0,
             touch_ready: false,
             touch_held: false,
             touch_action: None,
@@ -588,6 +590,9 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
         if !self.foreground || self.view.page == Page::Exiting {
             return;
         }
+        if self.engine_cycle_cooldown > 0 {
+            self.engine_cycle_cooldown -= 1;
+        }
         let Some(previous) = self.previous_buttons else {
             if held == 0 {
                 self.previous_buttons = Some(0);
@@ -668,11 +673,13 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             }
         }
         if self.view.page == Page::Home && self.view.local.is_some() {
-            if pressed & crate::ZL != 0 {
+            if pressed & crate::ZL != 0 && self.engine_cycle_cooldown == 0 {
+                self.engine_cycle_cooldown = 20;
                 self.local_intent = Some((local_wire::CYCLE_ENGINE_PREV, 0));
                 return;
             }
-            if pressed & crate::ZR != 0 {
+            if pressed & crate::ZR != 0 && self.engine_cycle_cooldown == 0 {
+                self.engine_cycle_cooldown = 20;
                 self.local_intent = Some((local_wire::CYCLE_ENGINE_NEXT, 0));
                 return;
             }

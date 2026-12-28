@@ -173,17 +173,17 @@ void shell_stop_loading_music(void)
 }
 #endif
 
-static uint32_t map_buttons(uint32_t buttons)
+static uint32_t map_buttons(uint32_t hold, uint32_t trigger)
 {
-   return (buttons & VPAD_BUTTON_UP ? 1 : 0) |
-          (buttons & VPAD_BUTTON_DOWN ? 2 : 0) |
-          (buttons & VPAD_BUTTON_A ? 4 : 0) |
-          (buttons & VPAD_BUTTON_B ? 8 : 0) |
-          (buttons & VPAD_BUTTON_LEFT ? 16 : 0) |
-          (buttons & VPAD_BUTTON_RIGHT ? 32 : 0) |
-          (buttons & VPAD_BUTTON_ZL ? 64 : 0) |
-          (buttons & VPAD_BUTTON_ZR ? 128 : 0) |
-          (buttons & VPAD_BUTTON_Y ? 256 : 0);
+   return (hold & VPAD_BUTTON_UP ? 1 : 0) |
+          (hold & VPAD_BUTTON_DOWN ? 2 : 0) |
+          (hold & VPAD_BUTTON_A ? 4 : 0) |
+          (hold & VPAD_BUTTON_B ? 8 : 0) |
+          (hold & VPAD_BUTTON_LEFT ? 16 : 0) |
+          (hold & VPAD_BUTTON_RIGHT ? 32 : 0) |
+          (trigger & VPAD_BUTTON_ZL ? 64 : 0) |
+          (trigger & VPAD_BUTTON_ZR ? 128 : 0) |
+          (trigger & VPAD_BUTTON_Y ? 256 : 0);
 }
 
 int32_t shell_poll_input(LauncherSample *samples)
@@ -215,7 +215,7 @@ int32_t shell_poll_input(LauncherSample *samples)
    /* WUT supplies newest first. Process all hardware samples in order. */
    for (int32_t index = 0; index < count; ++index) {
       const VPADStatus *sample = &batch[count - 1 - index];
-      LauncherSample out = {.buttons = map_buttons(sample->hold)};
+      LauncherSample out = {.buttons = map_buttons(sample->hold, sample->trigger)};
       if (sample->tpNormal.touched) {
          VPADTouchData calibrated = {0};
          VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_1280X720, &calibrated, &sample->tpNormal);
