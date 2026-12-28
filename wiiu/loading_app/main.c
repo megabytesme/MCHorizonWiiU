@@ -28,6 +28,7 @@ static uint32_t app_acquired(void *context)
 {
    (void)context;
    sFocused = 1;
+   horizon_wiiu_audio_foreground_acquired();
    return 0;
 }
 
@@ -35,6 +36,7 @@ static uint32_t app_released(void *context)
 {
    (void)context;
    sFocused = 0;
+   horizon_wiiu_audio_foreground_released();
    horizon_loading_host_drain_overlap();
    horizon_gx2_world_scale_foreground_released();
    return 0;

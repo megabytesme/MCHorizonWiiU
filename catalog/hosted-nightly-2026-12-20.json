@@ -14,13 +14,13 @@
     "sha256": "72ee75b21b158e90333afd070d4a4add4c6059a695fb0eb32ac832e3a6818221"
   },
   "cargo_lock_sha256": "adac93ea6887e2cf65800167fe143bf471b9aae0eb2f1d915ad07bc70ad3cc4e",
-  "output_tree": "8adcf004d04c9589b5e289cacf8d7821ef47f6c8",
+  "output_tree": "e40f96217abd6472a4cd68b0534f3c41c88da7a2",
   "series": [
     {
       "file": "patches/c666da0ce8ba97d5542e9d321d40f9df10455e29/0001-wiiu-26.3-port.patch",
-      "sha256": "de79dbaa1784debf4adc05a7fd73e22c473f16aa6ce42e76fce92ec4faa42a42",
+      "sha256": "38b9080c74bd7969551487e3e3253172ff685d13f23998fba8497c2231e81327",
       "input_tree": "ea4bf802b8dbc07d5bbdb13499c86ce94cbb9ec1",
-      "output_tree": "8adcf004d04c9589b5e289cacf8d7821ef47f6c8"
+      "output_tree": "e40f96217abd6472a4cd68b0534f3c41c88da7a2"
     }
   ],
   "candidate": {
