@@ -116,6 +116,8 @@ impl night_menu::GameFiles for NativeFiles {
             Some("World is locked or inaccessible")
         } else if save::incompatible_version(path).is_some() {
             Some("Incompatible save version")
+        } else if save::newer_data_version_message(path).is_some() {
+            Some("Saved in a newer Minecraft version (cannot open without corruption)")
         } else if save::needs_file_fixes(path) || save::downgraded_from(path).is_some() {
             Some("Open in the game menu for upgrade or backup")
         } else if !horizon_client::game::hosted_world_profile_matches(

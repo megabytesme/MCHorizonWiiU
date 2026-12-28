@@ -40,6 +40,15 @@ extern void horizon_loading_host_set_gx2_active(bool active);
 extern void horizon_loading_host_drain_overlap(void);
 extern void horizon_gx2_world_scale_foreground_released(void);
 #endif
+#ifdef HORIZON_WIIU_UNIFIED_LAUNCHER
+extern void horizon_wiiu_init_app_root(const char *argv0);
+extern const char *horizon_wiiu_app_root(void);
+void shell_destroy_view(void)
+{
+   horizon_gx2_hud_destroy(view);
+   view = NULL;
+}
+#endif
 extern const unsigned char _binary_pregame_gsh_start[];
 extern int32_t horizon_pregame_run(void);
 
@@ -324,6 +333,11 @@ int main(int argc, char **argv)
    OSReport("Horizon Wii U startup: argv0=%s app_root=%s\n",
             argv0 ? argv0 : "<null>", horizon_wiiu_app_root());
    horizon_wiiu_memory_init();
+#elif defined(HORIZON_WIIU_UNIFIED_LAUNCHER)
+   const char *argv0 = (argc > 0 && argv) ? argv[0] : NULL;
+   horizon_wiiu_init_app_root(argv0);
+   OSReport("Horizon Wii U Unified Launcher startup: argv0=%s app_root=%s\n",
+            argv0 ? argv0 : "<null>", horizon_wiiu_app_root());
 #else
    (void)argc;
    (void)argv;
@@ -340,6 +354,8 @@ int main(int argc, char **argv)
    WHBMountSdCard();
    horizon_wiiu_memory_report_display_surfaces();
    horizon_gx2_profile_init();
+#elif defined(HORIZON_WIIU_UNIFIED_LAUNCHER)
+   WHBMountSdCard();
 #endif
    const int32_t result = horizon_pregame_run();
 #ifdef HORIZON_WIIU_HOSTED

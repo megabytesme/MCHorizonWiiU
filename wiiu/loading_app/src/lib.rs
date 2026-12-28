@@ -181,7 +181,81 @@ fn report_core_topology_once() {
     }
 }
 
+#[cfg(feature = "hosted-night")]
 mod hosted;
+
+#[cfg(not(feature = "hosted-night"))]
+mod hosted {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum BenchmarkOutcome {
+        Completed,
+        Cancelled,
+        Failed,
+    }
+    pub(super) mod mcp {
+        pub(crate) struct Startup;
+        impl Startup {
+            pub(crate) fn poll_cancel(&self) -> bool {
+                false
+            }
+            pub(crate) fn begin_handoff(&self) -> bool {
+                true
+            }
+        }
+        pub(crate) fn benchmark_started() {}
+        pub(crate) fn benchmark_closing() {}
+        pub(crate) fn take_benchmark_cancel() -> bool {
+            false
+        }
+        pub(crate) fn withdraw() {}
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LaunchTicket {
+    #[serde(default)]
+    launcher_wuhb: Option<String>,
+    #[serde(default)]
+    profile_name: Option<String>,
+    #[serde(default)]
+    world: Option<String>,
+    #[serde(default)]
+    server: Option<String>,
+}
+
+unsafe extern "C" {
+    fn horizon_wiiu_consume_launch_ticket(
+        app_root: *const std::ffi::c_char,
+        buf: *mut std::ffi::c_char,
+        buf_cap: usize,
+    ) -> i32;
+    #[cfg(not(feature = "hosted-night"))]
+    fn horizon_wiiu_set_return_launcher(path: *const std::ffi::c_char);
+}
+
+fn consume_engine_launch_ticket(app_root: &str) -> Option<LaunchTicket> {
+    let c_root = CString::new(app_root).ok()?;
+    let mut buf = vec![0u8; 4096];
+    let n = unsafe {
+        horizon_wiiu_consume_launch_ticket(
+            c_root.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if n <= 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&buf[..n as usize]).ok()?;
+    let ticket: LaunchTicket = serde_json::from_str(text).ok()?;
+    #[cfg(not(feature = "hosted-night"))]
+    if let Some(ref launcher) = ticket.launcher_wuhb {
+        if let Ok(c_launcher) = CString::new(launcher.as_str()) {
+            unsafe { horizon_wiiu_set_return_launcher(c_launcher.as_ptr()) };
+        }
+    }
+    Some(ticket)
+}
 
 fn model_bake_profile_phase() -> Option<u8> {
     use std::io::Read as _;
@@ -242,8 +316,40 @@ pub extern "C" fn horizon_wiiu_app_run() -> i32 {
     };
     startup_report!("GX2 presenter creation complete");
     let mut host = LoadingHost::new(&mut presenter);
+    let ticket = consume_engine_launch_ticket(cafe_app_root());
+    let resources_dir = format!(
+        "{}/.local/horizon-client/{}",
+        cafe_app_root(),
+        horizon_core::VANILLA_VERSION
+    );
+    let player_name = ticket
+        .as_ref()
+        .and_then(|t| t.profile_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Player".to_owned());
+    let mut options = vec![
+        "--home".to_owned(),
+        cafe_app_root().to_owned(),
+        "--resources".to_owned(),
+        resources_dir,
+        "--name".to_owned(),
+        player_name,
+    ];
+    if let Some(world) = ticket.as_ref().and_then(|t| t.world.clone()) {
+        options.extend(["--quickPlaySingleplayer".to_owned(), world]);
+    }
+    if let Some(server) = ticket.as_ref().and_then(|t| t.server.clone()) {
+        options.extend(["--quickPlayMultiplayer".to_owned(), server]);
+    }
     startup_report!("Horizon entry call begin");
-    let outcome = horizon_client::entry::main_with_cafe_host(Default::default(), &mut host);
+    let outcome = match horizon_client::entry::run_hosted_cafe(&mut host, options, [true, true], None)
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            log::error!("Horizon Cafe engine error: {error}");
+            return LOADING_FAILED;
+        }
+    };
     startup_report!("Horizon entry call returned");
     if let CafeRunOutcome::Loading(session) = &outcome {
         if session.status() == CafeLoadingStatus::Failed {

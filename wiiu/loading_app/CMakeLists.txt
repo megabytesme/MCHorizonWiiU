@@ -177,20 +177,28 @@ set_target_properties(horizon_wiiu_loading_rustlib PROPERTIES IMPORTED_LOCATION 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../loading_host"
    "${CMAKE_CURRENT_BINARY_DIR}/loading_host")
 
+option(HORIZON_WIIU_ENGINE_ONLY "Build decoupled engine RPX without embedded Night shell" OFF)
 add_executable(horizon_wiiu_loading_app
    "${WUT_CRT0_OBJECT}"
    memory.c
    ../platform/src/process_id.c
    ../platform/src/netconf_bridge.c
+   ../platform/src/aroma_launch.c
    ../audio/audio.c
    ../platform/src/keyboard_bridge.c
    ../platform/src/mouse_bridge.c
    ../platform/src/vpad_bridge.c
    "${HORIZON_WIIU_WINIT_TV_SIZE_SOURCE}")
-if(NOT HORIZON_WIIU_HOSTED_SHELL)
-   message(FATAL_ERROR "Set HORIZON_WIIU_HOSTED_SHELL to the verified Night source")
+if(HORIZON_WIIU_ENGINE_ONLY)
+   target_sources(horizon_wiiu_loading_app PRIVATE engine_main.c)
+   target_include_directories(horizon_wiiu_loading_app PRIVATE ../loading_host)
+   target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_ENGINE_ONLY=1)
+else()
+   if(NOT HORIZON_WIIU_HOSTED_SHELL)
+      message(FATAL_ERROR "Set HORIZON_WIIU_HOSTED_SHELL to the verified Night source")
+   endif()
+   add_subdirectory("${HORIZON_WIIU_HOSTED_SHELL}" "${CMAKE_CURRENT_BINARY_DIR}/night")
 endif()
-add_subdirectory("${HORIZON_WIIU_HOSTED_SHELL}" "${CMAKE_CURRENT_BINARY_DIR}/night")
 set(HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU" CACHE STRING "Default SD app directory name")
 target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_DEFAULT_APP_DIR="${HORIZON_WIIU_DEFAULT_APP_DIR}")
 target_include_directories(horizon_wiiu_loading_app PRIVATE ../audio ../platform/src)

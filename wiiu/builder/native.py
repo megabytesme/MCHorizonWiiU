@@ -391,9 +391,25 @@ def compile_game(directory, source, manifest, tools, sysroot, packages, embedded
     shutil.copyfile(native / "horizon_wiiu_loading_app.rpx", directory / packages[0])
     title = "Horizon Wii U" if embedded else "Horizon Wii U Game"
     pack = [commands["wuhbtool"], str(directory / packages[0]),
-            str(directory / packages[1]), f"--name={title}", "--short-name=Horizon"]
+            str(directory / packages[1]), f"--name={title}", "--short-name=Horizon",
+            *boot_splash_args()]
     run(pack, env)
     return [*build_commands, configure, link, pack]
+
+
+def boot_splash_args(boot_dir=None):
+    """Return wuhbtool metadata & boot splash image arguments (no boot audio)."""
+    base = Path(boot_dir or os.environ.get("HORIZON_WIIU_BOOT_ASSETS_DIR") or (ROOT / "wiiu/assets/boot"))
+    args = ["--author=MCHorizonPorts"]
+    for flag, filename in (
+        ("--icon", "iconTex.png"),
+        ("--tv-image", "bootTvTex.png"),
+        ("--drc-image", "bootDrcTex.png"),
+    ):
+        asset = base / filename
+        if asset.is_file():
+            args.append(f"{flag}={asset}")
+    return args
 
 
 def build_game(recipe, recipe_hash, assembly, inputs, build_root, resources_hash=None, integrated=False):

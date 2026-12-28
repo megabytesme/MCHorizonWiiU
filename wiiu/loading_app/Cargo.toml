@@ -8,7 +8,8 @@ publish = false
 crate-type = ["staticlib"]
 
 [features]
-default = ["gx2-screen-overlays"]
+default = ["gx2-screen-overlays", "hosted-night"]
+hosted-night = ["dep:horizon-wiiu-mcp", "dep:horizon-wiiu-microsoft", "dep:horizon-wiiu-security"]
 stock-worldgen-collision = ["horizon-client/stock-worldgen-collision"]
 gx2-clear-fog = ["horizon-wiiu-loading-host/gx2-clear-fog"]
 gx2-screen-overlays = ["gx2-hud-view-lanes", "horizon-wiiu-loading-host/gx2-screen-overlays"]
@@ -16,10 +17,11 @@ gx2-hud-view-lanes = ["horizon-wiiu-loading-host/gx2-hud-view-lanes"]
 stock-hud-seed = ["horizon-client/stock-hud-seed", "horizon-wiiu-loading-host/stock-hud-seed"]
 
 [dependencies]
-horizon-wiiu-mcp = { path = "../mcp" }
+horizon-wiiu-mcp = { path = "../mcp", optional = true }
 zeroize = "1"
-horizon-wiiu-microsoft = { path = "../microsoft" }
-horizon-wiiu-security = { path = "../security" }
+horizon-wiiu-microsoft = { path = "../microsoft", optional = true }
+horizon-wiiu-security = { path = "../security", optional = true }
+horizon-core = { path = "../../crates/horizon-core" }
 horizon-client = { path = "../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
 horizon-wiiu-entropy = { path = "../entropy" }
 horizon-wiiu-loading-host = { path = "../loading_host" }

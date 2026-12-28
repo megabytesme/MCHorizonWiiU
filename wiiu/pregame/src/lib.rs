@@ -15,6 +15,12 @@ mod hosted;
 #[cfg(all(horizon_wiiu_cafe, not(horizon_wiiu_hosted)))]
 mod mock;
 
+#[cfg(horizon_wiiu_unified_launcher)]
+#[panic_handler]
+fn unified_panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
 pub const UP: u32 = 1;
 pub const DOWN: u32 = 2;
 pub const ACCEPT: u32 = 4;
