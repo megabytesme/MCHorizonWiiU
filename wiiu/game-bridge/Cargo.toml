@@ -19,4 +19,4 @@ log = "0.4"
 [workspace]
 
 [patch.crates-io]
-getrandom = { path = "../../third_party/getrandom-0.4.3" }
+getrandom = { path = "../../third_party/getrandom-0.4.4" }

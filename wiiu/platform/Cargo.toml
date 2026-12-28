@@ -24,4 +24,4 @@ horizon-terrain-mesh = { path = "../../crates/horizon-terrain-mesh", default-fea
 # Use the same shader translation fixes as the Horizon workspace.
 naga = { path = "../../third_party/naga" }
 # Keep the custom backend symbols version-specific on Cafe.
-getrandom = { path = "../../third_party/getrandom-0.4.3" }
+getrandom = { path = "../../third_party/getrandom-0.4.4" }

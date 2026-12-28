@@ -10,11 +10,10 @@ from core import (ROOT, TARGET, VERSION_PATTERN, artifacts, client_input, discar
                   digest, fields, file_digest, isolated, parse_json, pattern, verify_source,
                   write_record)
 
-MANIFEST = ROOT / "catalog/hosted-nightly-2026-11-20.json"
+MANIFEST = ROOT / "catalog/hosted-nightly-2026-12-23.json"
 MANIFESTS = {
-    "2026-11-20": MANIFEST,
     "2026-12-20": ROOT / "catalog/hosted-nightly-2026-12-20.json",
-    "2026-12-23": ROOT / "catalog/hosted-nightly-2026-12-23.json",
+    "2026-12-23": MANIFEST,
 }
 OVERLAYS = ("ring", "png", "ureq")
 MIT_UPSTREAMS = {"69fab597a6f0e8a6ce524d38d1b73e599e343034"}
@@ -125,11 +124,11 @@ def validate(spec):
         raise ValueError("hosted Nightly final tree mismatch")
 
 
-def read_recipe(base_fingerprint, manifest=MANIFEST):
+def read_recipe(base_fingerprint=None, manifest=MANIFEST):
     payload = manifest.read_bytes()
     spec = parse_json(payload)
     validate(spec)
-    if spec["base_recipe_sha256"] != base_fingerprint:
+    if base_fingerprint is not None and spec["base_recipe_sha256"] != base_fingerprint:
         raise ValueError("hosted Nightly recipe does not match its toolchain recipe")
     patches = {item["file"]: source.checked_bytes(ROOT, item["file"], item["sha256"])
                for item in spec["series"]}

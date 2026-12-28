@@ -57,7 +57,7 @@ Horizon Night enforces `launcher_abi_min <= LAUNCHER_ABI <= launcher_abi_max` (`
 
 ## Building From Source (Optional — For Developers & Baked Native Mods)
 
-See [docs/builder.md](docs/builder.md) and [docs/inputs.md](docs/inputs.md) for the WSL CafeOS toolchain (`powerpc-nintendo-cafe`, WUT, `wuhbtool`) and compile-time native Rust mod baking (`--mod <.hmod>`).
+See [docs/building.md](docs/building.md) for the WSL CafeOS toolchain (`powerpc-nintendo-cafe`, WUT, `wuhbtool`), upstream patches, and compile-time native Rust mod baking (`kind = "native-mod"`).
 
 ---
 
