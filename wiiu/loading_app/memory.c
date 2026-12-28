@@ -11,7 +11,7 @@
 #include <whb/gfx.h>
 
 #ifndef HORIZON_WIIU_DEFAULT_APP_DIR
-#define HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU"
+#define HORIZON_WIIU_DEFAULT_APP_DIR "MCHorizonWiiU"
 #endif
 static char s_app_root[256] = "/vol/external01/wiiu/apps/" HORIZON_WIIU_DEFAULT_APP_DIR;
 

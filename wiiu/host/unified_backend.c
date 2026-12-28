@@ -62,7 +62,7 @@ typedef enum UnifiedPage {
    UPAGE_AGENT = 5,
 } UnifiedPage;
 
-static char g_app_root[256] = "/vol/external01/wiiu/apps/HorizonWiiU";
+static char g_app_root[256] = "/vol/external01/wiiu/apps/MCHorizonWiiU";
 static HorizonDiscoveredEngine g_engines[HORIZON_ENGINE_MAX_DISCOVERED];
 static uint32_t g_engine_count = 0;
 static uint32_t g_selected_engine = 0;

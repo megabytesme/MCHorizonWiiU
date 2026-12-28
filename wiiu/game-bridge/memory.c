@@ -9,7 +9,7 @@
 #include <whb/gfx.h>
 
 static MEMHeapHandle default_heap;
-static char s_app_root[256] = "/vol/external01/wiiu/apps/HorizonWiiU";
+static char s_app_root[256] = "/vol/external01/wiiu/apps/MCHorizonWiiU";
 
 static bool ascii_ieq_prefix(const char *s, const char *prefix, size_t n)
 {

@@ -341,7 +341,7 @@ impl NightLauncherState {
         if let Ok(mut g) = self.progress.lock() {
             *g = hub::ProgressState {
                 active: true,
-                title: format!("Preparing Minecraft {mc_ver} Assets"),
+                title: format!("Preparing Minecraft {mc_ver}"),
                 detail: "Fetching Mojang manifest...".to_owned(),
                 received: 0,
                 total: 0,
@@ -787,27 +787,69 @@ impl NightLauncherState {
                         .map(|e| e.manifest.minecraft_version.as_str())
                         .unwrap_or("26.4.1");
                     out.title = Text::new(&format!("{} v{}", m.name, m.version));
-                    let desc = if !m.summary.is_empty() {
-                        &m.summary
-                    } else if !m.description.is_empty() {
-                        &m.description
+                    let full_desc = if !m.description.is_empty() {
+                        m.description.replace('\r', " ").replace('\n', " ")
+                    } else if !m.summary.is_empty() {
+                        m.summary.replace('\r', " ").replace('\n', " ")
                     } else {
-                        "No description provided."
+                        "No description provided.".to_owned()
                     };
-                    out.description = Text::new(desc);
+                    let header_desc = if !m.summary.is_empty() {
+                        m.summary.replace('\r', " ").replace('\n', " ")
+                    } else {
+                        full_desc.clone()
+                    };
+                    out.description = Text::new(&header_desc);
                     if m.installed {
                         push_row("Installed", &format!("mods/{ver}/{}.hmod", m.id), SELECTED);
                     } else {
                         push_row("Install Mod", &format!("Download for Minecraft {ver}"), ACTIVE);
                     }
-                    if !m.authors.is_empty() {
-                        push_row("Author", &m.authors, DISABLED);
+                    // Word-wrap the full description into up to 2 info rows (~100 chars each)
+                    let mut rest = full_desc.trim();
+                    for line_idx in 0..2 {
+                        if rest.is_empty() {
+                            break;
+                        }
+                        let take_a = rest.len().min(44);
+                        let split_a = if take_a < rest.len() {
+                            rest[..take_a].rfind(' ').unwrap_or(take_a)
+                        } else {
+                            take_a
+                        };
+                        let part_a = rest[..split_a].trim();
+                        rest = rest[split_a..].trim_start();
+                        let take_b = rest.len().min(62);
+                        let split_b = if take_b < rest.len() {
+                            rest[..take_b].rfind(' ').unwrap_or(take_b)
+                        } else {
+                            take_b
+                        };
+                        let part_b = rest[..split_b].trim();
+                        rest = rest[split_b..].trim_start();
+                        let label = if part_a.is_empty() && line_idx == 0 {
+                            "Details"
+                        } else {
+                            part_a
+                        };
+                        push_row(label, part_b, DISABLED);
                     }
-                    if !m.tags.is_empty() {
-                        push_row("Tags", &m.tags, DISABLED);
+                    let mut meta_left = String::new();
+                    if !m.authors.is_empty() {
+                        meta_left = format!("By {}", m.authors);
                     }
                     if !m.license.is_empty() {
-                        push_row("License", &m.license, DISABLED);
+                        if !meta_left.is_empty() {
+                            meta_left.push_str(" | ");
+                        }
+                        meta_left.push_str(&m.license);
+                    }
+                    if !meta_left.is_empty() || !m.tags.is_empty() {
+                        push_row(
+                            if meta_left.is_empty() { "Tags" } else { &meta_left },
+                            &m.tags,
+                            DISABLED,
+                        );
                     }
                     push_row("Back to Mods", "", ACTIVE);
                 } else {
@@ -1282,7 +1324,7 @@ impl NightLauncherState {
             report(&format!("Horizon Night pulley32be warn: {err}"));
         }
         let (prof_name, prof_id, online_id) = self.active_profile();
-        let launcher_rel = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";
+        let launcher_rel = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
         let c_root = CString::new(self.base.to_string_lossy().as_ref()).unwrap();
         let c_ver = CString::new(engine.manifest.minecraft_version.as_str()).unwrap();
         let c_eng = CString::new(engine.engine_rpx_rel.as_str()).unwrap();

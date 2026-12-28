@@ -323,7 +323,11 @@ pub fn download_verified_cafe_progress(
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
-    let part = dest.with_extension("part");
+    let part = if dest.extension().and_then(|e| e.to_str()) == Some("part") {
+        dest.with_extension("tmp")
+    } else {
+        dest.with_extension("part")
+    };
     let _ = fs::remove_file(&part);
 
     let agent = http_agent();
@@ -601,7 +605,7 @@ pub fn prepare_assets_with_progress(
         "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/horizon-oracles-{minecraft_version}.zip"
     );
     let expected_oracle_sha = oracle_zip_sha256_for(minecraft_version);
-    let oracle_zip = resources_dir.join("horizon-oracles.zip.part");
+    let oracle_zip = resources_dir.join("horizon-oracles.zip");
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
             g.detail = format!("[1/3] Downloading Minecraft {minecraft_version} parity data...");
@@ -669,7 +673,7 @@ pub fn prepare_assets_with_progress(
             g.received = 0;
         }
     }
-    let jar_path = resources_dir.join("client.jar.part");
+    let jar_path = resources_dir.join("client.jar");
     download_verified_cafe_progress(client_url, &jar_path, "", client_size, progress.clone())?;
 
     // Phase 3: Extract assets/, data/, pack.png from client.jar, then registries.json last

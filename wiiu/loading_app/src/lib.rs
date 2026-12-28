@@ -62,7 +62,7 @@ const REMOTE_SERVER_START_FAILED: i32 = 6;
 static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
     horizon_client_platform::cafe_memory::MeasuredSystem;
 
-const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
+const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/MCHorizonWiiU";
 
 extern "C" {
     fn horizon_wiiu_app_root() -> *const std::ffi::c_char;

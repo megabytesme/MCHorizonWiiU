@@ -35,7 +35,7 @@ extern void horizon_gx2_world_scale_foreground_released(void);
 static bool g_app_exiting = false;
 static bool g_game_focused = true;
 static bool g_game_release_pending = false;
-static char g_return_wuhb[256] = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";
+static char g_return_wuhb[256] = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
 
 void horizon_wiiu_set_return_launcher(const char *path)
 {

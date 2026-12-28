@@ -256,7 +256,7 @@ int32_t horizon_wiiu_write_launch_ticket(const char *app_root,
    write_json_escaped(fp, strip_sd_prefix(engine_rel));
    fputs(",\n  \"launcher_wuhb\": ", fp);
    write_json_escaped(fp, launcher_rel ? strip_sd_prefix(launcher_rel)
-                                       : "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb");
+                                       : "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb");
    fputs(",\n  \"profile_name\": ", fp);
    write_json_escaped(fp, profile_name ? profile_name : "Player");
    fputs(",\n  \"profile_identity\": ", fp);
