@@ -711,6 +711,11 @@ pub fn prepare_assets_with_progress(
         &pano_overrides,
         progress.as_ref(),
     )?;
+    // ResourceSource::list_under("assets"|"data", kinds) discovers namespaces via
+    // fs::read_dir(root.join(top)) before walking horizon-data.bin! Ensure the
+    // empty `assets/minecraft` and `data/minecraft` namespace directories exist.
+    let _ = fs::create_dir_all(resources_dir.join("assets").join("minecraft"));
+    let _ = fs::create_dir_all(resources_dir.join("data").join("minecraft"));
     let _ = extract_zip_to_dir(
         &jar_path,
         &resources_dir,
