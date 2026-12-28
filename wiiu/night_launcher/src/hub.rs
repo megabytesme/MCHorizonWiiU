@@ -694,16 +694,10 @@ pub fn prepare_assets_with_progress(
     let jar_path = resources_dir.join("client.jar");
     download_verified_cafe_progress(client_url, &jar_path, "", client_size, progress.clone())?;
 
-    // Phase 3: Extract assets/, data/, pack.png from client.jar, download real panorama faces,
-    // pack portable HZDATA v2 `horizon-data.bin`, then extract registries.json last.
-    let count = extract_zip_to_dir(
-        &jar_path,
-        &resources_dir,
-        |name| name.starts_with("assets/") || name.starts_with("data/") || name == "pack.png",
-        progress.as_ref(),
-        "[3/3] Extracting Minecraft assets",
-    )?;
-    download_panorama_from_asset_index(&agent, &resources_dir, progress.as_ref());
+    // Phase 3: Download real title panorama faces into memory, stream client.jar + panorama +
+    // worldgen/structure directly into HZDATA v2 `horizon-data.bin` (zero loose assets/data
+    // files on SD -> avoids FAT32 waste & Cemu Windows MAX_PATH!), then extract registries.json last.
+    let pano_overrides = download_panorama_overrides(&agent, &resources_dir, progress.as_ref());
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
             g.detail = format!("[3/3] Packing horizon-data.bin for {minecraft_version}...");
@@ -711,7 +705,19 @@ pub fn prepare_assets_with_progress(
             g.total = 0;
         }
     }
-    let _ = build_portable_horizon_data_bin(&resources_dir, progress.as_ref());
+    let count = build_horizon_data_bin_from_jar(
+        &jar_path,
+        &resources_dir,
+        &pano_overrides,
+        progress.as_ref(),
+    )?;
+    let _ = extract_zip_to_dir(
+        &jar_path,
+        &resources_dir,
+        |name| name == "pack.png",
+        None,
+        "Extracting pack.png",
+    );
     extract_zip_to_dir(
         &oracle_zip,
         &resources_dir,
@@ -724,33 +730,26 @@ pub fn prepare_assets_with_progress(
     let _ = fs::remove_file(&oracle_zip);
 
     Ok(format!(
-        "Minecraft {minecraft_version} assets ready ({count} files extracted)!"
+        "Minecraft {minecraft_version} assets ready ({count} entries packed)!"
     ))
 }
 
-fn download_panorama_from_asset_index(
+fn download_panorama_overrides(
     agent: &ureq::Agent,
     resources_dir: &Path,
     progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
-) {
+) -> BTreeMap<String, Vec<u8>> {
+    let mut overrides = BTreeMap::new();
     let idx_path = resources_dir.join("asset-index.json");
     let Ok(text) = fs::read_to_string(&idx_path) else {
-        return;
+        return overrides;
     };
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return;
+        return overrides;
     };
     let Some(objects) = root.get("objects").and_then(|v| v.as_object()) else {
-        return;
+        return overrides;
     };
-    let bg_dir = resources_dir
-        .join("assets")
-        .join("minecraft")
-        .join("textures")
-        .join("gui")
-        .join("title")
-        .join("background");
-    let _ = fs::create_dir_all(&bg_dir);
     let names = [
         "panorama_0.png",
         "panorama_1.png",
@@ -786,18 +785,20 @@ fn download_panorama_from_asset_index(
         if let Ok(resp) = agent.get(&url).call() {
             let mut bytes = Vec::new();
             if resp.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                let out_path = bg_dir.join(name);
-                let part = out_path.with_extension("part");
-                if fs::write(&part, &bytes).is_ok() {
-                    let _ = fs::remove_file(&out_path);
-                    let _ = fs::rename(&part, &out_path);
-                }
+                overrides.insert(format!("assets/{key}"), bytes);
             }
         }
     }
+    overrides
 }
 
-fn collect_hzdata_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf, u64)>) {
+enum HzSource<'a> {
+    Jar(usize),
+    Memory(&'a [u8]),
+    Disk(PathBuf),
+}
+
+fn collect_hzdata_files<'a>(dir: &Path, prefix: &str, out: &mut Vec<(String, HzSource<'a>, u64)>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
@@ -815,21 +816,38 @@ fn collect_hzdata_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf
             if meta.is_dir() {
                 collect_hzdata_files(&path, &rel, out);
             } else if meta.is_file() && holds_hzdata_file(&rel) {
-                out.push((rel, path, meta.len()));
+                out.push((rel, HzSource::Disk(path), meta.len()));
             }
         }
     }
 }
 
-fn build_portable_horizon_data_bin(
+fn build_horizon_data_bin_from_jar(
+    jar_path: &Path,
     resources_dir: &Path,
+    overrides: &BTreeMap<String, Vec<u8>>,
     progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let src_bytes = fs::read(resources_dir.join("horizon-resources.json"))
         .map_err(|e| format!("read horizon-resources.json: {e}"))?;
-    let mut items: Vec<(String, PathBuf, u64)> = Vec::with_capacity(24000);
-    collect_hzdata_files(&resources_dir.join("assets"), "assets", &mut items);
-    collect_hzdata_files(&resources_dir.join("data"), "data", &mut items);
+    let jar_file = File::open(jar_path).map_err(|e| format!("open client.jar: {e}"))?;
+    let mut zip = zip::ZipArchive::new(jar_file).map_err(|e| format!("parse client.jar: {e}"))?;
+
+    let mut items: Vec<(String, HzSource<'_>, u64)> = Vec::with_capacity(zip.len() + 64);
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).map_err(|e| format!("jar entry {i}: {e}"))?;
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.into_owned();
+        if entry.is_dir() || !holds_hzdata_file(&name) || overrides.contains_key(&name) {
+            continue;
+        }
+        items.push((name, HzSource::Jar(i), entry.size()));
+    }
+    for (k, v) in overrides {
+        items.push((k.clone(), HzSource::Memory(v.as_slice()), v.len() as u64));
+    }
     collect_hzdata_files(
         &resources_dir.join("worldgen").join("structure"),
         "worldgen/structure",
@@ -893,19 +911,36 @@ fn build_portable_horizon_data_bin(
 
     let mut io_buf = vec![0u8; 64 * 1024];
     let total_items = items.len() as u64;
-    for (i, (_, path, fsz)) in items.iter().enumerate() {
+    for (i, (_, src, fsz)) in items.iter().enumerate() {
         if *fsz > 0 {
-            let mut hi = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-            loop {
-                let n = hi.read(&mut io_buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
+            match src {
+                HzSource::Jar(idx) => {
+                    let mut entry = zip.by_index(*idx).map_err(|e| format!("inflate jar {idx}: {e}"))?;
+                    loop {
+                        let n = entry.read(&mut io_buf).map_err(|e| e.to_string())?;
+                        if n == 0 {
+                            break;
+                        }
+                        out.write_all(&io_buf[..n]).map_err(|e| e.to_string())?;
+                    }
                 }
-                out.write_all(&io_buf[..n]).map_err(|e| e.to_string())?;
+                HzSource::Memory(bytes) => {
+                    out.write_all(bytes).map_err(|e| e.to_string())?;
+                }
+                HzSource::Disk(path) => {
+                    let mut hi = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+                    loop {
+                        let n = hi.read(&mut io_buf).map_err(|e| e.to_string())?;
+                        if n == 0 {
+                            break;
+                        }
+                        out.write_all(&io_buf[..n]).map_err(|e| e.to_string())?;
+                    }
+                }
             }
         }
         if let Some(p) = progress {
-            if (i + 1) % 400 == 0 || i + 1 == items.len() {
+            if (i + 1) % 300 == 0 || i + 1 == items.len() {
                 if let Ok(mut g) = p.lock() {
                     g.detail = format!("[3/3] Packing horizon-data.bin ({}/{total_items})...", i + 1);
                     g.received = (i + 1) as u64;
@@ -918,7 +953,7 @@ fn build_portable_horizon_data_bin(
     drop(out);
     let _ = fs::remove_file(&out_path);
     fs::rename(&part_path, &out_path).map_err(|e| format!("rename horizon-data.bin: {e}"))?;
-    Ok(())
+    Ok(total_items)
 }
 
 fn parse_toml_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
