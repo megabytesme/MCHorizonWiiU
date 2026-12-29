@@ -11,7 +11,11 @@
     "changelog": [
       "Two-Track release catalog with fail-safe redirect discovery and offline cache",
       "In-launcher versioned engine updates and dynamic parity oracle URLs"
-    ]
+    ],
+    "wuhb_sha256": "93ff99d6cae29070edcce3e8013084c386db20dc0633d86fe5acb60e4a5c8b6a",
+    "wuhb_bytes": 4912016,
+    "sd_zip_sha256": "ce2ab49372fdc4e861f38311a429f96aa9058a3b592b39421841b0b0cd22807a",
+    "sd_zip_bytes": 4864601
   },
   "engines": [
     {
@@ -44,7 +48,10 @@
         "wasm_mods": true,
         "shader_packs": false,
         "baked_native_mods": []
-      }
+      },
+      "rpx_sha256": "7394824427198b06ea60b4c987017caf32f001f7b382e8af1c58e88d14871ead",
+      "rpx_bytes": 42401000,
+      "oracles_bytes": 7969237
     },
     {
       "id": "26.3",
@@ -76,7 +83,10 @@
         "wasm_mods": true,
         "shader_packs": false,
         "baked_native_mods": []
-      }
+      },
+      "rpx_sha256": "500210961babb7a34c28bc1b735e3c9cdbdccfc8abd2657d44923c9b8762f283",
+      "rpx_bytes": 40725926,
+      "oracles_bytes": 7657005
     }
   ]
 }

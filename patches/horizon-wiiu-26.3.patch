@@ -1,0 +1,1839 @@
+diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
+index 34277b1e0b..8a15eb228b 100644
+--- a/crates/horizon-assets/src/zip.rs
++++ b/crates/horizon-assets/src/zip.rs
+@@ -18,7 +18,7 @@ use zip::{CompressionMethod, ZipArchive};
+ const MAX_ENTRY: usize = 1 << 30;
+ /// The most every entry inflates to together, once per archive: per-entry
+ /// limits still let a bomb spend its budget one 1 GiB entry at a time.
+-const MAX_TOTAL: usize = 4 << 30;
++const MAX_TOTAL: u64 = 4 << 30;
+ 
+ use crate::resource_source::metadata_fingerprint;
+ 
+@@ -44,7 +44,17 @@ fn read_at(file: &fs::File, out: &mut [u8], at: u64) -> io::Result<usize> {
+     return std::os::unix::fs::FileExt::read_at(file, out, at);
+     #[cfg(windows)]
+     return std::os::windows::fs::FileExt::seek_read(file, out, at);
+-    #[cfg(not(any(unix, windows)))]
++    #[cfg(target_os = "cafe")]
++    {
++        static CAFE_READ_AT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
++        let _guard = CAFE_READ_AT_LOCK
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut handle = file;
++        handle.seek(SeekFrom::Start(at))?;
++        return handle.read(out);
++    }
++    #[cfg(not(any(unix, windows, target_os = "cafe")))]
+     {
+         let _ = (file, out, at);
+         Err(io::Error::new(
+@@ -223,7 +233,7 @@ impl Zip {
+             entries,
+             folders,
+             len,
+-            budget: AtomicU64::new(MAX_TOTAL as u64),
++            budget: AtomicU64::new(MAX_TOTAL),
+         })
+     }
+     /// The central directory on, as read at opening: every entry's name, sizes
+diff --git a/crates/horizon-client-render/src/graphics.rs b/crates/horizon-client-render/src/graphics.rs
+index a2de1dcf74..490eec1994 100644
+--- a/crates/horizon-client-render/src/graphics.rs
++++ b/crates/horizon-client-render/src/graphics.rs
+@@ -17,23 +17,10 @@ pub struct WorldResolution {
+     pub surface_bytes: u32,
+ }
+ 
+-/// The Wii U experiment uses the hosted profiling mode that records GPU endpoints.
++/// Dynamic Resolution is enabled on Wii U Cafe and controlled via Video Settings.
+ #[cfg(target_os = "cafe")]
+ pub fn cafe_dynamic_resolution_trial() -> bool {
+-    use std::io::Read;
+-
+-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    *AVAILABLE.get_or_init(|| {
+-        let root = Path::new("/vol/external01/wiiu/apps/HorizonWiiU");
+-        if !root.join("gx2-drs-experimental.enable").is_file() {
+-            return false;
+-        }
+-        let mut mode = [0];
+-        fs::File::open(root.join("gx2-profile.enable"))
+-            .and_then(|mut marker| marker.read_exact(&mut mode))
+-            .is_ok()
+-            && mode == [b'4']
+-    })
++    true
+ }
+ 
+ /// Written beside it before a window's HDR output is switched on, naming the graphics driver it
+@@ -1168,9 +1155,9 @@ impl Default for Graphics {
+             workers: 0,
+             parallel_tick: ParallelTickMode::Off,
+             overlay: Overlay::Off,
+-            resolution_scale: 100,
+-            dynamic_resolution: false,
+-            target_fps: 60,
++            resolution_scale: if cfg!(target_os = "cafe") { 75 } else { 100 },
++            dynamic_resolution: cfg!(target_os = "cafe"),
++            target_fps: if cfg!(target_os = "cafe") { 30 } else { 60 },
+             fxaa: false,
+             taa: false,
+             msaa4x: false,
+diff --git a/crates/horizon-client-render/src/graphics_preset.rs b/crates/horizon-client-render/src/graphics_preset.rs
+index 21be68563b..4a28305025 100644
+--- a/crates/horizon-client-render/src/graphics_preset.rs
++++ b/crates/horizon-client-render/src/graphics_preset.rs
+@@ -162,7 +162,7 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
+     g.animated_textures = true;
+     g.dither_cutout_mips = t.dither_cutout_mips;
+     g.resolution_scale = t.resolution_scale;
+-    g.dynamic_resolution = false;
++    g.dynamic_resolution = cfg!(target_os = "cafe");
+     g.fxaa = t.fxaa;
+     g.taa = false;
+     g.msaa4x = false;
+diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
+index 54056976ab..e784669eaf 100644
+--- a/crates/horizon-client/src/game/interface/pad_menu.rs
++++ b/crates/horizon-client/src/game/interface/pad_menu.rs
+@@ -1506,6 +1506,17 @@ impl Game<'_> {
+             self.pad_yield_input(event_loop);
+         }
+         // Focus lands on the menu as it opens when the pad was in use.
++        #[cfg(target_os = "cafe")]
++        if self.pad.in_use
++            && self.pad.menu.focus.is_none()
++            && self.pad_focus_mode()
++            && self.pad.menu.open_polls >= 3
++            && !self.pad_targets().is_empty()
++        {
++            self.pad.menu.pos = None;
++            self.pad_take_pointer(event_loop);
++        }
++        #[cfg(not(target_os = "cafe"))]
+         if self.pad.in_use && self.pad.menu.pos.is_none() && self.pad.menu.open_polls == 3 {
+             self.pad_take_pointer(event_loop);
+         }
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index 029ae1f61b..d04c903418 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -252,7 +252,7 @@ impl Game<'_> {
+             self.restore_held_keys();
+         }
+         #[cfg(target_os = "cafe")]
+-        if self.cafe_hosted {
++        if self.window.is_none() {
+             if capture && !self.captured {
+                 self.mouse.set_ignore_first_move();
+             }
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index 690deb21d1..d5a027038e 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -283,7 +283,7 @@ impl Game<'_> {
+             #[cfg(not(target_os = "cafe"))]
+             None => self.options.headless,
+             #[cfg(target_os = "cafe")]
+-            None => self.options.headless || self.cafe_hosted,
++            None => true,
+         };
+         if !ours {
+             return;
+diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
+index f5fda54347..1be7629bc3 100644
+--- a/crates/horizon-client/src/mod_content.rs
++++ b/crates/horizon-client/src/mod_content.rs
+@@ -3343,6 +3343,9 @@ mod carver_registry;
+ #[path = "mod_content_biomes.rs"]
+ pub mod biomes;
+ 
++#[cfg(any(target_vendor = "uwp", target_os = "cafe", test))]
++mod uwp_overlay;
++
+ /// The overlay being written: `out` mirrors `base` through links, and a
+ /// directory becomes real only when something inside it is written.
+ struct Overlay<'a> {
+@@ -3361,6 +3364,20 @@ impl Overlay<'_> {
+             out,
+             written: Default::default(),
+         };
++        #[cfg(target_os = "cafe")]
++        {
++            let started = std::time::Instant::now();
++            // Cafe keeps vanilla assets packed inside horizon-data.bin (no loose assets/ tree),
++            // so pass "" as prepared_bundle to preserve horizon-data.bin in the mod-content root.
++            let copied = uwp_overlay::materialize(base, out, "", &[], 1)?;
++            log::info!(
++                "Horizon Cafe: copied {} prepared files ({} bytes) for mod staging in {} ms",
++                copied.files,
++                copied.bytes,
++                started.elapsed().as_millis()
++            );
++        }
++        #[cfg(not(target_os = "cafe"))]
+         overlay.link_children(Path::new(""))?;
+         Ok(overlay)
+     }
+@@ -3400,6 +3417,7 @@ impl Overlay<'_> {
+                 fs::remove_file(&path)?;
+             }
+             fs::create_dir(&path)?;
++            #[cfg(not(target_os = "cafe"))]
+             self.link_children(&at)?;
+         }
+         Ok(())
+@@ -3462,6 +3480,14 @@ fn link_file(
+     if !symlink && hard_link(target, at).is_ok() {
+         return Ok(());
+     }
++    #[cfg(target_os = "cafe")]
++    {
++        let _ = fs::remove_file(at);
++        let mut src = fs::File::open(target)?;
++        let mut dst = fs::File::create(at)?;
++        std::io::copy(&mut src, &mut dst).map(|_| ())
++    }
++    #[cfg(not(target_os = "cafe"))]
+     fs::copy(target, at).map(|_| ())
+ }
+ 
+@@ -4008,8 +4034,9 @@ fn stamp(
+     let meta = |path: &Path| -> Result<String> {
+         let m = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+         let modified = m
+-            .modified()?
+-            .duration_since(std::time::UNIX_EPOCH)
++            .modified()
++            .ok()
++            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+             .unwrap_or_default();
+         Ok(format!(
+             "{} {} {}",
+@@ -4022,8 +4049,16 @@ fn stamp(
+         "horizon mod content 7".to_owned(),
+         serde_json::to_string(inventory)?,
+     ];
++    #[cfg(target_os = "cafe")]
++    parts.push(
++        std::env::current_exe()
++            .ok()
++            .and_then(|p| meta(&p).ok())
++            .unwrap_or_else(|| "cafe-engine".to_owned()),
++    );
++    #[cfg(not(target_os = "cafe"))]
+     parts.push(meta(&std::env::current_exe()?)?);
+-    let base = std::path::absolute(base)?;
++    let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+     parts.push(
+         String::from_utf8_lossy(&fs::read(base.join("horizon-resources.json"))?).into_owned(),
+     );
+diff --git a/crates/horizon-client/src/mod_content/load_conditions.rs b/crates/horizon-client/src/mod_content/load_conditions.rs
+index a3dc75323f..af1f9259c2 100644
+--- a/crates/horizon-client/src/mod_content/load_conditions.rs
++++ b/crates/horizon-client/src/mod_content/load_conditions.rs
+@@ -185,7 +185,7 @@ pub fn build_with_conditions(
+         }
+     }
+     // The overlay links to the base: a relative base would leave them dangling.
+-    let base = &std::path::absolute(base)?;
++    let base = &std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+     let loaded = load_layers(jar_store, mods)?;
+     let plan = Plan::of_mods(base, mods)?;
+     // Publish the completed tables as one generation. Passive asset layers
+@@ -640,7 +640,7 @@ pub fn resource_root_with_conditions(
+     } else {
+         // Code-only packages still own an inventory generation, but need no
+         // registry-table rewrite or content scan. Existing tables stay linked.
+-        let base = std::path::absolute(base)?;
++        let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+         let overlay = Overlay::new(&base, &out)?;
+         overlay.write(
+             horizon_mod_package::enabled::MARKER,
+diff --git a/crates/horizon-client/src/mod_content/root_lifetime.rs b/crates/horizon-client/src/mod_content/root_lifetime.rs
+index 2198543b22..0fb9c5214a 100644
+--- a/crates/horizon-client/src/mod_content/root_lifetime.rs
++++ b/crates/horizon-client/src/mod_content/root_lifetime.rs
+@@ -59,6 +59,12 @@ fn is_current(file: &fs::File, name: &Path) -> bool {
+ 
+ /// A shared hold on a root's lock file; `None` leaves only the in-process pin.
+ fn lock_shared(root: &Path) -> Option<fs::File> {
++    #[cfg(target_os = "cafe")]
++    {
++        let _ = root;
++        return None;
++    }
++    #[cfg(not(target_os = "cafe"))]
+     lock_shared_from(root, None)
+ }
+ 
+diff --git a/crates/horizon-client/src/mod_content/uwp_overlay.rs b/crates/horizon-client/src/mod_content/uwp_overlay.rs
+new file mode 100644
+index 0000000000..016a5f9ddb
+--- /dev/null
++++ b/crates/horizon-client/src/mod_content/uwp_overlay.rs
+@@ -0,0 +1,152 @@
++use std::{
++    fs, io,
++    path::{Path, PathBuf},
++    sync::{Arc, Mutex, mpsc},
++    thread,
++};
++
++/// Bound the number of pending file paths independently of the framework size.
++const PENDING_FILES: usize = 64;
++
++#[derive(Default, Debug)]
++pub(super) struct Copied {
++    pub(super) files: u64,
++    pub(super) bytes: u64,
++}
++
++fn copy_file_bytes(source: &Path, target: &Path) -> io::Result<u64> {
++    #[cfg(target_os = "cafe")]
++    {
++        let _ = fs::remove_file(target);
++        let mut src = fs::File::open(source)?;
++        let mut dst = fs::File::create(target)?;
++        io::copy(&mut src, &mut dst)
++    }
++    #[cfg(not(target_os = "cafe"))]
++    {
++        fs::copy(source, target)
++    }
++}
++
++pub(super) fn materialize(
++    base: &Path,
++    out: &Path,
++    prepared_bundle: &str,
++    rewrites: &[(&str, u64)],
++    workers: usize,
++) -> io::Result<Copied> {
++    let skip = |relative: &Path| {
++        // SoundRegistry and Audio read the layered ResourceSource over base.
++        relative == Path::new("assets/minecraft/sounds")
++            || relative == Path::new(prepared_bundle)
++            || rewrites.iter().any(|(name, _)| relative == Path::new(name))
++    };
++    if workers < 2 {
++        return materialize_serial(base, out, &skip);
++    }
++    thread::scope(|scope| {
++        let (send, receive) = mpsc::sync_channel::<(PathBuf, PathBuf)>(PENDING_FILES);
++        let receive = Arc::new(Mutex::new(receive));
++        let workers: Vec<_> = (0..workers)
++            .filter_map(|_| {
++                let receive = Arc::clone(&receive);
++                thread::Builder::new()
++                    .name("content-copy".into())
++                    .stack_size(256 * 1024)
++                    .spawn_scoped(scope, move || {
++                        let mut copied = Copied::default();
++                        loop {
++                            let next = receive.lock().unwrap_or_else(|e| e.into_inner()).recv();
++                            let Ok((source, target)) = next else {
++                                return Ok(copied);
++                            };
++                            copied.copy(&source, &target)?;
++                        }
++                    })
++                    .ok()
++            })
++            .collect();
++        if workers.is_empty() {
++            return materialize_serial(base, out, &skip);
++        }
++        drop(receive);
++        let walked = walk(base, out, Path::new(""), &skip, &mut |source, target| {
++            send.send((source, target)).map_err(|_| {
++                io::Error::new(io::ErrorKind::BrokenPipe, "content copy workers stopped")
++            })
++        });
++        drop(send);
++        let mut copied = Copied::default();
++        let mut failure = None;
++        for worker in workers {
++            match worker
++                .join()
++                .unwrap_or_else(|_| Err(io::Error::other("a content copy worker panicked")))
++            {
++                Ok(part) => {
++                    copied.files += part.files;
++                    copied.bytes += part.bytes;
++                }
++                Err(error) => {
++                    failure.get_or_insert(error);
++                }
++            }
++        }
++        failure.map_or(walked.map(|()| copied), Err)
++    })
++}
++
++impl Copied {
++    fn copy(&mut self, source: &Path, target: &Path) -> io::Result<()> {
++        self.bytes += copy_file_bytes(source, target).map_err(|err| {
++            io::Error::new(
++                err.kind(),
++                format!(
++                    "copying {} to {}: {err}",
++                    source.display(),
++                    target.display()
++                ),
++            )
++        })?;
++        self.files += 1;
++        Ok(())
++    }
++}
++
++fn materialize_serial(
++    base: &Path,
++    out: &Path,
++    skip: &impl Fn(&Path) -> bool,
++) -> io::Result<Copied> {
++    let mut copied = Copied::default();
++    walk(base, out, Path::new(""), skip, &mut |source, target| {
++        copied.copy(&source, &target)
++    })?;
++    Ok(copied)
++}
++
++fn walk(
++    base: &Path,
++    out: &Path,
++    directory: &Path,
++    skip: &impl Fn(&Path) -> bool,
++    copy: &mut impl FnMut(PathBuf, PathBuf) -> io::Result<()>,
++) -> io::Result<()> {
++    for item in fs::read_dir(base.join(directory))? {
++        let item = item?;
++        let relative = directory.join(item.file_name());
++        if skip(&relative) {
++            continue;
++        }
++        let source = item.path();
++        let target = out.join(&relative);
++        let kind = item.file_type()?;
++        if kind.is_dir() || (kind.is_symlink() && source.is_dir()) {
++            fs::create_dir_all(&target)?;
++            walk(base, out, &relative, skip, copy)?;
++        } else {
++            copy(source, target)?;
++        }
++    }
++    Ok(())
++}
+diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
+index 57aeee0af0..49a043c946 100644
+--- a/crates/horizon-client/src/platform/cafe.rs
++++ b/crates/horizon-client/src/platform/cafe.rs
+@@ -990,6 +990,7 @@ impl<'resources> CafeLoadingSession<'resources> {
+             _ => None,
+         };
+         game.world_renderer_ready = true;
++        game.pad.in_use = true;
+         game.apply_settings();
+         game.panorama_rotation = self.loading.panorama_rotation;
+         game.previous = Instant::now();
+diff --git a/crates/horizon-client/src/platform/cafe_performance.rs b/crates/horizon-client/src/platform/cafe_performance.rs
+index 842136cf5e..969f878fcf 100644
+--- a/crates/horizon-client/src/platform/cafe_performance.rs
++++ b/crates/horizon-client/src/platform/cafe_performance.rs
+@@ -124,8 +124,23 @@ impl CafeFrameWork {
+         if self.presented != [true; 2] {
+             return Err("unpaired_submission");
+         }
+-        let sample = self.gpu_sample.ok_or("missing_gpu_sample")?;
+         let resolution = self.world_resolution.ok_or("missing_world_resolution")?;
++        if self.terrain_sections.contains(&0) {
++            return Err("missing_terrain");
++        }
++        if resolution.requested_scale != resolution.effective_scale {
++            return Err("scale_fallback");
++        }
++        let Some(sample) = self.gpu_sample else {
++            // Without GX2 GPU timestamp profiling enabled, fall back to wall-clock
++            // frame duration so Dynamic Resolution works out-of-the-box on Cafe.
++            let frame_ms = frame.as_secs_f32() * 1000.0;
++            return if frame_ms.is_finite() && frame_ms > 0.0 && frame_ms < 250.0 {
++                Ok(frame_ms)
++            } else {
++                Err("invalid_wall_times")
++            };
++        };
+         let [[tv_top, tv_bottom], [pad_top, pad_bottom]] = sample.endpoints;
+         if sample.status != 1
+             || sample.submitted == 0
+@@ -138,12 +153,6 @@ impl CafeFrameWork {
+         {
+             return Err("invalid_gpu_endpoints");
+         }
+-        if self.terrain_sections.contains(&0) {
+-            return Err("missing_terrain");
+-        }
+-        if resolution.requested_scale != resolution.effective_scale {
+-            return Err("scale_fallback");
+-        }
+         if self.gpu_wait > self.submission || self.submission > frame {
+             return Err("invalid_wall_times");
+         }
+diff --git a/crates/horizon-mod-wasm/Cargo.toml b/crates/horizon-mod-wasm/Cargo.toml
+index 387bc27cdb..8367b7f420 100644
+--- a/crates/horizon-mod-wasm/Cargo.toml
++++ b/crates/horizon-mod-wasm/Cargo.toml
+@@ -24,7 +24,7 @@ wasmparser = "0.261"
+ wasmtime = { version = "50", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "parallel-compilation", "pulley", "threads"] }
+ 
+ [target.'cfg(target_os = "cafe")'.dependencies]
+-wasmtime = { version = "50", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "pulley"] }
++wasmtime = { version = "50", default-features = false, features = ["anyhow", "runtime", "std", "pulley"] }
+ 
+ [build-dependencies]
+ horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }
+diff --git a/crates/horizon-mod-wasm/src/compile_child.rs b/crates/horizon-mod-wasm/src/compile_child.rs
+index 9efcf14330..0136b58488 100644
+--- a/crates/horizon-mod-wasm/src/compile_child.rs
++++ b/crates/horizon-mod-wasm/src/compile_child.rs
+@@ -149,8 +149,16 @@ pub(crate) fn compile(input: &Path, expected_key: &str) -> wasmtime::Result<()>
+     if expected_key != ModuleCache::key(&engine, &bytes) {
+         return Err(io::Error::other("output does not match module cache key").into());
+     }
+-    let module = wasmtime::Module::new(&engine, &bytes)?;
+-    cache.write(&cache.entry_path(expected_key), &module)
++    #[cfg(target_os = "cafe")]
++    {
++        let _ = (cache, expected_key);
++        return Err(io::Error::other("compile_child disabled on Cafe; Horizon Night precompiles pulley32be").into());
++    }
++    #[cfg(not(target_os = "cafe"))]
++    {
++        let module = wasmtime::Module::new(&engine, &bytes)?;
++        cache.write(&cache.entry_path(expected_key), &module)
++    }
+ }
+ 
+ /// Waits only on process status; a compiler crash cannot unwind into the game.
+diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/link.rs
+index 201e7f5568..a7385cfeda 100644
+--- a/crates/horizon-mod-wasm/src/link.rs
++++ b/crates/horizon-mod-wasm/src/link.rs
+@@ -633,6 +633,9 @@ impl Layout {
+             Some(cache) => cache
+                 .load_or_compile(engine, member.module)
+                 .map(|(module, _)| module),
++            #[cfg(target_os = "cafe")]
++            None => crate::module_cache::ModuleCache::load_night_precompiled(engine, member.module, None),
++            #[cfg(not(target_os = "cafe"))]
+             None => Module::new(engine, member.module),
+         }
+         .map_err(|error| LinkError::compile(member.name, error))?;
+diff --git a/crates/horizon-mod-wasm/src/module_cache.rs b/crates/horizon-mod-wasm/src/module_cache.rs
+index 510febe181..eb9e0402d7 100644
+--- a/crates/horizon-mod-wasm/src/module_cache.rs
++++ b/crates/horizon-mod-wasm/src/module_cache.rs
+@@ -158,7 +158,13 @@ impl ModuleCache {
+         digest
+             .0
+             .update((horizon_guest_stack::HOST_HEADROOM as u64).to_le_bytes());
++        #[cfg(not(target_os = "cafe"))]
+         engine.precompile_compatibility_hash().hash(&mut digest);
++        #[cfg(target_os = "cafe")]
++        {
++            let _ = engine;
++            digest.0.update(b"pulley32be-night-v1");
++        }
+         format!("{:x}", digest.0.finalize())
+     }
+ 
+@@ -190,6 +196,37 @@ impl ModuleCache {
+         self.load_with_child_command(engine, bytes, child)
+     }
+ 
++    #[cfg(target_os = "cafe")]
++    pub(crate) fn load_night_precompiled(
++        engine: &Engine,
++        bytes: &[u8],
++        extra_root: Option<&Path>,
++    ) -> wasmtime::Result<Module> {
++        let digest = format!("{:x}", Sha256::digest(bytes));
++        let filename = format!("{digest}.cwasm");
++        let mut candidates = Vec::with_capacity(4);
++        if let Some(root) = extra_root {
++            candidates.push(root.join(&filename));
++        }
++        candidates.push(PathBuf::from("/vol/external01/wiiu/apps/HorizonWiiU/cache/pulley32be").join(&filename));
++        candidates.push(PathBuf::from("cache/pulley32be").join(&filename));
++        for path in &candidates {
++            if let Ok(cwasm) = fs::read(path) {
++                // SAFETY: Horizon Night precompiled this pulley32be module from the exact
++                // SHA-256-matched mod.wasm into the local trusted SD card cache.
++                match unsafe { Module::deserialize(engine, &cwasm) } {
++                    Ok(module) => return Ok(module),
++                    Err(why) => {
++                        log::warn!("pulley32be precompiled cache rejected {}: {why}", path.display());
++                    }
++                }
++            }
++        }
++        Err(wasmtime::Error::msg(format!(
++            "missing Horizon Night precompiled pulley32be module cache/pulley32be/{filename} — launch via HorizonWiiU.wuhb to precompile"
++        )))
++    }
++
+     pub(crate) fn load_with_child_command(
+         &self,
+         engine: &Engine,
+@@ -199,6 +236,14 @@ impl ModuleCache {
+             std::time::Duration,
+         )>,
+     ) -> wasmtime::Result<(Module, Source)> {
++        #[cfg(target_os = "cafe")]
++        {
++            let _ = child;
++            let module = Self::load_night_precompiled(engine, bytes, Some(&self.root))?;
++            return Ok((module, Source::Cached));
++        }
++        #[cfg(not(target_os = "cafe"))]
++        {
+         if let Some(why) = &self.disabled {
+             #[cfg(unix)]
+             if let Some((_, timeout)) = child.as_ref() {
+@@ -261,6 +306,7 @@ impl ModuleCache {
+             log::debug!("wasm module cache write {}: {why}", path.display());
+         }
+         Ok((module, Source::Compiled))
++        }
+     }
+ 
+     pub(crate) fn entry_path(&self, key: &str) -> PathBuf {
+@@ -301,6 +347,13 @@ impl ModuleCache {
+     }
+ 
+     pub(super) fn write(&self, path: &Path, module: &Module) -> wasmtime::Result<()> {
++        #[cfg(target_os = "cafe")]
++        {
++            let _ = (path, module);
++            return Err(wasmtime::Error::msg("runtime serialization disabled on Cafe"));
++        }
++        #[cfg(not(target_os = "cafe"))]
++        {
+         let bytes = module.serialize()?;
+         #[cfg(windows)]
+         self.folder
+@@ -314,6 +367,7 @@ impl ModuleCache {
+         #[cfg(not(windows))]
+         self.write_path(path, &bytes)?;
+         Ok(())
++        }
+     }
+ 
+     #[cfg(not(windows))]
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index 53484042dc..f6aec08497 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -267,7 +267,6 @@ pub(crate) fn engine_config() -> wasmtime::Config {
+     {
+         const CAFE_WASM_STACK_BYTES: usize = 512 * 1024;
+         const CAFE_HOST_HEADROOM_BYTES: usize = 128 * 1024;
+-        let _ = config.target("pulley32be");
+         config.signals_based_traps(false);
+         config.memory_init_cow(false);
+         config.memory_reservation(0);
+diff --git a/wiiu/loading_app/CMakeLists.txt b/wiiu/loading_app/CMakeLists.txt
+index 29b59479fa..248aa55e7d 100644
+--- a/wiiu/loading_app/CMakeLists.txt
++++ b/wiiu/loading_app/CMakeLists.txt
+@@ -199,7 +199,7 @@ else()
+    endif()
+    add_subdirectory("${HORIZON_WIIU_HOSTED_SHELL}" "${CMAKE_CURRENT_BINARY_DIR}/night")
+ endif()
+-set(HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU" CACHE STRING "Default SD app directory name")
++set(HORIZON_WIIU_DEFAULT_APP_DIR "MCHorizonWiiU" CACHE STRING "Default SD app directory name")
+ target_compile_definitions(horizon_wiiu_loading_app PRIVATE HORIZON_WIIU_DEFAULT_APP_DIR="${HORIZON_WIIU_DEFAULT_APP_DIR}")
+ target_include_directories(horizon_wiiu_loading_app PRIVATE ../audio ../platform/src)
+ if(HORIZON_WIIU_TRACE_VPAD_INPUT)
+diff --git a/wiiu/loading_app/engine_main.c b/wiiu/loading_app/engine_main.c
+index 22bd99de8e..b53db70e96 100644
+--- a/wiiu/loading_app/engine_main.c
++++ b/wiiu/loading_app/engine_main.c
+@@ -35,7 +35,7 @@ extern void horizon_gx2_world_scale_foreground_released(void);
+ static bool g_app_exiting = false;
+ static bool g_game_focused = true;
+ static bool g_game_release_pending = false;
+-static char g_return_wuhb[256] = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";
++static char g_return_wuhb[256] = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
+ 
+ void horizon_wiiu_set_return_launcher(const char *path)
+ {
+diff --git a/wiiu/loading_app/memory.c b/wiiu/loading_app/memory.c
+index 9efc635927..11ab34bacd 100644
+--- a/wiiu/loading_app/memory.c
++++ b/wiiu/loading_app/memory.c
+@@ -11,7 +11,7 @@
+ #include <whb/gfx.h>
+ 
+ #ifndef HORIZON_WIIU_DEFAULT_APP_DIR
+-#define HORIZON_WIIU_DEFAULT_APP_DIR "HorizonWiiU"
++#define HORIZON_WIIU_DEFAULT_APP_DIR "MCHorizonWiiU"
+ #endif
+ static char s_app_root[256] = "/vol/external01/wiiu/apps/" HORIZON_WIIU_DEFAULT_APP_DIR;
+ 
+diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
+index edc50f51e4..ea7356a116 100644
+--- a/wiiu/loading_app/src/lib.rs
++++ b/wiiu/loading_app/src/lib.rs
+@@ -62,7 +62,7 @@ const REMOTE_SERVER_START_FAILED: i32 = 6;
+ static CAFE_ALLOCATOR: horizon_client_platform::cafe_memory::MeasuredSystem =
+     horizon_client_platform::cafe_memory::MeasuredSystem;
+ 
+-const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/HorizonWiiU";
++const DEFAULT_CAFE_APP_ROOT: &str = "/vol/external01/wiiu/apps/MCHorizonWiiU";
+ 
+ extern "C" {
+     fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
+diff --git a/wiiu/loading_host/clouds.rs b/wiiu/loading_host/clouds.rs
+new file mode 100644
+index 0000000000..804661e318
+--- /dev/null
++++ b/wiiu/loading_host/clouds.rs
+@@ -0,0 +1,248 @@
++//! GX2 Fast/Fancy cloud layer reusing the colored-quad shader from `lightning.c`.
++
++use horizon_client::clouds::Input;
++use horizon_wiiu_gx2_terrain::TerrainClipRows;
++use std::{ffi::c_void, ptr::NonNull};
++
++const MAX_CLOUD_QUADS: usize = 16_384;
++const CELL_SIZE: f32 = 12.0;
++const CLOUD_THICKNESS: f32 = 4.0;
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Vertex {
++    position: [f32; 3],
++    color: [u8; 4],
++}
++
++unsafe extern "C" {
++    fn horizon_gx2_lightning_create(out: *mut *mut c_void) -> i32;
++    fn horizon_gx2_lightning_destroy(clouds: *mut c_void);
++    fn horizon_gx2_clouds_upload(
++        clouds: *mut c_void,
++        vertices: *const Vertex,
++        count: u32,
++    ) -> i32;
++    fn horizon_gx2_clouds_draw(
++        clouds: *mut c_void,
++        terrain: *mut c_void,
++        rect: *const u32,
++        clip_rows: *const f32,
++        fancy: u32,
++    ) -> i32;
++}
++
++#[derive(Default)]
++pub(crate) struct Clouds {
++    native: Option<NonNull<c_void>>,
++    vertices: Vec<Vertex>,
++    ready: bool,
++    fancy: bool,
++}
++
++fn sample_cloud(w: u32, h: u32, cells: &[bool], cx: i64, cz: i64) -> bool {
++    if w == 0 || h == 0 || cells.is_empty() {
++        return false;
++    }
++    let ux = cx.rem_euclid(i64::from(w)) as usize;
++    let uz = cz.rem_euclid(i64::from(h)) as usize;
++    cells.get(uz * w as usize + ux).copied().unwrap_or(false)
++}
++
++fn shade_rgba(base: [f32; 4], factor: f32, fade: f32) -> [u8; 4] {
++    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
++    [
++        to_u8(base[0] * factor),
++        to_u8(base[1] * factor),
++        to_u8(base[2] * factor),
++        to_u8(base[3] * fade),
++    ]
++}
++
++fn push_quad(out: &mut Vec<Vertex>, p: [[f32; 3]; 4], color: [u8; 4]) {
++    if out.len() + 4 <= MAX_CLOUD_QUADS * 4 {
++        for position in p {
++            out.push(Vertex { position, color });
++        }
++    }
++}
++
++impl Clouds {
++    pub(crate) fn prepare(&mut self, input: Option<&Input<'_>>) {
++        self.ready = false;
++        self.vertices.clear();
++        let Some(input) = input else {
++            return;
++        };
++        let (w, h, ref cells) = *input.texture;
++        if w == 0 || h == 0 || cells.is_empty() || input.color[3] <= 0.004 {
++            return;
++        }
++        self.fancy = !input.fast;
++        // Clamp cloud distance to a Wii U-friendly radius while covering the horizon cleanly.
++        let range_chunks = input.range.clamp(6, 20);
++        let radius = ((range_chunks * 16) as f32 / CELL_SIZE).ceil() as i32;
++        let max_dist = (radius as f32) * CELL_SIZE;
++        let fade_start = max_dist * 0.72;
++
++        let scroll = (input.time as f64 + input.partial_tick) * 0.03;
++        let world_x = input.camera.x + scroll;
++        let world_z = input.camera.z;
++        let cam_cx = (world_x / f64::from(CELL_SIZE)).floor() as i64;
++        let cam_cz = (world_z / f64::from(CELL_SIZE)).floor() as i64;
++        let frac_x = (world_x - (cam_cx as f64) * f64::from(CELL_SIZE)) as f32;
++        let frac_z = (world_z - (cam_cz as f64) * f64::from(CELL_SIZE)) as f32;
++        let y0 = (f64::from(input.height) - input.camera.y) as f32;
++        let y1 = y0 + CLOUD_THICKNESS;
++
++        let verts = &mut self.vertices;
++
++        for dz in -radius..=radius {
++            for dx in -radius..=radius {
++                if verts.len() >= MAX_CLOUD_QUADS * 4 {
++                    break;
++                }
++                let cx = cam_cx + i64::from(dx);
++                let cz = cam_cz + i64::from(dz);
++                if !sample_cloud(w, h, cells, cx, cz) {
++                    continue;
++                }
++                let x0 = (dx as f32) * CELL_SIZE - frac_x;
++                let z0 = (dz as f32) * CELL_SIZE - frac_z;
++                let x1 = x0 + CELL_SIZE;
++                let z1 = z0 + CELL_SIZE;
++                let mid_x = x0 + CELL_SIZE * 0.5;
++                let mid_z = z0 + CELL_SIZE * 0.5;
++                let dist = (mid_x * mid_x + mid_z * mid_z).sqrt();
++                if dist >= max_dist {
++                    continue;
++                }
++                let fade = if dist <= fade_start {
++                    1.0
++                } else {
++                    ((max_dist - dist) / (max_dist - fade_start)).clamp(0.0, 1.0)
++                };
++                if fade <= 0.01 {
++                    continue;
++                }
++
++                if input.fast {
++                    let c = shade_rgba(input.color, 1.0, fade * 0.82);
++                    push_quad(
++                        verts,
++                        [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
++                        c,
++                    );
++                } else {
++                    // Bottom face (visible when camera is below or inside cloud layer)
++                    if y0 >= -CLOUD_THICKNESS {
++                        let c = shade_rgba(input.color, 0.72, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]],
++                            c,
++                        );
++                    }
++                    // Top face (visible when camera is above or inside cloud layer)
++                    if y1 <= CLOUD_THICKNESS {
++                        let c = shade_rgba(input.color, 1.0, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]],
++                            c,
++                        );
++                    }
++                    // Exposed side faces
++                    if !sample_cloud(w, h, cells, cx - 1, cz) {
++                        let c = shade_rgba(input.color, 0.9, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]],
++                            c,
++                        );
++                    }
++                    if !sample_cloud(w, h, cells, cx + 1, cz) {
++                        let c = shade_rgba(input.color, 0.9, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x1, y0, z1], [x1, y1, z1], [x1, y1, z0], [x1, y0, z0]],
++                            c,
++                        );
++                    }
++                    if !sample_cloud(w, h, cells, cx, cz - 1) {
++                        let c = shade_rgba(input.color, 0.8, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z0]],
++                            c,
++                        );
++                    }
++                    if !sample_cloud(w, h, cells, cx, cz + 1) {
++                        let c = shade_rgba(input.color, 0.8, fade * 0.85);
++                        push_quad(
++                            verts,
++                            [[x0, y0, z1], [x0, y1, z1], [x1, y1, z1], [x1, y0, z1]],
++                            c,
++                        );
++                    }
++                }
++            }
++        }
++
++        if self.vertices.is_empty() {
++            return;
++        }
++        let native = match self.native {
++            Some(native) => native,
++            None => {
++                let mut ptr = std::ptr::null_mut();
++                if unsafe { horizon_gx2_lightning_create(&mut ptr) } != 0 {
++                    return;
++                }
++                let Some(native) = NonNull::new(ptr) else {
++                    return;
++                };
++                self.native = Some(native);
++                native
++            }
++        };
++        self.ready = unsafe {
++            horizon_gx2_clouds_upload(
++                native.as_ptr(),
++                self.vertices.as_ptr(),
++                self.vertices.len() as u32,
++            )
++        } == 0;
++    }
++
++    pub(crate) fn draw(
++        &self,
++        terrain: NonNull<c_void>,
++        rect: [u32; 4],
++        projection: &TerrainClipRows,
++    ) -> Result<(), &'static str> {
++        if let Some(native) = self.native.filter(|_| self.ready) {
++            if unsafe {
++                horizon_gx2_clouds_draw(
++                    native.as_ptr(),
++                    terrain.as_ptr(),
++                    rect.as_ptr(),
++                    projection.rows.as_ptr().cast(),
++                    u32::from(self.fancy),
++                )
++            } != 0
++            {
++                return Err("GX2 clouds draw failed");
++            }
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Clouds {
++    fn drop(&mut self) {
++        if let Some(native) = self.native.take() {
++            unsafe { horizon_gx2_lightning_destroy(native.as_ptr()) };
++        }
++    }
++}
+diff --git a/wiiu/loading_host/hand.c b/wiiu/loading_host/hand.c
+index b12baab2ad..f78793fc5a 100644
+--- a/wiiu/loading_host/hand.c
++++ b/wiiu/loading_host/hand.c
+@@ -36,11 +36,17 @@ enum {
+    HAND_MAX_VERTICES = 4096 * 6,
+    WORLD_MAX_VERTICES = 8192 * 4,
+    PARTICLE_MAX_VERTICES = 2048 * 4,
++   SEE_THROUGH_MAX_VERTICES = 2048 * 4,
++   ADDITIVE_MAX_VERTICES = 2048 * 4,
+    WORLD_PASS = 0,
+    HAND_PASS = 1,
+    PARTICLE_PASS = 2,
+    WATER_MASK_PASS = 3,
+-   PASS_COUNT = WATER_MASK_PASS + 1,
++   SEE_THROUGH_PASS = 4,
++   ADDITIVE_PASS = 5,
++   GLINT_WORLD_PASS = 6,
++   GLINT_HAND_PASS = 7,
++   PASS_COUNT = GLINT_HAND_PASS + 1,
+    BUFFER_COUNT = 2 * PASS_COUNT,
+ };
+ 
+@@ -271,13 +277,19 @@ static int draw_models(HorizonGx2Hand *hand, uint32_t target, const uint32_t rec
+                        const float fog_color[4], const float fog_ranges[4], uint32_t nether,
+                        uint32_t pass, const float *hurt_overlay)
+ {
+-   const uint32_t first_person = pass == HAND_PASS;
+-   const uint32_t limit = first_person ? HAND_MAX_VERTICES :
+-      pass == PARTICLE_PASS ? PARTICLE_MAX_VERTICES : WORLD_MAX_VERTICES;
++   const uint32_t is_hand_tris = (pass == HAND_PASS || pass == GLINT_HAND_PASS);
++   const uint32_t first_person = (pass == HAND_PASS);
++   const uint32_t is_additive = (pass == ADDITIVE_PASS || pass == GLINT_WORLD_PASS || pass == GLINT_HAND_PASS);
++   const uint32_t is_see_through = (pass == SEE_THROUGH_PASS);
++   const uint32_t limit = is_hand_tris ? HAND_MAX_VERTICES :
++      pass == PARTICLE_PASS ? PARTICLE_MAX_VERTICES :
++      pass == SEE_THROUGH_PASS ? SEE_THROUGH_MAX_VERTICES :
++      pass == ADDITIVE_PASS ? ADDITIVE_MAX_VERTICES : WORLD_MAX_VERTICES;
+    const uint32_t first = first_person ? DEPTH_TRIANGLE_VERTICES : 0;
+-   if (!hand || target > 1 || pass > PARTICLE_PASS || !rect || !rect[2] || !rect[3] ||
++   if (!hand || target > 1 || pass > GLINT_HAND_PASS || pass == WATER_MASK_PASS ||
++       !rect || !rect[2] || !rect[3] ||
+        !atlas || !atlas->surface.image || !terrain || !vertices || !count ||
+-       count % (first_person ? 6 : 4) || count > limit ||
++       count % (is_hand_tris ? 6 : 4) || count > limit ||
+        !clip_rows || !fog_color || !fog_ranges) return -1;
+    GX2RBuffer *buffer;
+    const int result = prepare_vertices(hand, target, pass, vertices, count, first, limit, &buffer);
+@@ -304,7 +316,7 @@ static int draw_models(HorizonGx2Hand *hand, uint32_t target, const uint32_t rec
+    GX2SetPixelTexture(atlas, model->atlas_slot);
+    GX2SetPixelSampler(&hand->sampler, model->atlas_slot);
+    GX2RSetAttributeBuffer(buffer, 0, sizeof(HandVertex), 0);
+-   if (first_person) {
++   if (is_hand_tris) {
+       GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+    } else {
+       /* The stock entity bias breaks ties with terrain; GX2 uses forward depth. */
+@@ -329,14 +341,26 @@ static int draw_models(HorizonGx2Hand *hand, uint32_t target, const uint32_t rec
+       options[1] = 0.0f;
+    }
+    GX2SetVertexUniformReg(model->vertex_uniforms[4], 4, options);
+-   GX2SetDepthOnlyControl(TRUE, TRUE, GX2_COMPARE_FUNC_LEQUAL);
++   if (is_see_through) {
++      GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
++   } else if (is_additive) {
++      GX2SetDepthOnlyControl(TRUE, FALSE, GX2_COMPARE_FUNC_LEQUAL);
++   } else {
++      GX2SetDepthOnlyControl(TRUE, TRUE, GX2_COMPARE_FUNC_LEQUAL);
++   }
+    GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                             (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                             (GX2ChannelMask)0, (GX2ChannelMask)0);
+-   GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
+-                      GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_ONE,
+-                      GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD);
+-   if (first_person)
++   if (is_additive) {
++      GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_ONE,
++                         GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_SRC_ALPHA,
++                         GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_ADD);
++   } else {
++      GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
++                         GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_ONE,
++                         GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD);
++   }
++   if (is_hand_tris)
+       GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, count, first, 1);
+    else
+       horizon_gx2_terrain_draw_quads(terrain, count);
+diff --git a/wiiu/loading_host/hand.rs b/wiiu/loading_host/hand.rs
+index ada6bcf624..975138cd6e 100644
+--- a/wiiu/loading_host/hand.rs
++++ b/wiiu/loading_host/hand.rs
+@@ -16,6 +16,8 @@ use std::{ffi::c_void, ptr::NonNull};
+ const MAX_HAND_QUADS: usize = 4096;
+ const MAX_WORLD_QUADS: usize = 8192;
+ const MAX_PARTICLE_QUADS: usize = 2048;
++const MAX_SEE_THROUGH_QUADS: usize = 2048;
++const MAX_ADDITIVE_QUADS: usize = 2048;
+ const CORNERS: [usize; 6] = [0, 1, 2, 0, 2, 3];
+ 
+ #[repr(C)]
+@@ -103,9 +105,26 @@ unsafe extern "C" {
+ #[repr(u32)]
+ #[derive(Clone, Copy)]
+ enum DrawPass {
+-    World,
+-    FirstPerson,
+-    TranslucentParticles,
++    World = 0,
++    FirstPerson = 1,
++    TranslucentParticles = 2,
++    SeeThrough = 4,
++    Additive = 5,
++    GlintWorld = 6,
++    GlintHand = 7,
++}
++
++fn glint_vertex(mut v: Vertex, glint_uv: [f32; 2], scroll: f32, alpha: f32) -> Vertex {
++    let phase = (glint_uv[0] * 4.5 + glint_uv[1] * 3.0 + scroll * 0.12).sin() * 0.5 + 0.5;
++    let intensity = (0.35 + 0.65 * phase) * alpha.clamp(0.0, 1.0);
++    v.position_light[3] = 0xfff0 as f32;
++    v.color = [
++        (175.0 * intensity).clamp(0.0, 255.0) as u8,
++        (72.0 * intensity).clamp(0.0, 255.0) as u8,
++        (255.0 * intensity).clamp(0.0, 255.0) as u8,
++        (190.0 * intensity).clamp(0.0, 255.0) as u8,
++    ];
++    v
+ }
+ 
+ #[derive(Default)]
+@@ -119,10 +138,14 @@ pub(crate) struct Models {
+     native: Option<NonNull<c_void>>,
+     share_uploads: bool,
+     hand: Vec<Vertex>,
++    glint_hand: Vec<Vertex>,
+     world: Vec<Vertex>,
++    glint_world: Vec<Vertex>,
+     world_overlays: bool,
+     particles: Vec<Vertex>,
+     water_mask: Vec<Vertex>,
++    see_through: Vec<Vertex>,
++    additive: Vec<Vertex>,
+ }
+ 
+ impl Models {
+@@ -137,32 +160,40 @@ impl Models {
+ 
+     pub(crate) fn is_empty(&self) -> bool {
+         self.hand.is_empty()
++            && self.glint_hand.is_empty()
+             && self.world.is_empty()
++            && self.glint_world.is_empty()
+             && self.particles.is_empty()
+             && self.water_mask.is_empty()
++            && self.see_through.is_empty()
++            && self.additive.is_empty()
+     }
+ 
+     /// Return true if active material effects or geometry exceeded this path.
+     pub(crate) fn prepare_hand(&mut self, frame: &Frame<'_>) -> bool {
+         self.hand.clear();
++        self.glint_hand.clear();
+         let mut partial = !frame.hand.len().is_multiple_of(4);
+         for quad in frame.hand.as_chunks::<4>().0 {
+             if self.hand.len() == MAX_HAND_QUADS * CORNERS.len() {
+                 return true;
+             }
+-            match quad[0].layer & 0xffff {
+-                0 | TRANSLUCENT_ITEM_OVERLAY => {}
+-                7 | 8 | TRANSLUCENT_GLINT_ITEM_OVERLAY => {
+-                    // The unenchanted base still uses the shared item atlas.
+-                    partial |= frame.glint_alpha > 0.0;
+-                }
++            let has_glint = match quad[0].layer & 0xffff {
++                0 | TRANSLUCENT_ITEM_OVERLAY => false,
++                7 | 8 | TRANSLUCENT_GLINT_ITEM_OVERLAY => frame.glint_alpha > 0.0,
+                 _ => {
+                     partial = true;
+                     continue;
+                 }
+-            }
++            };
+             let vertices = quad.map(Vertex::from);
+             self.hand.extend(CORNERS.map(|corner| vertices[corner]));
++            if has_glint && self.glint_hand.len() + CORNERS.len() <= MAX_HAND_QUADS * CORNERS.len() {
++                let gverts: [Vertex; 4] = std::array::from_fn(|i| {
++                    glint_vertex(vertices[i], quad[i].glint_uv, frame.glint_ticks, frame.glint_alpha)
++                });
++                self.glint_hand.extend(CORNERS.map(|corner| gverts[corner]));
++            }
+         }
+         partial
+     }
+@@ -170,11 +201,25 @@ impl Models {
+     /// Preserve the original order of ordinary camera-relative atlas quads.
+     /// Draw supported base geometry even when a material effect is omitted.
+     pub(crate) fn prepare_world(&mut self, frame: &Frame<'_>) -> Coverage {
+-        self.prepare_world_geometry(frame.entities, frame.glint_alpha)
++        self.see_through.clear();
++        for quad in frame.see_through.as_chunks::<4>().0.iter().take(MAX_SEE_THROUGH_QUADS) {
++            self.see_through.extend(quad.map(Vertex::from));
++        }
++        self.additive.clear();
++        for quad in frame.additive.as_chunks::<4>().0.iter().take(MAX_ADDITIVE_QUADS) {
++            self.additive.extend(quad.map(Vertex::from));
++        }
++        self.prepare_world_geometry(frame.entities, frame.glint_alpha, frame.glint_ticks)
+     }
+ 
+-    fn prepare_world_geometry(&mut self, entities: &[SharedVertex], glint_alpha: f32) -> Coverage {
++    fn prepare_world_geometry(
++        &mut self,
++        entities: &[SharedVertex],
++        glint_alpha: f32,
++        glint_scroll: f32,
++    ) -> Coverage {
+         self.world.clear();
++        self.glint_world.clear();
+         self.world_overlays = false;
+         self.particles.clear();
+         self.water_mask.clear();
+@@ -204,9 +249,15 @@ impl Models {
+                 }
+                 continue;
+             }
+-            coverage.world_partial |= match material {
+-                0 | 1 | 5 | 16..=31 => layer & OIT_ENTITY != 0,
+-                7 | 8 => glint_alpha > 0.0 || layer & OIT_ENTITY != 0,
++            let is_glint = match material {
++                0 | 1 | 5 | 16..=31 => {
++                    coverage.world_partial |= layer & OIT_ENTITY != 0;
++                    false
++                }
++                7 | 8 => {
++                    coverage.world_partial |= layer & OIT_ENTITY != 0;
++                    glint_alpha > 0.0
++                }
+                 _ => {
+                     coverage.world_partial = true;
+                     continue;
+@@ -218,6 +269,16 @@ impl Models {
+             }
+             let packed_overlay = (u32::from(overlay_byte(material)) << 16) as f32;
+             let mut vertices = quad.map(Vertex::from);
++            if is_glint && self.glint_world.len() + 4 <= MAX_WORLD_QUADS * 4 {
++                for i in 0..4 {
++                    self.glint_world.push(glint_vertex(
++                        vertices[i],
++                        quad[i].glint_uv,
++                        glint_scroll,
++                        glint_alpha,
++                    ));
++                }
++            }
+             if packed_overlay != 0.0 {
+                 self.world_overlays = true;
+                 for vertex in &mut vertices {
+@@ -267,6 +328,15 @@ impl Models {
+             hud,
+             terrain,
+             DrawPass::FirstPerson,
++        )?;
++        self.draw(
++            frame,
++            target,
++            rect,
++            &projection,
++            hud,
++            terrain,
++            DrawPass::GlintHand,
+         )
+     }
+ 
+@@ -287,6 +357,55 @@ impl Models {
+             hud,
+             terrain,
+             DrawPass::World,
++        )?;
++        self.draw(
++            frame,
++            target,
++            rect,
++            projection,
++            hud,
++            terrain,
++            DrawPass::GlintWorld,
++        )
++    }
++
++    pub(crate) fn draw_additive(
++        &mut self,
++        frame: &Frame<'_>,
++        target: u32,
++        rect: [u32; 4],
++        projection: &TerrainClipRows,
++        hud: &HorizonPresenter<'_>,
++        terrain: NonNull<c_void>,
++    ) -> Result<(), &'static str> {
++        self.draw(
++            frame,
++            target,
++            rect,
++            projection,
++            hud,
++            terrain,
++            DrawPass::Additive,
++        )
++    }
++
++    pub(crate) fn draw_see_through(
++        &mut self,
++        frame: &Frame<'_>,
++        target: u32,
++        rect: [u32; 4],
++        projection: &TerrainClipRows,
++        hud: &HorizonPresenter<'_>,
++        terrain: NonNull<c_void>,
++    ) -> Result<(), &'static str> {
++        self.draw(
++            frame,
++            target,
++            rect,
++            projection,
++            hud,
++            terrain,
++            DrawPass::SeeThrough,
+         )
+     }
+ 
+@@ -412,6 +531,10 @@ impl Models {
+             DrawPass::World => &self.world,
+             DrawPass::FirstPerson => &self.hand,
+             DrawPass::TranslucentParticles => &self.particles,
++            DrawPass::SeeThrough => &self.see_through,
++            DrawPass::Additive => &self.additive,
++            DrawPass::GlintWorld => &self.glint_world,
++            DrawPass::GlintHand => &self.glint_hand,
+         }
+     }
+ 
+@@ -451,7 +574,7 @@ mod tests {
+         geometry.extend(quad(WATER_MASK_OVERLAY, 2.0));
+         geometry.extend(quad(0, 3.0));
+         geometry.extend(quad(WATER_MASK_OVERLAY, 5.0));
+-        let coverage = models.prepare_world_geometry(&geometry, 0.0);
++        let coverage = models.prepare_world_geometry(&geometry, 0.0, 0.0);
+         assert!(!coverage.world_partial);
+         assert_eq!(models.world.len(), 4);
+         assert_eq!(models.water_mask.len(), 8);
+@@ -460,12 +583,12 @@ mod tests {
+         assert!(!models.is_empty());
+         assert!(
+             !models
+-                .prepare_world_geometry(&quad(WATER_MASK_OVERLAY, 7.0), 0.0)
++                .prepare_world_geometry(&quad(WATER_MASK_OVERLAY, 7.0), 0.0, 0.0)
+                 .world_partial
+         );
+         assert!(models.world.is_empty());
+         assert!(!models.is_empty());
+-        assert!(!models.prepare_world_geometry(&[], 0.0).world_partial);
++        assert!(!models.prepare_world_geometry(&[], 0.0, 0.0).world_partial);
+         assert!(models.is_empty());
+     }
+ 
+@@ -475,7 +598,7 @@ mod tests {
+         geometry.extend(quad(0, 1.0));
+         geometry.extend(quad(TRANSLUCENT_PARTICLE_OVERLAY, 2.0));
+         let mut models = Models::default();
+-        let coverage = models.prepare_world_geometry(&geometry, 0.0);
++        let coverage = models.prepare_world_geometry(&geometry, 0.0, 0.0);
+         assert!(coverage.world_partial);
+         assert!(!coverage.particles_partial);
+         assert_eq!(models.water_mask.len(), MAX_WORLD_QUADS * 4);
+@@ -506,7 +629,7 @@ mod tests {
+         ]
+         .concat();
+         let mut models = Models::default();
+-        let report = models.prepare_world_geometry(&geometry, 0.0);
++        let report = models.prepare_world_geometry(&geometry, 0.0, 0.0);
+         assert!(!report.world_partial && !report.particles_partial);
+         assert!(models.world_overlays);
+         let encoded: Vec<_> = models
+@@ -517,10 +640,11 @@ mod tests {
+             .map(|quad| quad[0].position_light[3] as u32)
+             .collect();
+         assert_eq!(encoded, [0xfff0, 0xfffff0, 0x3ffff0, 0xa5fff0, 0xfffff0]);
+-        assert!(models.prepare_world_geometry(&geometry, 1.0).world_partial);
++        assert!(!models.prepare_world_geometry(&geometry, 1.0, 0.0).world_partial);
++        assert_eq!(models.glint_world.len(), 4);
+         assert!(
+             !models
+-                .prepare_world_geometry(&quad(0, 0.0), 0.0)
++                .prepare_world_geometry(&quad(0, 0.0), 0.0, 0.0)
+                 .world_partial
+         );
+         assert!(!models.world_overlays);
+@@ -536,7 +660,7 @@ mod tests {
+         ]
+         .concat();
+         let mut models = Models::default();
+-        let report = models.prepare_world_geometry(&geometry, 1.0);
++        let report = models.prepare_world_geometry(&geometry, 1.0, 0.0);
+         assert!(!report.world_partial && !report.particles_partial);
+         let positions = |vertices: &[Vertex]| {
+             vertices
+@@ -555,14 +679,14 @@ mod tests {
+         let mut geometry = quad(0, 0.0).repeat(MAX_WORLD_QUADS + 1);
+         geometry.extend(quad(TRANSLUCENT_PARTICLE_OVERLAY, 1.0));
+         let mut models = Models::default();
+-        let report = models.prepare_world_geometry(&geometry, 1.0);
++        let report = models.prepare_world_geometry(&geometry, 1.0, 0.0);
+         assert!(report.world_partial && !report.particles_partial);
+         assert_eq!(models.world.len(), 4 * MAX_WORLD_QUADS);
+         assert_eq!(models.particles.len(), 4);
+ 
+         let mut geometry = quad(TRANSLUCENT_PARTICLE_OVERLAY, 1.0).repeat(MAX_PARTICLE_QUADS + 1);
+         geometry.extend(quad(0, 2.0));
+-        let report = models.prepare_world_geometry(&geometry, 1.0);
++        let report = models.prepare_world_geometry(&geometry, 1.0, 0.0);
+         assert!(!report.world_partial && report.particles_partial);
+         assert_eq!(models.world.len(), 4);
+         assert_eq!(models.particles.len(), 4 * MAX_PARTICLE_QUADS);
+diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
+index 3df8b3662d..3d492e3e8f 100644
+--- a/wiiu/loading_host/lib.rs
++++ b/wiiu/loading_host/lib.rs
+@@ -22,6 +22,7 @@ mod hand;
+ mod hud_views;
+ #[cfg(feature = "gx2-hud-view-lanes")]
+ use hud_views::{Reason as HudViewReason, Trial as HudViewTrial};
++mod clouds;
+ mod lightning;
+ mod world_border;
+ mod outline;
+@@ -1078,6 +1079,7 @@ pub struct Gx2LoadingPresenter<'shader> {
+     outline: outline::Outline,
+     crumbling: crumbling::Crumbling,
+     models: hand::Models,
++    clouds: clouds::Clouds,
+     lightning: lightning::Lightning,
+     world_border: world_border::WorldBorder,
+     stock_sky: stock_sky::Sky,
+@@ -1192,6 +1194,7 @@ impl<'shader> Gx2LoadingPresenter<'shader> {
+             outline: outline::Outline::default(),
+             crumbling: crumbling::Crumbling::default(),
+             models: hand::Models::default(),
++            clouds: clouds::Clouds::default(),
+             lightning: lightning::Lightning::default(),
+             world_border: world_border::WorldBorder::default(),
+             stock_sky: stock_sky::Sky::default(),
+@@ -2026,7 +2029,6 @@ impl TerrainProjection {
+ 
+ fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'static str)> {
+     [
+-        (frame.clouds.is_some(), 1 << 2, "clouds"),
+         (
+             !frame.static_block_entities.is_empty(),
+             1 << 5,
+@@ -2034,18 +2036,7 @@ fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'s
+         ),
+         (frame.skin.is_some(), 1 << 16, "skinned entities"),
+         (outline::exceeds_budget(frame), 1 << 23, "outline budget"),
+-        (
+-            !frame.debug_lines.is_empty()
+-                || !frame.debug_lines_on_top.is_empty(),
+-            1 << 8,
+-            "debug lines",
+-        ),
+         (!frame.screen.is_empty(), 1 << 9, "screen effects"),
+-        (
+-            !frame.additive.is_empty() || !frame.see_through.is_empty(),
+-            1 << 11,
+-            "translucent geometry",
+-        ),
+         (
+             !frame.world_primitives.is_empty(),
+             1 << 12,
+@@ -3252,6 +3243,11 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+             self.crumbling.upload(0)?;
+             self.crumbling.upload(1)?;
+         }
++        if !frame.title && self.terrain.is_some() {
++            self.clouds.prepare(frame.clouds.as_ref());
++        } else {
++            self.clouds.prepare(None);
++        }
+         let lightning_partial = !frame.title
+             && if self.terrain.is_some() {
+                 self.lightning.prepare(frame.lightning.bolts, frame.camera.to_array())
+@@ -4445,6 +4441,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     {
+                         let _span = Span::new([Stage::WorldEntitiesTv, Stage::WorldEntitiesDrc][index]);
+                         draw.presenter.lightning.draw(terrain, world_rect, &projection.clip)?;
++                        draw.presenter.models.draw_additive(
++                            draw.frame, target, world_rect, &projection.clip, hud, terrain,
++                        )?;
+                     }
+                     if !draw.frame.outline_after_terrain {
+                         draw.presenter
+@@ -4486,11 +4485,15 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                     draw.presenter
+                         .crumbling
+                         .draw(draw.frame, projection, target, world_rect, hud, true)?;
++                    draw.presenter.clouds.draw(terrain, world_rect, &projection.clip)?;
+                     draw.presenter.precipitation.draw(
+                         draw.frame, projection, world_rect, hud, terrain,
+                     )?;
+                     draw.presenter.world_border.draw(world_rect, &projection.clip)?;
+-                    draw.presenter.outline.draw_debug_crosshair(
++                    draw.presenter.models.draw_see_through(
++                        draw.frame, target, world_rect, &projection.clip, hud, terrain,
++                    )?;
++                    draw.presenter.outline.draw_debug_lines_and_crosshair(
+                         draw.frame, projection, target, world_rect, rect[2],
+                     )?;
+                     let _span = Span::new([Stage::FirstPersonTv, Stage::FirstPersonDrc][index]);
+diff --git a/wiiu/loading_host/lightning.c b/wiiu/loading_host/lightning.c
+index 504046ae64..b8b57c3f76 100644
+--- a/wiiu/loading_host/lightning.c
++++ b/wiiu/loading_host/lightning.c
+@@ -13,7 +13,7 @@
+ 
+ extern const uint8_t _binary_lightning_gsh_start[];
+ 
+-enum { MAX_VERTICES = 8 * 224 * 4 };
++enum { MAX_VERTICES = 8 * 224 * 4, MAX_CLOUD_VERTICES = 16384 * 4 };
+ _Static_assert(sizeof(HorizonGx2LightningVertex) == 16, "lightning vertex ABI changed");
+ _Static_assert(offsetof(HorizonGx2LightningVertex, color) == 12, "lightning color offset changed");
+ 
+@@ -73,10 +73,11 @@ void horizon_gx2_lightning_destroy(HorizonGx2Lightning *lightning)
+    free(lightning);
+ }
+ 
+-int horizon_gx2_lightning_upload(HorizonGx2Lightning *lightning,
+-                                 const HorizonGx2LightningVertex *vertices, uint32_t count)
++static int upload_vertices(HorizonGx2Lightning *lightning,
++                           const HorizonGx2LightningVertex *vertices, uint32_t count,
++                           uint32_t max_vertices)
+ {
+-   if (!lightning || !vertices || !count || count % 4 || count > MAX_VERTICES) return -1;
++   if (!lightning || !vertices || !count || count % 4 || count > max_vertices) return -1;
+    lightning->count = 0;
+    GX2RBuffer *buffer = &lightning->vertices;
+    /* The preceding WHB frame retired before the render thread writes again. */
+@@ -98,8 +99,21 @@ int horizon_gx2_lightning_upload(HorizonGx2Lightning *lightning,
+    return 0;
+ }
+ 
+-int horizon_gx2_lightning_draw(HorizonGx2Lightning *lightning, HorizonGx2Terrain *terrain,
+-                               const uint32_t rect[4], const float clip_rows[4][4])
++int horizon_gx2_lightning_upload(HorizonGx2Lightning *lightning,
++                                 const HorizonGx2LightningVertex *vertices, uint32_t count)
++{
++   return upload_vertices(lightning, vertices, count, MAX_VERTICES);
++}
++
++int horizon_gx2_clouds_upload(HorizonGx2Lightning *clouds,
++                              const HorizonGx2LightningVertex *vertices, uint32_t count)
++{
++   return upload_vertices(clouds, vertices, count, MAX_CLOUD_VERTICES);
++}
++
++static int draw_quads(HorizonGx2Lightning *lightning, HorizonGx2Terrain *terrain,
++                      const uint32_t rect[4], const float clip_rows[4][4],
++                      bool additive, bool depth_write)
+ {
+    if (!lightning || !lightning->count || !terrain || !rect || !rect[2] || !rect[3] ||
+        !clip_rows) return -1;
+@@ -117,12 +131,30 @@ int horizon_gx2_lightning_draw(HorizonGx2Lightning *lightning, HorizonGx2Terrain
+    GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+    GX2SetRasterizerClipControlEx(TRUE, TRUE, TRUE);
+    GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+-   GX2SetDepthOnlyControl(TRUE, FALSE, GX2_COMPARE_FUNC_LEQUAL);
++   GX2SetDepthOnlyControl(TRUE, depth_write ? TRUE : FALSE, GX2_COMPARE_FUNC_LEQUAL);
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 1, FALSE, TRUE);
+    GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, 0, 0, 0, 0, 0, 0, 0);
+-   GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_ONE,
+-                      GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_SRC_ALPHA,
+-                      GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_ADD);
++   if (additive) {
++      GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_ONE,
++                         GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_SRC_ALPHA,
++                         GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_ADD);
++   } else {
++      GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
++                         GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_ONE,
++                         GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD);
++   }
+    horizon_gx2_terrain_draw_quads(terrain, lightning->count);
+    return 0;
+ }
++
++int horizon_gx2_lightning_draw(HorizonGx2Lightning *lightning, HorizonGx2Terrain *terrain,
++                               const uint32_t rect[4], const float clip_rows[4][4])
++{
++   return draw_quads(lightning, terrain, rect, clip_rows, true, false);
++}
++
++int horizon_gx2_clouds_draw(HorizonGx2Lightning *clouds, HorizonGx2Terrain *terrain,
++                            const uint32_t rect[4], const float clip_rows[4][4], uint32_t fancy)
++{
++   return draw_quads(clouds, terrain, rect, clip_rows, false, fancy != 0);
++}
+diff --git a/wiiu/loading_host/lightning.h b/wiiu/loading_host/lightning.h
+index 1fd1a220a9..52a37d0006 100644
+--- a/wiiu/loading_host/lightning.h
++++ b/wiiu/loading_host/lightning.h
+@@ -16,3 +16,7 @@ int horizon_gx2_lightning_upload(HorizonGx2Lightning *lightning,
+                                  const HorizonGx2LightningVertex *vertices, uint32_t count);
+ int horizon_gx2_lightning_draw(HorizonGx2Lightning *lightning, HorizonGx2Terrain *terrain,
+                                const uint32_t rect[4], const float clip_rows[4][4]);
++int horizon_gx2_clouds_upload(HorizonGx2Lightning *clouds,
++                              const HorizonGx2LightningVertex *vertices, uint32_t count);
++int horizon_gx2_clouds_draw(HorizonGx2Lightning *clouds, HorizonGx2Terrain *terrain,
++                            const uint32_t rect[4], const float clip_rows[4][4], uint32_t fancy);
+diff --git a/wiiu/loading_host/outline.c b/wiiu/loading_host/outline.c
+index debb276bc3..5b24b32751 100644
+--- a/wiiu/loading_host/outline.c
++++ b/wiiu/loading_host/outline.c
+@@ -24,9 +24,11 @@ _Static_assert(sizeof(OutlineVertex) == 28, "outline vertex ABI changed");
+ _Static_assert(offsetof(OutlineVertex, fog_distance) == 16, "outline fog offset changed");
+ _Static_assert(offsetof(OutlineVertex, rgba) == 24, "outline color offset changed");
+ 
++enum { OUTLINE_SLOTS = 3, OUTLINE_BUFFERS = 2 * OUTLINE_SLOTS };
++
+ typedef struct HorizonGx2Outline {
+    WHBGfxShaderGroup shader;
+-   GX2RBuffer vertices[2];
++   GX2RBuffer vertices[OUTLINE_BUFFERS];
+    uint32_t fog_color_offset;
+    uint32_t fog_ranges_offset;
+ } HorizonGx2Outline;
+@@ -42,7 +44,7 @@ static bool uniform_offset(const GX2PixelShader *shader, const char *name, uint3
+ 
+ static void release(HorizonGx2Outline *outline)
+ {
+-   for (unsigned i = 0; i < 2; ++i)
++   for (unsigned i = 0; i < OUTLINE_BUFFERS; ++i)
+       if (GX2RBufferExists(&outline->vertices[i])) GX2RDestroyBufferEx(&outline->vertices[i], 0);
+    if (outline->shader.vertexShader) WHBGfxFreeShaderGroup(&outline->shader);
+    free(outline);
+@@ -71,7 +73,7 @@ int horizon_gx2_outline_create(HorizonGx2Outline **out, uint32_t capacity)
+    }
+    const GX2RResourceFlags flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER |
+       GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
+-   for (unsigned i = 0; i < 2; ++i) {
++   for (unsigned i = 0; i < OUTLINE_BUFFERS; ++i) {
+       GX2RBuffer *buffer = &outline->vertices[i];
+       *buffer = (GX2RBuffer){ .flags = flags, .elemSize = sizeof(OutlineVertex), .elemCount = capacity };
+       if (!GX2RCreateBuffer(buffer)) {
+@@ -90,14 +92,15 @@ void horizon_gx2_outline_destroy(HorizonGx2Outline *outline)
+    release(outline);
+ }
+ 
+-static int draw_outline_ex(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
++static int draw_outline_ex(HorizonGx2Outline *outline, uint32_t target, uint32_t slot,
++                           const uint32_t rect[4],
+                            const OutlineVertex *vertices, uint32_t count, uint32_t secondary_count,
+                            const float fog_color[4], const float fog_ranges[4], bool depth_test)
+ {
+-   if (!outline || target > 1 || !rect || !rect[2] || !rect[3] || !vertices ||
++   if (!outline || target > 1 || slot >= OUTLINE_SLOTS || !rect || !rect[2] || !rect[3] || !vertices ||
+        !count || count % 6 || secondary_count % 6 || secondary_count > count ||
+        !fog_color || !fog_ranges) return -1;
+-   GX2RBuffer *buffer = &outline->vertices[target];
++   GX2RBuffer *buffer = &outline->vertices[target * OUTLINE_SLOTS + slot];
+    if (count > buffer->elemCount) return -1;
+    void *mapped = GX2RLockBufferEx(buffer, 0);
+    if (!mapped) return -2;
+@@ -141,7 +144,15 @@ int horizon_gx2_outline_draw(HorizonGx2Outline *outline, uint32_t target, const
+                              const OutlineVertex *vertices, uint32_t count, uint32_t secondary_count,
+                              const float fog_color[4], const float fog_ranges[4])
+ {
+-   return draw_outline_ex(outline, target, rect, vertices, count, secondary_count,
++   return draw_outline_ex(outline, target, 0, rect, vertices, count, secondary_count,
++                          fog_color, fog_ranges, true);
++}
++
++int horizon_gx2_outline_draw_debug_lines(HorizonGx2Outline *outline, uint32_t target, const uint32_t rect[4],
++                                         const OutlineVertex *vertices, uint32_t count,
++                                         const float fog_color[4], const float fog_ranges[4])
++{
++   return draw_outline_ex(outline, target, 1, rect, vertices, count, 0,
+                           fog_color, fog_ranges, true);
+ }
+ 
+@@ -149,6 +160,6 @@ int horizon_gx2_outline_draw_on_top(HorizonGx2Outline *outline, uint32_t target,
+                                     const OutlineVertex *vertices, uint32_t count,
+                                     const float fog_color[4], const float fog_ranges[4])
+ {
+-   return draw_outline_ex(outline, target, rect, vertices, count, 0,
++   return draw_outline_ex(outline, target, 2, rect, vertices, count, 0,
+                           fog_color, fog_ranges, false);
+ }
+diff --git a/wiiu/loading_host/outline.rs b/wiiu/loading_host/outline.rs
+index 92b58f507a..ff24eccf43 100644
+--- a/wiiu/loading_host/outline.rs
++++ b/wiiu/loading_host/outline.rs
+@@ -21,6 +21,15 @@ unsafe extern "C" {
+         fog_color: *const f32,
+         fog_ranges: *const f32,
+     ) -> i32;
++    fn horizon_gx2_outline_draw_debug_lines(
++        outline: *mut c_void,
++        target: u32,
++        rect: *const u32,
++        vertices: *const geometry::Vertex,
++        count: u32,
++        fog_color: *const f32,
++        fog_ranges: *const f32,
++    ) -> i32;
+     fn horizon_gx2_outline_draw_on_top(
+         outline: *mut c_void,
+         target: u32,
+@@ -124,7 +133,7 @@ impl Outline {
+         Ok(())
+     }
+ 
+-    pub(crate) fn draw_debug_crosshair(
++    pub(crate) fn draw_debug_lines_and_crosshair(
+         &mut self,
+         frame: &Frame<'_>,
+         projection: &TerrainProjection,
+@@ -132,52 +141,93 @@ impl Outline {
+         rect: [u32; 4],
+         output_width: u32,
+     ) -> Result<(), &'static str> {
+-        if frame.debug_crosshair.is_empty() {
+-            return Ok(());
+-        }
+         let [_, _, width, height] = rect;
+         let raster_scale = width as f32 / output_width.max(1) as f32;
+-        self.vertices.clear();
+-        for &line in frame.debug_crosshair.iter().take(geometry::MAX_EDGES) {
+-            geometry::append_camera_relative_line(
+-                &mut self.vertices,
+-                line,
+-                |position| projection.clip.transform(position),
+-                [width, height],
+-                raster_scale,
+-            );
+-        }
+-        let count = self.vertices.len() as u32;
+-        if count == 0 {
+-            return Ok(());
+-        }
+-        let native = match self.native {
+-            Some(native) => native,
+-            None => {
+-                let mut resource = std::ptr::null_mut();
+-                let capacity = 2 * geometry::MAX_EDGES * geometry::VERTICES_PER_EDGE;
+-                if unsafe { horizon_gx2_outline_create(&mut resource, capacity as u32) } != 0 {
+-                    return Err("could not allocate the GX2 debug crosshair");
++        let (fog_color, fog_ranges) = fog_uniform(frame);
++        let ensure_native = |slot: &mut Option<NonNull<c_void>>| -> Result<NonNull<c_void>, &'static str> {
++            match *slot {
++                Some(native) => Ok(native),
++                None => {
++                    let mut resource = std::ptr::null_mut();
++                    let capacity = 2 * geometry::MAX_EDGES * geometry::VERTICES_PER_EDGE;
++                    if unsafe { horizon_gx2_outline_create(&mut resource, capacity as u32) } != 0 {
++                        return Err("could not allocate the GX2 debug line buffer");
++                    }
++                    let native = NonNull::new(resource).ok_or("missing GX2 debug line buffer")?;
++                    *slot = Some(native);
++                    Ok(native)
+                 }
+-                let native = NonNull::new(resource).ok_or("missing GX2 debug crosshair")?;
+-                self.native = Some(native);
+-                native
+             }
+         };
+-        let (fog_color, fog_ranges) = fog_uniform(frame);
+-        if unsafe {
+-            horizon_gx2_outline_draw_on_top(
+-                native.as_ptr(),
+-                target,
+-                rect.as_ptr(),
+-                self.vertices.as_ptr(),
+-                count,
+-                fog_color.as_ptr(),
+-                fog_ranges.as_ptr(),
+-            )
+-        } != 0
+-        {
+-            return Err("GX2 debug crosshair draw failed");
++
++        // Depth-tested world lines: fishing lines, mob leash ropes, F3+B hitboxes.
++        if !frame.debug_lines.is_empty() {
++            self.vertices.clear();
++            for &line in frame.debug_lines.iter().take(geometry::MAX_EDGES * 2) {
++                geometry::append_camera_relative_line(
++                    &mut self.vertices,
++                    line,
++                    |position| projection.clip.transform(position),
++                    [width, height],
++                    raster_scale,
++                );
++            }
++            let count = self.vertices.len() as u32;
++            if count > 0 {
++                let native = ensure_native(&mut self.native)?;
++                if unsafe {
++                    horizon_gx2_outline_draw_debug_lines(
++                        native.as_ptr(),
++                        target,
++                        rect.as_ptr(),
++                        self.vertices.as_ptr(),
++                        count,
++                        fog_color.as_ptr(),
++                        fog_ranges.as_ptr(),
++                    )
++                } != 0
++                {
++                    return Err("GX2 debug lines draw failed");
++                }
++            }
++        }
++
++        // Depth-disabled lines: debug_lines_on_top + F3 debug crosshair.
++        if !frame.debug_lines_on_top.is_empty() || !frame.debug_crosshair.is_empty() {
++            self.vertices.clear();
++            let cap = geometry::MAX_EDGES * 2;
++            for &line in frame
++                .debug_lines_on_top
++                .iter()
++                .chain(frame.debug_crosshair.iter())
++                .take(cap)
++            {
++                geometry::append_camera_relative_line(
++                    &mut self.vertices,
++                    line,
++                    |position| projection.clip.transform(position),
++                    [width, height],
++                    raster_scale,
++                );
++            }
++            let count = self.vertices.len() as u32;
++            if count > 0 {
++                let native = ensure_native(&mut self.native)?;
++                if unsafe {
++                    horizon_gx2_outline_draw_on_top(
++                        native.as_ptr(),
++                        target,
++                        rect.as_ptr(),
++                        self.vertices.as_ptr(),
++                        count,
++                        fog_color.as_ptr(),
++                        fog_ranges.as_ptr(),
++                    )
++                } != 0
++                {
++                    return Err("GX2 debug on-top lines draw failed");
++                }
++            }
+         }
+         Ok(())
+     }
+diff --git a/wiiu/loading_host/world_scale.c b/wiiu/loading_host/world_scale.c
+index 22d28b60d2..337a847186 100644
+--- a/wiiu/loading_host/world_scale.c
++++ b/wiiu/loading_host/world_scale.c
+@@ -1040,6 +1040,8 @@ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale)
+    if (!scale) return;
+    if (scale->mem1_allocated_mask || active_mem1_owner == scale)
+       release_scale_mem1(scale, "destroy");
++   else
++      GX2DrawDone();
+    for (uint32_t i = 0; i < 2; ++i) {
+       WorldTarget *output = &scale->outputs[i];
+       if (output->depth.surface.image) GX2RDestroySurfaceEx(&output->depth.surface, depth_flags);
+diff --git a/wiiu/platform/src/aroma_launch.c b/wiiu/platform/src/aroma_launch.c
+index 22958a0d63..2a890af655 100644
+--- a/wiiu/platform/src/aroma_launch.c
++++ b/wiiu/platform/src/aroma_launch.c
+@@ -256,7 +256,7 @@ int32_t horizon_wiiu_write_launch_ticket(const char *app_root,
+    write_json_escaped(fp, strip_sd_prefix(engine_rel));
+    fputs(",\n  \"launcher_wuhb\": ", fp);
+    write_json_escaped(fp, launcher_rel ? strip_sd_prefix(launcher_rel)
+-                                       : "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb");
++                                       : "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb");
+    fputs(",\n  \"profile_name\": ", fp);
+    write_json_escaped(fp, profile_name ? profile_name : "Player");
+    fputs(",\n  \"profile_identity\": ", fp);
