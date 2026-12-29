@@ -9,6 +9,10 @@
 
 `MCHorizonWiiU` uses [Wasmtime](https://github.com/bytecodealliance/wasmtime) 50.0.4 and `pulley-interpreter` (Bytecode Alliance) with minimal CafeOS overlays for 32-bit big-endian PowerPC (`pulley32be`). Wasmtime and `target-lexicon` are licensed under **Apache-2.0 WITH LLVM-exception**.
 
+## SVOX PicoTTS (`third_party/svox-picotts`)
+
+`third_party/svox-picotts` vendors the SVOX Pico Text-to-Speech engine C sources and `en-GB` lingware (`en-GB_ta.bin`, `en-GB_kh0_sg.bin`) from Android Open Source Project `platform/external/svox` (Copyright (C) 2008-2009 SVOX AG, Baslerstr. 30, 8048 Zuerich, Switzerland), licensed under the **Apache License, Version 2.0** (`LICENSES/Apache-2.0.txt` and `third_party/svox-picotts/NOTICE`). A minimal PowerPC 750 big-endian endianness guard is applied to `picopltf.h` for CafeOS (`powerpc-eabi`).
+
 ## ring Cafe patch
 
 `wiiu/ring/ring-0.17.14-cafe.patch` adapts the ISC-licensed `src/rand.rs`

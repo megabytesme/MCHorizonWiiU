@@ -55,11 +55,14 @@ static int32_t engine_process(void)
       return 2;
    switch (ProcUIProcessMessages(TRUE)) {
       case PROCUI_STATUS_IN_FOREGROUND:
+         horizon_loading_host_set_gx2_active(true);
          return 1;
       case PROCUI_STATUS_EXITING:
          g_app_exiting = true;
+         horizon_loading_host_set_gx2_active(false);
          return 2;
       case PROCUI_STATUS_RELEASE_FOREGROUND:
+         horizon_loading_host_set_gx2_active(false);
          return 3;
       default:
          OSSleepTicks(OSMillisecondsToTicks(16));

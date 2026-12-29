@@ -11,14 +11,16 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
 WIDTH = 512
-HEIGHT = 400
+HEIGHT = 512
 SCENE = (256, 144)
 FONT_SPECS = (
     ("Geist-Regular.ttf", 36),
-    ("BricolageGrotesqueDisplay-Bold.ttf", 64),
+    ("BricolageGrotesqueDisplay-Bold.ttf", 48),
     ("GeistMono-Regular.ttf", 25),
 )
-DISPLAY_CHARS = frozenset("PlayProfilesVersion&resourcesSettingsAgentControlPreparingsessionDemosessionCouldnotstartClosingHorizon")
+EXTRA_CHARS = ("\u2022", "\u25c0", "\u25b6", "\u25b2", "\u25bc", "\u2192")
+CHARSET = tuple(chr(code) for code in range(32, 127)) + EXTRA_CHARS
+GLYPHS_PER_FACE = len(CHARSET)
 
 
 def skyline(draw, runs, color):
@@ -106,39 +108,50 @@ def bake(source):
     corner = corner.resize((16, 16), Image.Resampling.LANCZOS)
     atlas.paste(Image.merge("RGBA", (Image.new("L", corner.size, 255),) * 3 + (corner,)), (312, 0))
 
-    records = [bytes(10)] * (len(FONT_SPECS) * 95)
+    records = [bytes(10)] * (len(FONT_SPECS) * GLYPHS_PER_FACE)
     glyphs = []
     for face, (name, size) in enumerate(FONT_SPECS):
         font = ImageFont.truetype(fonts / name, size, layout_engine=ImageFont.Layout.BASIC)
-        for index, code in enumerate(range(32, 127)):
-            char = chr(code)
-            if face == 1 and char != " " and char not in DISPLAY_CHARS:
+        fallback = ImageFont.truetype(fonts / "Geist-Regular.ttf", size, layout_engine=ImageFont.Layout.BASIC)
+        notdef = bytes(font.getmask("\uffff"))
+        for index, char in enumerate(CHARSET):
+            use_font = fallback if (char != " " and bytes(font.getmask(char)) == notdef) else font
+            advance = int(round(use_font.getlength(char) * 64))
+            rec_index = face * GLYPHS_PER_FACE + index
+            if char == " ":
+                records[rec_index] = struct.pack(">HHBBbbH", 0, 0, 0, 0, 0, 0, advance)
                 continue
-            left, top, right, bottom = font.getbbox(char, anchor="ls")
-            width, height = right - left, bottom - top
-            mask = Image.new("L", (width, height))
-            if width and height:
-                ImageDraw.Draw(mask).text((-left, -top), char, font=font, anchor="ls", fill=255)
-            advance = int(round(font.getlength(char) * 64))
-            glyphs.append((face * 95 + index, mask, left, top, advance))
+            bbox = use_font.getbbox(char, anchor="ls")
+            if not bbox:
+                raise SystemExit(f"Missing bbox for {char!r} in {name}")
+            left, top, right, bottom = bbox
+            raw_w, raw_h = right - left, bottom - top
+            # 1 px transparent padding around every glyph prevents clipped
+            # first/last-column pixels and eliminates bilinear/point UV bleed.
+            pad = 1
+            width, height = raw_w + pad * 2, raw_h + pad * 2
+            mask = Image.new("L", (width, height), 0)
+            if raw_w and raw_h:
+                ImageDraw.Draw(mask).text((-left + pad, -top + pad), char, font=use_font, anchor="ls", fill=255)
+            glyphs.append((rec_index, mask, left - pad, top - pad, advance))
 
-    # Fill the unused space beside the sky first, then continue across the
-    # full atlas below it. Tall glyphs go first to keep each shelf compact.
+    # Pack tallest glyphs into the full-width lower region first, then pack
+    # smaller remaining glyphs beside the Night sky scene.
     pending = sorted(glyphs, key=lambda item: (-item[1].height, -item[1].width, item[0]))
-    for begin_x, begin_y, end_y in ((260, 46, 143), (1, 146, HEIGHT)):
+    for begin_x, begin_y, end_y in ((1, 146, HEIGHT), (260, 46, 143)):
         x, y, shelf = begin_x, begin_y, 0
         while pending:
             index, mask, left, top, advance = pending[0]
             w, h = mask.size
-            if x + w + 1 >= WIDTH:
-                x, y, shelf = begin_x, y + shelf + 2, 0
-            if y + h + 1 >= end_y:
+            if x + w > WIDTH:
+                x, y, shelf = begin_x, y + shelf, 0
+            if y + h > end_y:
                 break
             records[index] = struct.pack(">HHBBbbH", x, y, w, h, left, top, advance)
             if w and h:
                 white = Image.new("L", mask.size, 255)
                 atlas.paste(Image.merge("RGBA", (white, white, white, mask)), (x, y))
-            x += w + 2
+            x += w
             shelf = max(shelf, h)
             pending.pop(0)
     if pending:

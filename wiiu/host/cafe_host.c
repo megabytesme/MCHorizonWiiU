@@ -23,6 +23,7 @@ enum { VIEW_WIDTH = 1280, VIEW_HEIGHT = 720, VPAD_CAPACITY = 16 };
 typedef struct LauncherSample { uint32_t buttons, touch, x, y; } LauncherSample;
 static HorizonGx2Hud *view;
 static bool app_exiting;
+static bool gx2_foreground_owned = true;
 #ifdef HORIZON_WIIU_HOSTED
 static bool game_focused;
 static bool game_release_pending;
@@ -75,11 +76,19 @@ int32_t shell_process(void)
    if (app_exiting)
       return 2;
    switch (ProcUIProcessMessages(TRUE)) {
-      case PROCUI_STATUS_IN_FOREGROUND: return 1;
+      case PROCUI_STATUS_IN_FOREGROUND:
+         gx2_foreground_owned = true;
+         horizon_gx2_hud_set_gx2_active(1);
+         return 1;
       case PROCUI_STATUS_EXITING:
          app_exiting = true;
+         gx2_foreground_owned = false;
+         horizon_gx2_hud_set_gx2_active(0);
          return 2;
-      case PROCUI_STATUS_RELEASE_FOREGROUND: return 3;
+      case PROCUI_STATUS_RELEASE_FOREGROUND:
+         gx2_foreground_owned = false;
+         horizon_gx2_hud_set_gx2_active(0);
+         return 3;
       default:
          OSSleepTicks(OSMillisecondsToTicks(16));
          return 0;
@@ -88,6 +97,8 @@ int32_t shell_process(void)
 
 void shell_release(void)
 {
+   gx2_foreground_owned = false;
+   horizon_gx2_hud_set_gx2_active(0);
    ProcUIDrawDoneRelease();
 }
 
@@ -401,6 +412,9 @@ int main(int argc, char **argv)
 #ifdef HORIZON_WIIU_HOSTED
    horizon_gx2_profile_flush();
 #endif
+   if (app_exiting || !gx2_foreground_owned) {
+      horizon_gx2_hud_set_gx2_active(0);
+   }
    horizon_gx2_hud_destroy(view);
    view = NULL;
    shell_trace("view.released");
@@ -410,6 +424,7 @@ int main(int argc, char **argv)
    horizon_wiiu_audio_shutdown();
    horizon_loading_host_set_gx2_active(false);
 #endif
+   horizon_gx2_hud_set_gx2_active(0);
    WHBGfxShutdown();
    shell_trace("gx2.closed");
    ProcUIShutdown();

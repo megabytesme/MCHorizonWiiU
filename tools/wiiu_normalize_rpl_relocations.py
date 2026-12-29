@@ -197,7 +197,7 @@ def validate_local24pc_target(
     raise InvalidElf("R_PPC_LOCAL24PC does not target a local .text section or hidden function")
 
 
-def normalize(path: Path) -> tuple[int, int]:
+def normalize(path: Path, allow_none: bool = False) -> tuple[int, int]:
     original = path.read_bytes()
     data = bytearray(original)
     sections, text_index = parse_sections(original)
@@ -341,6 +341,8 @@ def normalize(path: Path) -> tuple[int, int]:
             changed[relocation_type] += 1
 
     if not any(changed.values()):
+        if allow_none:
+            return 0, 0
         raise InvalidElf("no unsupported Cafe branch relocations were found")
 
     with tempfile.NamedTemporaryFile(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False) as out:
@@ -358,9 +360,10 @@ def normalize(path: Path) -> tuple[int, int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path, help="linked Cafe ELF copied for RPX packaging")
+    parser.add_argument("--allow-none", action="store_true", help="succeed when no unsupported relocations exist")
     args = parser.parse_args()
     try:
-        pltrel24, local24pc = normalize(args.elf)
+        pltrel24, local24pc = normalize(args.elf, allow_none=args.allow_none)
     except (InvalidElf, OSError, struct.error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(

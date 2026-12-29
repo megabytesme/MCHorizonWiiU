@@ -11,6 +11,7 @@
 #include <gx2/registers.h>
 #include <gx2/sampler.h>
 #include <gx2/shaders.h>
+#include <gx2/state.h>
 #include <gx2/texture.h>
 #include <gx2/utils.h>
 #include <gx2r/buffer.h>
@@ -81,10 +82,15 @@ void horizon_gx2_hud_set_gx2_active(int active)
    s_gx2_active = active ? 1 : 0;
 }
 
+static int hud_gx2_live(void)
+{
+   return s_gx2_active && GX2GetMainCoreId() >= 0;
+}
+
 void horizon_gx2_hud_destroy(HorizonGx2Hud *hud)
 {
    if (!hud) return;
-   if (s_gx2_active) GX2DrawDone();
+   if (hud_gx2_live()) GX2DrawDone();
    if (GX2RBufferExists(&hud->buffer)) GX2RDestroyBufferEx(&hud->buffer, 0);
    horizon_hud_cit_destroy(hud->cit);
    horizon_hud_texture_destroy(&hud->glint);
@@ -306,7 +312,7 @@ static int grow_hud_vertex_buffer(HorizonGx2Hud *hud, uint32_t needed)
    grown.elemSize = sizeof(HorizonHudGpuVertex);
    grown.elemCount = next_cap;
    if (!GX2RCreateBuffer(&grown)) return 0;
-   if (s_gx2_active) GX2DrawDone();
+   if (hud_gx2_live()) GX2DrawDone();
    if (GX2RBufferExists(&hud->buffer)) GX2RDestroyBufferEx(&hud->buffer, 0);
    hud->buffer = grown;
    hud->capacity = next_cap;
@@ -350,6 +356,8 @@ static HorizonHudResult draw_to(HorizonGx2Hud *hud, const HorizonHudFrame *f,
            !output->depth || !output->depth->surface.image))
          return HORIZON_HUD_UNSUPPORTED;
    }
+   /* Never touch GX2 command buffers or GX2DrawDone after foreground release. */
+   if (!hud_gx2_live()) return HORIZON_HUD_OK;
    /* The previous frame may still read these resources. */
    GX2DrawDone();
    if (f->patch_count) {

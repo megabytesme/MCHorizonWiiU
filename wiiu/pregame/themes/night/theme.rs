@@ -3,9 +3,10 @@ use crate::launcher::{Action, ActionState, Page, Row, View};
 use crate::session::SessionStatus;
 
 const ATLAS_WIDTH: u32 = 512;
-const ATLAS_HEIGHT: u32 = 400;
+const ATLAS_HEIGHT: u32 = 512;
 const TEX_W: f32 = 1024.0;
 const TEX_H: f32 = 512.0;
+const GLYPHS_PER_FACE: usize = 101;
 pub const ATLAS: Atlas = Atlas {
     width: ATLAS_WIDTH,
     height: ATLAS_HEIGHT,
@@ -50,16 +51,16 @@ impl Font {
     fn source_px(self) -> f32 {
         match self {
             Self::Ui => 36.0,
-            Self::Display => 64.0,
+            Self::Display => 48.0,
             Self::Mono => 25.0,
         }
     }
 
-    fn glyph(self, ascii: u8) -> Option<Glyph> {
-        if !(32..127).contains(&ascii) {
+    fn glyph_slot(self, slot: usize) -> Option<Glyph> {
+        if slot >= GLYPHS_PER_FACE {
             return None;
         }
-        let offset = (self as usize * 95 + usize::from(ascii - 32)) * 10;
+        let offset = (self as usize * GLYPHS_PER_FACE + slot) * 10;
         let [x_hi, x_lo, y_hi, y_lo, w, h, left, top, advance_hi, advance_lo] =
             *GLYPHS.get(offset..offset + 10)?
         else {
@@ -79,19 +80,19 @@ impl Font {
     fn advance(self, text: &str, px: f32) -> f32 {
         let scale = px / self.source_px();
         text.chars()
-            .filter_map(|character| self.glyph(ascii_or_replacement(character)))
+            .filter_map(|character| self.glyph_slot(char_to_glyph_slot(character)))
             .map(|glyph| glyph.advance)
             .sum::<f32>()
             * scale
     }
 
     fn draw(self, canvas: &mut Canvas<'_>, position: [f32; 2], px: f32, color: Color, text: &str) {
-        self.draw_glyphs(
+        self.draw_slots(
             canvas,
             position,
             px,
             color,
-            text.chars().map(ascii_or_replacement),
+            text.chars().map(char_to_glyph_slot),
         );
     }
 
@@ -103,19 +104,25 @@ impl Font {
         color: Color,
         text: &[u8],
     ) {
-        self.draw_glyphs(canvas, position, px, color, text.iter().copied());
+        self.draw_slots(
+            canvas,
+            position,
+            px,
+            color,
+            text.iter().map(|&b| char_to_glyph_slot(b as char)),
+        );
     }
 
-    fn draw_glyphs(
+    fn draw_slots(
         self,
         canvas: &mut Canvas<'_>,
         [mut x, baseline]: [f32; 2],
         px: f32,
         color: Color,
-        text: impl Iterator<Item = u8>,
+        slots: impl Iterator<Item = usize>,
     ) {
         let scale = px / self.source_px();
-        for glyph in text.filter_map(|byte| self.glyph(byte)) {
+        for glyph in slots.filter_map(|slot| self.glyph_slot(slot)) {
             if glyph.w > 0.0 && glyph.h > 0.0 {
                 canvas.texture(
                     Rect::new(
@@ -137,11 +144,16 @@ impl Font {
     }
 }
 
-fn ascii_or_replacement(character: char) -> u8 {
-    if character.is_ascii() {
-        character as u8
-    } else {
-        b'?'
+fn char_to_glyph_slot(character: char) -> usize {
+    match character {
+        ' '..='~' => (character as u32 - 32) as usize,
+        '\u{2022}' => 95, // •
+        '\u{25c0}' => 96, // ◀
+        '\u{25b6}' => 97, // ▶
+        '\u{25b2}' => 98, // ▲
+        '\u{25bc}' => 99, // ▼
+        '\u{2192}' => 100, // →
+        _ => (b'?' - 32) as usize,
     }
 }
 

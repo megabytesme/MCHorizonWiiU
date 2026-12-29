@@ -258,6 +258,8 @@ impl NightLauncherState {
         // Clean up any leftover staging artifacts from prior updates.
         let _ = fs::remove_file(state.base.join("MCHorizonWiiU.part"));
         let _ = fs::remove_file(state.base.join("cache").join("updater.rpx"));
+        // Stage bundled SVOX PicoTTS en-GB lingware from /vol/content/tts/en-GB/ to SD if missing/mismatched.
+        Self::stage_bundled_tts_lingware(&state.base);
         // Avoid synchronous HTTPS/TLS or MCP vault init on the CafeOS main thread during boot.
         state.catalog = Some(hub::load_cached_or_default_catalog(&state.base));
         // Fetch live releases-v1.json catalog asynchronously in the background on startup.
@@ -279,6 +281,38 @@ impl NightLauncherState {
         state.refresh_engines();
         state.refresh_worlds();
         state
+    }
+
+    fn stage_bundled_tts_lingware(base: &PathBuf) {
+        let src_dir = std::path::Path::new("/vol/content/tts/en-GB");
+        if !src_dir.is_dir() {
+            return;
+        }
+        let dst_dir = base.join("resources").join("tts").join("en-GB");
+        let _ = fs::create_dir_all(&dst_dir);
+        for name in ["en-GB_ta.bin", "en-GB_kh0_sg.bin"] {
+            let src = src_dir.join(name);
+            let dst = dst_dir.join(name);
+            let Ok(src_meta) = fs::metadata(&src) else {
+                continue;
+            };
+            let need_copy = match fs::metadata(&dst) {
+                Ok(dst_meta) => dst_meta.len() != src_meta.len(),
+                Err(_) => true,
+            };
+            if need_copy {
+                match fs::copy(&src, &dst) {
+                    Ok(n) => report(&format!(
+                        "Horizon Night: staged PicoTTS lingware {} ({} B)",
+                        name, n
+                    )),
+                    Err(e) => report(&format!(
+                        "Horizon Night: failed staging PicoTTS lingware {}: {}",
+                        name, e
+                    )),
+                }
+            }
+        }
     }
 
     fn try_start_mcp(&mut self) {
@@ -1615,6 +1649,7 @@ impl NightLauncherState {
         if w_rc != 0 {
             return FAILED;
         }
+        Self::stage_bundled_tts_lingware(&self.base);
         // Release CafeOS sndcore2 (AXQuit) cleanly before Aroma chain-loads the engine RPX
         // so the incoming engine owns a clean AXInit() lifecycle.
         unsafe { horizon_wiiu_audio_shutdown() };

@@ -60,14 +60,24 @@ void horizon_wiiu_audio_shutdown(void) {
    }
 }
 
-static uint32_t night_procui_release(void *context) {
+#include "hud.h"
+
+static uint32_t night_procui_release_before_whb(void *context) {
    (void)context;
+   horizon_wiiu_audio_shutdown();
+   return 0;
+}
+
+static uint32_t night_procui_release_after_whb(void *context) {
+   (void)context;
+   horizon_gx2_hud_set_gx2_active(0);
    horizon_wiiu_audio_shutdown();
    return 0;
 }
 
 static uint32_t night_procui_acquire(void *context) {
    (void)context;
+   horizon_gx2_hud_set_gx2_active(1);
    if (s_night_ax_claimed && !AXIsInit()) {
       AXInit();
       s_night_owns_ax = AXIsInit();
@@ -78,11 +88,17 @@ static uint32_t night_procui_acquire(void *context) {
 }
 
 void horizon_loading_host_register_foreground_callbacks(void) {
-   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, night_procui_release, NULL, 100);
-   ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, night_procui_acquire, NULL, 100);
+   horizon_gx2_hud_set_gx2_active(1);
+   /* Flanking WHBGfx's priority-100 release callback ensures audio shuts down
+    * before foreground loss and GX2 is marked inactive before ProcUI exits. */
+   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, night_procui_release_before_whb, NULL, 150);
+   ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, night_procui_release_after_whb, NULL, 50);
+   ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, night_procui_acquire, NULL, 50);
 }
 
-void horizon_loading_host_set_gx2_active(bool active) { (void)active; }
+void horizon_loading_host_set_gx2_active(bool active) {
+   horizon_gx2_hud_set_gx2_active(active ? 1 : 0);
+}
 void horizon_loading_host_drain_overlap(void) {}
 void horizon_gx2_world_scale_foreground_released(void) {}
 

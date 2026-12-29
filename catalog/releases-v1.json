@@ -1,89 +1,83 @@
 {
-    "schema_version":  1,
-    "platform":  "wiiu",
-    "launcher":  {
-                     "version":  "1.0.3",
-                     "release_tag":  "v1.0.3",
-                     "abi_version":  1,
-                     "download_url":  "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.3/MCHorizonWiiU.wuhb",
-                     "sha256":  "e9403d00bf705656fced6fcb5c9ed1b4f627ebe0866f83f899647e7f5e3cfca2",
-                     "size_bytes":  5036748,
-                     "changelog":  [
-                                       "Add standalone Aroma updater.rpx helper to unmount \u0026 swap MCHorizonWiiU.wuhb cleanly during OTA self-updates",
-                                       "Add launcher-wide pixel-measured word wrapping, scrollable viewports (R-Stick / L / R / Touch), and startup Update Available modal dialog",
-                                       "Enable true 3-core Espresso worker affinity across Core 0, Core 1 (GX2 UI), and Core 2"
-                                   ]
-                 },
-    "engines":  [
-                    {
-                        "id":  "26.4.1",
-                        "engine_version":  "1.0.2",
-                        "release_tag":  "engine-26.4.1-v1.0.2",
-                        "display_name":  "Minecraft 26.4.1",
-                        "channel":  "latest",
-                        "default":  true,
-                        "minecraft_version":  "26.4.1",
-                        "protocol_version":  779,
-                        "data_version":  5141,
-                        "horizon_commit":  "02ad9d395e",
-                        "launcher_abi_min":  1,
-                        "launcher_abi_max":  1,
-                        "resource_schema":  7,
-                        "archive_format":  "hzdata-v2",
-                        "entrypoint":  "horizon-engine-26.4.1.rpx",
-                        "download_url":  "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.2/horizon-engine-26.4.1.rpx",
-                        "sha256":  "e72c56e3c3bb10ee917a48007fa3b89e81cc211eb3e26ca96c4cfa8585894af8",
-                        "size_bytes":  42405338,
-                        "oracles_url":  "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.2/horizon-oracles-26.4.1.zip",
-                        "oracles_sha256":  "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
-                        "changelog":  [
-                                          "Fix physical Wii U in-world GX2RDestroySurfaceEx heap crash (use GX2_TILE_MODE_LINEAR_ALIGNED in horizon_loading_host_read_rgba)",
-                                          "Enable true 3-core Espresso worker thread affinity across Core 0, Core 1, and Core 2",
-                                          "Temporarily pause Klatt narrator pending SVOX PicoTTS en-GB integration"
-                                      ],
-                        "capabilities":  {
-                                             "content_mods":  true,
-                                             "wasm_mods":  true,
-                                             "shader_packs":  false,
-                                             "baked_native_mods":  [
-
-                                                                   ]
-                                         }
-                    },
-                    {
-                        "id":  "26.3",
-                        "engine_version":  "1.0.2",
-                        "release_tag":  "engine-26.3-v1.0.2",
-                        "display_name":  "Minecraft 26.3 (Mod Ecosystem)",
-                        "channel":  "legacy-mods",
-                        "default":  false,
-                        "minecraft_version":  "26.3",
-                        "protocol_version":  777,
-                        "data_version":  5023,
-                        "horizon_commit":  "c666da0ce8",
-                        "launcher_abi_min":  1,
-                        "launcher_abi_max":  1,
-                        "resource_schema":  7,
-                        "archive_format":  "hzdata-v2",
-                        "entrypoint":  "horizon-engine-26.3.rpx",
-                        "download_url":  "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.2/horizon-engine-26.3.rpx",
-                        "sha256":  "654f68b8877bf4e68a92414a548764a29f95e946299d4f8d59c5ba22276d3ac3",
-                        "size_bytes":  40728328,
-                        "oracles_url":  "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.2/horizon-oracles-26.3.zip",
-                        "oracles_sha256":  "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
-                        "changelog":  [
-                                          "Fix physical Wii U in-world GX2RDestroySurfaceEx heap crash (use GX2_TILE_MODE_LINEAR_ALIGNED in horizon_loading_host_read_rgba)",
-                                          "Enable true 3-core Espresso worker thread affinity across Core 0, Core 1, and Core 2",
-                                          "Temporarily pause Klatt narrator pending SVOX PicoTTS en-GB integration"
-                                      ],
-                        "capabilities":  {
-                                             "content_mods":  true,
-                                             "wasm_mods":  true,
-                                             "shader_packs":  false,
-                                             "baked_native_mods":  [
-
-                                                                   ]
-                                         }
-                    }
-                ]
+    "schema_version": 1,
+    "platform": "wiiu",
+    "launcher": {
+        "version": "1.0.4",
+        "release_tag": "v1.0.4",
+        "abi_version": 1,
+        "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.4/MCHorizonWiiU.wuhb",
+        "sha256": "f4f39c0f20fdee97ee87030b01096244f927d8a311723b31b21d8f79ad4ca4f3",
+        "size_bytes": 6054296,
+        "changelog": [
+            "Fix missing glyphs in pregame Night Display font atlas (100% ASCII 0x20..=0x7E + UI symbols)",
+            "Fix physical Wii U post-foreground horizon_gx2_hud_destroy -> GX2DrawDone exit crash and harden updater.rpx (headless ProcUI + 4 RPL imports)",
+            "Bundle and auto-stage SVOX PicoTTS en-GB lingware (/vol/content/tts/en-GB/ -> resources/tts/en-GB/)"
+        ]
+    },
+    "engines": [
+        {
+            "id": "26.4.1",
+            "engine_version": "1.0.3",
+            "release_tag": "engine-26.4.1-v1.0.3",
+            "display_name": "Minecraft 26.4.1",
+            "channel": "latest",
+            "default": true,
+            "minecraft_version": "26.4.1",
+            "protocol_version": 779,
+            "data_version": 5141,
+            "horizon_commit": "02ad9d395e",
+            "launcher_abi_min": 1,
+            "launcher_abi_max": 1,
+            "resource_schema": 7,
+            "archive_format": "hzdata-v2",
+            "entrypoint": "horizon-engine-26.4.1.rpx",
+            "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-engine-26.4.1.rpx",
+            "sha256": "468ac589004df9bbe63785dbe70de65894bfe3d2812b5bcfaeac79199dab2898",
+            "size_bytes": 42588116,
+            "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-oracles-26.4.1.zip",
+            "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
+            "changelog": [
+                "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
+                "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+            ],
+            "capabilities": {
+                "content_mods": true,
+                "wasm_mods": true,
+                "shader_packs": false,
+                "baked_native_mods": []
+            }
+        },
+        {
+            "id": "26.3",
+            "engine_version": "1.0.3",
+            "release_tag": "engine-26.3-v1.0.3",
+            "display_name": "Minecraft 26.3 (Mod Ecosystem)",
+            "channel": "legacy-mods",
+            "default": false,
+            "minecraft_version": "26.3",
+            "protocol_version": 777,
+            "data_version": 5023,
+            "horizon_commit": "c666da0ce8",
+            "launcher_abi_min": 1,
+            "launcher_abi_max": 1,
+            "resource_schema": 7,
+            "archive_format": "hzdata-v2",
+            "entrypoint": "horizon-engine-26.3.rpx",
+            "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-engine-26.3.rpx",
+            "sha256": "0873b7e80649b833f5274a0841abdc9bc4197cd23bfed60eba64509da1313519",
+            "size_bytes": 40894610,
+            "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-oracles-26.3.zip",
+            "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
+            "changelog": [
+                "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
+                "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+            ],
+            "capabilities": {
+                "content_mods": true,
+                "wasm_mods": true,
+                "shader_packs": false,
+                "baked_native_mods": []
+            }
+        }
+    ]
 }

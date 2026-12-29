@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sysapp/launch.h>
 #include <unistd.h>
+#include <whb/proc.h>
 #include <whb/sdcard.h>
 
 typedef int32_t (*RpxLoaderLaunchFn)(const char *path);
@@ -53,10 +54,12 @@ static int32_t aroma_launch_rel(const char *rel_path) {
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    OSReport("Horizon updater: started\n");
+    /* Headless ProcUI lifecycle (no WHBGfxInit -> zero GX2 teardown risk). */
+    WHBProcInit();
+    OSReport("Horizon updater: started (headless ProcUI)\n");
 
-    const char *pending = "/vol/external01/wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb.pending";
-    const char *target  = "/vol/external01/wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
+    const char *pending  = "/vol/external01/wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb.pending";
+    const char *target   = "/vol/external01/wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
     const char *rel_wuhb = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
 
     bool mounted = WHBMountSdCard();
@@ -66,8 +69,8 @@ int main(int argc, char **argv) {
     if (stat(pending, &st) == 0 && st.st_size > 0) {
         bool swapped = false;
         int last_err = 0;
-        for (int attempt = 1; attempt <= 40; ++attempt) {
-            if (unlink(target) != 0 && errno != ENOENT) {
+        for (int attempt = 1; attempt <= 50; ++attempt) {
+            if (remove(target) != 0 && errno != ENOENT) {
                 last_err = errno;
             }
             if (rename(pending, target) == 0) {
@@ -80,7 +83,7 @@ int main(int argc, char **argv) {
             OSSleepTicks(OSMillisecondsToTicks(100));
         }
         if (!swapped) {
-            OSReport("Horizon updater: swap FAILED after 40 attempts (last errno=%d)\n", last_err);
+            OSReport("Horizon updater: swap FAILED after 50 attempts (last errno=%d)\n", last_err);
         }
     } else {
         OSReport("Horizon updater: no .pending payload found (errno=%d)\n", errno);
@@ -90,10 +93,20 @@ int main(int argc, char **argv) {
         WHBUnmountSdCard();
     }
 
-    if (aroma_launch_rel(rel_wuhb) != 0) {
-        if ((OSGetTitleID() >> 32) != UINT32_MAX) {
-            SYSLaunchMenu();
+    const bool is_placeholder = (OSGetTitleID() >> 32) == UINT32_MAX;
+    const int32_t launch_rc = aroma_launch_rel(rel_wuhb);
+    if (launch_rc != 0 && !is_placeholder) {
+        SYSLaunchMenu();
+    }
+
+    /* Pump ProcUI cleanly until Aroma/CafeOS completes the exit transition. */
+    if (!is_placeholder) {
+        while (WHBProcIsRunning()) {
+            OSSleepTicks(OSMillisecondsToTicks(16));
         }
     }
+
+    WHBProcShutdown();
+    OSReport("Horizon updater: WHBProcShutdown complete\n");
     return 0;
 }

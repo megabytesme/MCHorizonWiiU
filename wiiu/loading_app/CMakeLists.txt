@@ -177,6 +177,14 @@ set_target_properties(horizon_wiiu_loading_rustlib PROPERTIES IMPORTED_LOCATION 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../loading_host"
    "${CMAKE_CURRENT_BINARY_DIR}/loading_host")
 
+set(PICO_TTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/svox-picotts/lib")
+file(GLOB PICO_TTS_SOURCES "${PICO_TTS_DIR}/*.c")
+add_library(svox_picotts STATIC ${PICO_TTS_SOURCES})
+target_include_directories(svox_picotts PUBLIC "${PICO_TTS_DIR}")
+target_compile_options(svox_picotts PRIVATE
+   -Os -ffunction-sections -fdata-sections
+   -w)
+
 option(HORIZON_WIIU_ENGINE_ONLY "Build decoupled engine RPX without embedded Night shell" OFF)
 add_executable(horizon_wiiu_loading_app
    "${WUT_CRT0_OBJECT}"
@@ -185,6 +193,7 @@ add_executable(horizon_wiiu_loading_app
    ../platform/src/netconf_bridge.c
    ../platform/src/aroma_launch.c
    ../audio/audio.c
+   ../audio/pico_narrator.c
    ../platform/src/keyboard_bridge.c
    ../platform/src/mouse_bridge.c
    ../platform/src/vpad_bridge.c
@@ -229,7 +238,8 @@ target_link_options(horizon_wiiu_loading_app PRIVATE
    "-Wl,--defsym=__end__=ADDR(.bss)+SIZEOF(.bss)")
 target_link_libraries(horizon_wiiu_loading_app PRIVATE
    horizon_wiiu_loading_rustlib
-   horizon_wiiu_loading_host)
+   horizon_wiiu_loading_host
+   svox_picotts)
 target_compile_options(horizon_wiiu_loading_app PRIVATE -Wall -Wextra -Werror)
 
 set(PACKAGE_ELF "${CMAKE_CURRENT_BINARY_DIR}/loading_app.package.elf")
