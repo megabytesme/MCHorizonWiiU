@@ -6,16 +6,12 @@
     "release_tag": "v1.0.0",
     "abi_version": 1,
     "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
-    "sha256": "e48938bb83d67b9d03edc938d28d316e093a0b6ecedf3ca30e0244fcda308c94",
-    "size_bytes": 4911936,
+    "sha256": "93ff99d6cae29070edcce3e8013084c386db20dc0633d86fe5acb60e4a5c8b6a",
+    "size_bytes": 4912016,
     "changelog": [
       "Two-Track release catalog with fail-safe redirect discovery and offline cache",
       "In-launcher versioned engine updates and dynamic parity oracle URLs"
-    ],
-    "wuhb_sha256": "93ff99d6cae29070edcce3e8013084c386db20dc0633d86fe5acb60e4a5c8b6a",
-    "wuhb_bytes": 4912016,
-    "sd_zip_sha256": "ce2ab49372fdc4e861f38311a429f96aa9058a3b592b39421841b0b0cd22807a",
-    "sd_zip_bytes": 4864601
+    ]
   },
   "engines": [
     {
@@ -35,8 +31,8 @@
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.4.1.rpx",
       "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx",
-      "sha256": "ddfd1aa2cd5d401f8c580b2dcd2287fbbe1acc34f967e7674917ccba2633373e",
-      "size_bytes": 42404834,
+      "sha256": "7394824427198b06ea60b4c987017caf32f001f7b382e8af1c58e88d14871ead",
+      "size_bytes": 42401000,
       "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip",
       "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
       "changelog": [
@@ -48,10 +44,7 @@
         "wasm_mods": true,
         "shader_packs": false,
         "baked_native_mods": []
-      },
-      "rpx_sha256": "7394824427198b06ea60b4c987017caf32f001f7b382e8af1c58e88d14871ead",
-      "rpx_bytes": 42401000,
-      "oracles_bytes": 7969237
+      }
     },
     {
       "id": "26.3",
@@ -70,8 +63,8 @@
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.3.rpx",
       "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx",
-      "sha256": "53aecf481bda59cb5717cc6686ac8036c78e823114ebb5ff7980af07728c1f7b",
-      "size_bytes": 40725216,
+      "sha256": "500210961babb7a34c28bc1b735e3c9cdbdccfc8abd2657d44923c9b8762f283",
+      "size_bytes": 40725926,
       "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip",
       "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
       "changelog": [
@@ -83,10 +76,7 @@
         "wasm_mods": true,
         "shader_packs": false,
         "baked_native_mods": []
-      },
-      "rpx_sha256": "500210961babb7a34c28bc1b735e3c9cdbdccfc8abd2657d44923c9b8762f283",
-      "rpx_bytes": 40725926,
-      "oracles_bytes": 7657005
+      }
     }
   ]
 }
