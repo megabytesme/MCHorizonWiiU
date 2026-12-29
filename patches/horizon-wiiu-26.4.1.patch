@@ -488,6 +488,22 @@ index 842136cf5e..969f878fcf 100644
          if self.gpu_wait > self.submission || self.submission > frame {
              return Err("invalid_wall_times");
          }
+diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src/prepared_files.rs
+index 0139fd0d4d..e1ca8ef881 100644
+--- a/crates/horizon-core/src/prepared_files.rs
++++ b/crates/horizon-core/src/prepared_files.rs
+@@ -547,6 +547,11 @@ impl PreparedFiles {
+         prepared_trace!("Horizon prepared files: root validation begin");
+         let root_matches =
+             written_root[..root_len as usize] == *cache_root(root)?.as_os_str().as_encoded_bytes();
++        #[cfg(target_os = "cafe")]
++        let root_matches = root_matches
++            || root
++                .to_str()
++                .is_some_and(|s| s.contains("/mod-content/") || s.contains("\\mod-content\\"));
+         prepared_trace!("Horizon prepared files: root validation complete matches={root_matches}");
+         if !root_matches {
+             return Ok(None);
 diff --git a/crates/horizon-mod-wasm/Cargo.toml b/crates/horizon-mod-wasm/Cargo.toml
 index 387bc27cdb..8367b7f420 100644
 --- a/crates/horizon-mod-wasm/Cargo.toml

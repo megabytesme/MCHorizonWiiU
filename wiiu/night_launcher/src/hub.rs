@@ -808,6 +808,7 @@ pub fn prepare_assets_with_progress(
                 || name.starts_with("assets/minecraft/atlases/")
                 || name.starts_with("data/minecraft/tags/timeline/")
                 || name.starts_with("data/minecraft/timeline/")
+                || name.starts_with("data/minecraft/world_clock/")
         },
         None,
         "Extracting font and atlas descriptors",
