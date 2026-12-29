@@ -1,3 +1,61 @@
+diff --git a/crates/horizon-assets/src/resource_source.rs b/crates/horizon-assets/src/resource_source.rs
+index 27b1fdcc5c..5aaed3fef8 100644
+--- a/crates/horizon-assets/src/resource_source.rs
++++ b/crates/horizon-assets/src/resource_source.rs
+@@ -990,8 +990,23 @@ impl ResourceSource {
+                     prefix.rsplit_once('/').map_or("", |(parent, _)| parent)
+                 };
+                 walk(root, &root.join(directory), &mut out, &mut BTreeSet::new());
++                #[cfg(target_os = "cafe")]
++                if let Some(prepared) = horizon_core::prepared_files::open(root) {
++                    let list_dir = directory.trim_end_matches('/');
++                    if list_dir.is_empty() {
++                        for top in ["assets", "data", "worldgen/structure"] {
++                            if let Some(names) = prepared.list(top) {
++                                out.extend(names.into_iter().map(str::to_owned));
++                            }
++                        }
++                    } else if let Some(names) = prepared.list(list_dir) {
++                        out.extend(names.into_iter().map(str::to_owned));
++                    }
++                }
+                 out.retain(|name| name.starts_with(prefix));
+                 out.sort();
++                #[cfg(target_os = "cafe")]
++                out.dedup();
+                 out
+             }
+             #[cfg(not(target_arch = "wasm32"))]
+@@ -1043,7 +1058,29 @@ impl ResourceSource {
+                         walk(root, &namespace.join(kind), &mut out, &mut BTreeSet::new());
+                     }
+                 }
++                #[cfg(target_os = "cafe")]
++                if let Some(prepared) = horizon_core::prepared_files::open(root)
++                    && let Some(names) = prepared.list(top)
++                {
++                    for name in names {
++                        if name
++                            .strip_prefix(top)
++                            .and_then(|rest| rest.strip_prefix('/'))
++                            .and_then(|rest| rest.split_once('/'))
++                            .is_some_and(|(_, rest)| {
++                                kinds.iter().any(|kind| {
++                                    rest.strip_prefix(kind)
++                                        .is_some_and(|tail| tail.starts_with('/'))
++                                })
++                            })
++                        {
++                            out.push(name.to_owned());
++                        }
++                    }
++                }
+                 out.sort();
++                #[cfg(target_os = "cafe")]
++                out.dedup();
+                 out
+             }
+             Storage::Overlaid(stack) => merged(stack, |layer| layer.list_under(top, kinds)),
 diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
 index 34277b1e0b..8a15eb228b 100644
 --- a/crates/horizon-assets/src/zip.rs
