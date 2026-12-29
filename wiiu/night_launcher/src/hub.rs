@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
@@ -36,10 +37,21 @@ pub struct ProgressState {
     pub detail: String,
     pub received: u64,
     pub total: u64,
+    pub speed_bps: u64,
     pub done: bool,
     pub error: Option<String>,
     pub result_message: Option<String>,
     pub refresh_engines: bool,
+}
+
+fn format_speed(bps: u64) -> String {
+    if bps >= 1024 * 1024 {
+        format!("{:.2} MB/s", bps as f64 / (1024.0 * 1024.0))
+    } else if bps >= 1024 {
+        format!("{} KB/s", bps / 1024)
+    } else {
+        String::new()
+    }
 }
 
 impl ProgressState {
@@ -61,14 +73,36 @@ impl ProgressState {
     }
 
     pub fn size_text(&self) -> String {
-        if self.total > 0 {
-            format!(
-                "{:.1} / {:.1} MB",
-                self.received as f64 / (1024.0 * 1024.0),
-                self.total as f64 / (1024.0 * 1024.0)
-            )
+        let speed = format_speed(self.speed_bps);
+        if self.total > 0 && self.total < 65_536 {
+            if speed.is_empty() {
+                format!("{} / {}", self.received, self.total)
+            } else {
+                format!("{} / {} ({speed})", self.received, self.total)
+            }
+        } else if self.total > 0 {
+            if speed.is_empty() {
+                format!(
+                    "{:.1} / {:.1} MB",
+                    self.received as f64 / (1024.0 * 1024.0),
+                    self.total as f64 / (1024.0 * 1024.0)
+                )
+            } else {
+                format!(
+                    "{:.1} / {:.1} MB ({speed})",
+                    self.received as f64 / (1024.0 * 1024.0),
+                    self.total as f64 / (1024.0 * 1024.0)
+                )
+            }
         } else if self.received > 0 {
-            format!("{:.1} MB", self.received as f64 / (1024.0 * 1024.0))
+            if speed.is_empty() {
+                format!("{:.1} MB", self.received as f64 / (1024.0 * 1024.0))
+            } else {
+                format!(
+                    "{:.1} MB ({speed})",
+                    self.received as f64 / (1024.0 * 1024.0)
+                )
+            }
         } else if !self.detail.is_empty() {
             self.detail.clone()
         } else {
@@ -233,20 +267,72 @@ fn default_archive() -> String {
     "hzdata-v2".to_owned()
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(120))
-        .user_agent("HorizonNight-WiiU/1.0.0")
-        .build()
+/// Builds a shared `rustls::ClientConfig` preferring ChaCha20-Poly1305 ahead of
+/// software AES-GCM for PowerPC Espresso (no hardware AES instructions).
+fn cafe_tls_config() -> Arc<rustls::ClientConfig> {
+    static TLS_CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    Arc::clone(TLS_CONFIG.get_or_init(|| {
+        let mut provider = rustls::crypto::ring::default_provider();
+        let preferred = [
+            rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            rustls::crypto::ring::cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        ];
+        let mut ordered = Vec::with_capacity(provider.cipher_suites.len());
+        for suite in preferred {
+            if !ordered.contains(&suite) {
+                ordered.push(suite);
+            }
+        }
+        for suite in provider.cipher_suites {
+            if !ordered.contains(&suite) {
+                ordered.push(suite);
+            }
+        }
+        provider.cipher_suites = ordered;
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions")
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Arc::new(cfg)
+    }))
 }
 
-fn catalog_http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(5))
-        .user_agent("HorizonNight-WiiU/1.0.0")
-        .build()
+/// Persistent keep-alive HTTP/HTTPS agent shared across downloads & asset prep
+/// so repeat requests to the same host reuse pooled TLS connections.
+pub fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout_read(Duration::from_secs(120))
+            .max_idle_connections(16)
+            .max_idle_connections_per_host(4)
+            .no_delay(true)
+            .tls_config(cafe_tls_config())
+            .user_agent("HorizonNight-WiiU/1.0.0")
+            .build()
+    })
+}
+
+fn catalog_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(5))
+            .max_idle_connections(4)
+            .max_idle_connections_per_host(2)
+            .no_delay(true)
+            .tls_config(cafe_tls_config())
+            .user_agent("HorizonNight-WiiU/1.0.0")
+            .build()
+    })
 }
 
 fn read_custom_catalog_url(app_root: &Path) -> Option<String> {
@@ -399,14 +485,20 @@ pub fn load_cached_or_default_catalog(app_root: &Path) -> ReleasesCatalog {
     builtin_default_catalog()
 }
 
-/// CafeOS-safe atomic replace with optional live progress reporting.
+/// CafeOS-safe atomic replace with producer-consumer pipelined HTTPS->SDIO I/O
+/// (64 KiB TLS read chunks -> bounded channel -> SHA-256 + 512 KiB `BufWriter`)
+/// and live transfer-speed reporting.
 pub fn download_verified_cafe_progress(
     url: &str,
     dest: &Path,
     expected_sha256: &str,
     expected_size: u64,
-    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+    progress: Option<Arc<Mutex<ProgressState>>>,
 ) -> Result<(u64, String), String> {
+    const CHUNK_SIZE: usize = 64 * 1024;
+    const PIPELINE_DEPTH: usize = 12;
+    const SD_BUF_CAPACITY: usize = 512 * 1024;
+
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
@@ -430,41 +522,106 @@ pub fn download_verified_cafe_progress(
         if let Ok(mut g) = p.lock() {
             g.total = content_len;
             g.received = 0;
+            g.speed_bps = 0;
         }
     }
-    let mut reader = resp.into_reader();
-    let mut out = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut total = 0u64;
-    let mut last_report = 0u64;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("download read failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])
-            .map_err(|e| format!("write failed: {e}"))?;
-        hasher.update(&buf[..n]);
-        total += n as u64;
-        if total - last_report >= 262_144 || (content_len > 0 && total >= content_len) {
-            last_report = total;
-            if let Some(p) = &progress {
-                if let Ok(mut g) = p.lock() {
-                    g.received = total;
-                    if content_len > 0 {
-                        g.total = content_len;
+
+    let out_file = File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+    let (data_tx, data_rx) = mpsc::sync_channel::<Vec<u8>>(PIPELINE_DEPTH);
+    let (free_tx, free_rx) = mpsc::sync_channel::<Vec<u8>>(PIPELINE_DEPTH);
+    for _ in 0..PIPELINE_DEPTH {
+        let _ = free_tx.send(vec![0u8; CHUNK_SIZE]);
+    }
+
+    let writer_progress = progress.clone();
+    let writer_handle = std::thread::Builder::new()
+        .name("night-sd-writer".to_owned())
+        .stack_size(512 * 1024)
+        .spawn(move || -> Result<(u64, String), String> {
+            let mut out = BufWriter::with_capacity(SD_BUF_CAPACITY, out_file);
+            let mut hasher = Sha256::new();
+            let mut total = 0u64;
+            let mut last_report_bytes = 0u64;
+            let started = Instant::now();
+            let mut last_report_at = started;
+
+            while let Ok(mut chunk) = data_rx.recv() {
+                if !chunk.is_empty() {
+                    out.write_all(&chunk)
+                        .map_err(|e| format!("write failed: {e}"))?;
+                    hasher.update(&chunk);
+                    total += chunk.len() as u64;
+                }
+                chunk.resize(CHUNK_SIZE, 0);
+                let _ = free_tx.send(chunk);
+
+                let now = Instant::now();
+                let should_report = total - last_report_bytes >= 262_144
+                    || now.duration_since(last_report_at) >= Duration::from_millis(250)
+                    || (content_len > 0 && total >= content_len);
+                if should_report {
+                    last_report_bytes = total;
+                    last_report_at = now;
+                    let elapsed_ms = now.duration_since(started).as_millis().max(1) as u64;
+                    let bps = total.saturating_mul(1000) / elapsed_ms;
+                    if let Some(p) = &writer_progress {
+                        if let Ok(mut g) = p.lock() {
+                            g.received = total;
+                            if content_len > 0 {
+                                g.total = content_len;
+                            }
+                            g.speed_bps = bps;
+                        }
                     }
                 }
             }
+            out.flush().map_err(|e| format!("flush failed: {e}"))?;
+            let actual_sha = format!("{:x}", hasher.finalize());
+            Ok((total, actual_sha))
+        })
+        .map_err(|e| format!("spawn writer thread: {e}"))?;
+
+    let mut reader = resp.into_reader();
+    let mut read_err: Option<String> = None;
+    loop {
+        let mut buf = match free_rx.recv() {
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        if buf.len() < CHUNK_SIZE {
+            buf.resize(CHUNK_SIZE, 0);
+        }
+        match reader.read(&mut buf[..CHUNK_SIZE]) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.truncate(n);
+                if data_tx.send(buf).is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                read_err = Some(format!("download read failed: {e}"));
+                break;
+            }
         }
     }
-    out.flush().map_err(|e| format!("flush failed: {e}"))?;
-    drop(out);
+    drop(data_tx);
 
-    let actual_sha = format!("{:x}", hasher.finalize());
+    let writer_res = writer_handle
+        .join()
+        .map_err(|_| "SD writer thread panicked".to_owned())?;
+    if let Some(err) = read_err {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    let (total, actual_sha) = match writer_res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+
     if !expected_sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(expected_sha256) {
         let _ = fs::remove_file(&part);
         return Err(format!(
@@ -647,7 +804,8 @@ where
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        let mut out = File::create(&out_path).map_err(|e| format!("create {name}: {e}"))?;
+        let out_file = File::create(&out_path).map_err(|e| format!("create {name}: {e}"))?;
+        let mut out = BufWriter::with_capacity(128 * 1024, out_file);
         loop {
             let n = entry.read(&mut buf).map_err(|e| format!("inflate {name}: {e}"))?;
             if n == 0 {
@@ -655,6 +813,7 @@ where
             }
             out.write_all(&buf[..n]).map_err(|e| format!("write {name}: {e}"))?;
         }
+        out.flush().map_err(|e| format!("flush {name}: {e}"))?;
         extracted += 1;
         if let Some(p) = progress {
             if extracted % 80 == 0 || (i as u64) + 1 == total {
@@ -662,6 +821,7 @@ where
                     g.detail = format!("{label} ({}/{total})...", i + 1);
                     g.received = (i as u64) + 1;
                     g.total = total;
+                    g.speed_bps = 0;
                 }
             }
         }
@@ -777,15 +937,17 @@ pub fn prepare_assets_with_progress(
     let jar_path = resources_dir.join("client.jar");
     download_verified_cafe_progress(client_url, &jar_path, "", client_size, progress.clone())?;
 
-    // Phase 3: Download real title panorama faces into memory, stream client.jar + panorama +
-    // worldgen/structure directly into HZDATA v2 `horizon-data.bin` (zero loose assets/data
-    // files on SD -> avoids FAT32 waste & Cemu Windows MAX_PATH!), then extract registries.json last.
-    let pano_overrides = download_panorama_overrides(&agent, &resources_dir, progress.as_ref());
+    // Phase 3: Download real title panorama faces concurrently into memory, stream client.jar +
+    // panorama + worldgen/structure directly into HZDATA v2 `horizon-data.bin` (zero loose
+    // assets/data files on SD -> avoids FAT32 waste & Cemu Windows MAX_PATH!), then extract
+    // registries.json last.
+    let pano_overrides = download_panorama_overrides(&resources_dir, progress.as_ref());
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
             g.detail = format!("[3/3] Packing horizon-data.bin for {minecraft_version}...");
             g.received = 0;
             g.total = 0;
+            g.speed_bps = 0;
         }
     }
     let count = build_horizon_data_bin_from_jar(
@@ -830,20 +992,18 @@ pub fn prepare_assets_with_progress(
 }
 
 fn download_panorama_overrides(
-    agent: &ureq::Agent,
     resources_dir: &Path,
-    progress: Option<&std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+    progress: Option<&Arc<Mutex<ProgressState>>>,
 ) -> BTreeMap<String, Vec<u8>> {
-    let mut overrides = BTreeMap::new();
     let idx_path = resources_dir.join("asset-index.json");
     let Ok(text) = fs::read_to_string(&idx_path) else {
-        return overrides;
+        return BTreeMap::new();
     };
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return overrides;
+        return BTreeMap::new();
     };
     let Some(objects) = root.get("objects").and_then(|v| v.as_object()) else {
-        return overrides;
+        return BTreeMap::new();
     };
     let names = [
         "panorama_0.png",
@@ -854,7 +1014,8 @@ fn download_panorama_overrides(
         "panorama_5.png",
         "panorama_overlay.png",
     ];
-    for (i, name) in names.iter().enumerate() {
+    let mut jobs: Vec<(String, String)> = Vec::with_capacity(names.len());
+    for name in &names {
         let key = format!("minecraft/textures/gui/title/background/{name}");
         let Some(hash) = objects
             .get(&key)
@@ -866,25 +1027,90 @@ fn download_panorama_overrides(
         if hash.len() < 4 {
             continue;
         }
-        if let Some(p) = progress {
-            if let Ok(mut g) = p.lock() {
-                g.detail = format!("[3/3] Downloading title panorama ({}/7)...", i + 1);
-                g.received = (i + 1) as u64;
-                g.total = names.len() as u64;
-            }
-        }
         let url = format!(
             "https://resources.download.minecraft.net/{}/{hash}",
             &hash[..2]
         );
-        if let Ok(resp) = agent.get(&url).call() {
-            let mut bytes = Vec::new();
-            if resp.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                overrides.insert(format!("assets/{key}"), bytes);
-            }
+        jobs.push((format!("assets/{key}"), url));
+    }
+    let total_jobs = jobs.len();
+    if total_jobs == 0 {
+        return BTreeMap::new();
+    }
+    if let Some(p) = progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("[3/3] Downloading title panorama (0/{total_jobs})...");
+            g.received = 0;
+            g.total = total_jobs as u64;
+            g.speed_bps = 0;
         }
     }
-    overrides
+
+    let queue = Arc::new(Mutex::new(jobs));
+    let results = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
+    let stats = Arc::new(Mutex::new((0usize, 0u64)));
+    let started = Instant::now();
+    let workers = total_jobs.min(4);
+    let mut handles = Vec::with_capacity(workers);
+
+    for _ in 0..workers {
+        let q = Arc::clone(&queue);
+        let res = Arc::clone(&results);
+        let st = Arc::clone(&stats);
+        let prog = progress.cloned();
+        if let Ok(h) = std::thread::Builder::new()
+            .name("night-pano".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let agent = http_agent();
+                loop {
+                    let next = q.lock().ok().and_then(|mut g| g.pop());
+                    let Some((asset_key, url)) = next else {
+                        break;
+                    };
+                    let mut downloaded = 0u64;
+                    if let Ok(resp) = agent.get(&url).call() {
+                        let mut bytes = Vec::new();
+                        if resp.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                            downloaded = bytes.len() as u64;
+                            if let Ok(mut out) = res.lock() {
+                                out.insert(asset_key, bytes);
+                            }
+                        }
+                    }
+                    let (done_cnt, done_bytes) = if let Ok(mut g) = st.lock() {
+                        g.0 += 1;
+                        g.1 += downloaded;
+                        *g
+                    } else {
+                        (0, 0)
+                    };
+                    if let Some(p) = &prog {
+                        let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+                        let bps = done_bytes.saturating_mul(1000) / elapsed_ms;
+                        if let Ok(mut g) = p.lock() {
+                            g.detail = format!(
+                                "[3/3] Downloading title panorama ({done_cnt}/{total_jobs})..."
+                            );
+                            g.received = done_cnt as u64;
+                            g.total = total_jobs as u64;
+                            g.speed_bps = bps;
+                        }
+                    }
+                }
+            })
+        {
+            handles.push(h);
+        }
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+
+    Arc::try_unwrap(results)
+        .ok()
+        .and_then(|m| m.into_inner().ok())
+        .unwrap_or_default()
 }
 
 enum HzSource<'a> {
@@ -970,7 +1196,8 @@ fn build_horizon_data_bin_from_jar(
     let out_path = resources_dir.join("horizon-data.bin");
     let part_path = resources_dir.join("horizon-data.bin.part");
     let _ = fs::remove_file(&part_path);
-    let mut out = File::create(&part_path).map_err(|e| format!("create horizon-data.bin: {e}"))?;
+    let out_file = File::create(&part_path).map_err(|e| format!("create horizon-data.bin: {e}"))?;
+    let mut out = BufWriter::with_capacity(512 * 1024, out_file);
 
     let mut hdr = [0u8; 40];
     hdr[0..8].copy_from_slice(HZDATA_MAGIC);

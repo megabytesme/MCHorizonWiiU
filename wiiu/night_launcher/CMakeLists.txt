@@ -87,6 +87,7 @@ add_executable(horizon_wiiu_loading_app
    ../platform/src/aroma_launch.c
    ../audio/audio.c
    ../loading_host/swkbd_bridge.cpp
+   cafe_socket.c
    night_launcher_stubs.c)
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../pregame" "${CMAKE_CURRENT_BINARY_DIR}/night")
@@ -96,6 +97,7 @@ add_dependencies(horizon_wiiu_loading_app horizon_wiiu_night_wut)
 target_link_options(horizon_wiiu_loading_app PRIVATE
    -mcpu=750 -meabi -mhard-float
    "-Wl,--wrap=_RNvNtCscY6WUuIVqxx_3std7process2id"
+   "-Wl,--wrap=connect"
    "-Wl,--defsym=__end__=ADDR(.bss)+SIZEOF(.bss)")
 target_link_libraries(horizon_wiiu_loading_app PRIVATE horizon_wiiu_night_rustlib)
 

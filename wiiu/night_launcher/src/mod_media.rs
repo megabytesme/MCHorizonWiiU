@@ -121,13 +121,9 @@ impl ModMediaManager {
             .name("night-media".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout_connect(Duration::from_secs(12))
-                    .timeout_read(Duration::from_secs(30))
-                    .user_agent("HorizonNight-WiiU/1.0.0")
-                    .build();
+                let agent = crate::hub::http_agent();
                 while let Ok(req) = rx.recv() {
-                    let result = fetch_or_load_cached(&agent, &cache_dir, &req.key);
+                    let result = fetch_or_load_cached(agent, &cache_dir, &req.key);
                     if let Ok(mut g) = worker_cache.lock() {
                         g.in_flight.remove(&req.key);
                         match result {

@@ -6,11 +6,12 @@
     "release_tag": "v1.0.0",
     "abi_version": 1,
     "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
-    "sha256": "d0c08e7c732917ea94b08ad1718eb0526ca5451cf19948155cdcb8858f877410",
-    "size_bytes": 4912128,
+    "sha256": "fdb7d4f7845fc8521e7bf695cf3b3b72635a6e1f7eafd9fd7338cf0f51b62d5d",
+    "size_bytes": 4972048,
     "changelog": [
       "Two-Track release catalog with fail-safe redirect discovery and offline cache",
-      "In-launcher versioned engine updates and dynamic parity oracle URLs"
+      "In-launcher versioned engine updates and dynamic parity oracle URLs",
+      "Optimize Wii U HTTPS throughput (SO_WINSCALE + 256 KiB SO_RCVBUF, ChaCha20-Poly1305 TLS, pipelined 512 KiB SDIO writes, parallel asset fetch, live MB/s readout)"
     ]
   },
   "engines": [
