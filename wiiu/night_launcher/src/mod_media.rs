@@ -121,6 +121,7 @@ impl ModMediaManager {
             .name("night-media".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                crate::hub::spread_worker_core(1);
                 let agent = crate::hub::http_agent();
                 while let Ok(req) = rx.recv() {
                     let result = fetch_or_load_cached(agent, &cache_dir, &req.key);

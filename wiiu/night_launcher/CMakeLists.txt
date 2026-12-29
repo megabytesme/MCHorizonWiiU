@@ -10,6 +10,7 @@ find_program(POWERPC_AR_EXECUTABLE powerpc-eabi-ar REQUIRED)
 find_program(POWERPC_NM_EXECUTABLE powerpc-eabi-nm REQUIRED)
 find_program(POWERPC_OBJCOPY_EXECUTABLE powerpc-eabi-objcopy REQUIRED)
 find_program(READRPL_EXECUTABLE readrpl REQUIRED)
+find_program(ELF2RPL_EXECUTABLE elf2rpl REQUIRED)
 find_program(WUHBTOOL_EXECUTABLE wuhbtool REQUIRED)
 
 set(DEVKITPRO "$ENV{DEVKITPRO}" CACHE PATH "devkitPro installation")
@@ -130,8 +131,22 @@ add_custom_command(
       "${CARGO_EXECUTABLE}" "${CARGO_WIIU_EXECUTABLE}" "${POWERPC_OBJCOPY_EXECUTABLE}"
       "${READRPL_EXECUTABLE}" "${RELOCATION_NORMALIZER}"
    VERBATIM)
+set(UPDATER_CONTENT_DIR "${CMAKE_CURRENT_BINARY_DIR}/wuhb_content")
+set(UPDATER_ELF "${CMAKE_CURRENT_BINARY_DIR}/updater.elf")
+set(UPDATER_RPX "${UPDATER_CONTENT_DIR}/updater.rpx")
+add_custom_command(
+   OUTPUT "${UPDATER_RPX}"
+   COMMAND "${CMAKE_COMMAND}" -E make_directory "${UPDATER_CONTENT_DIR}"
+   COMMAND "${CMAKE_C_COMPILER}" -Os -mcpu=750 -meabi -mhard-float -DESPRESSO -D__WIIU__ -D__WUT__
+      -I "${WUT_ROOT}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/updater.c"
+      -specs=${WUT_SPECS} -L "${WUT_ROOT}/lib" -lwut -o "${UPDATER_ELF}"
+   COMMAND "${ELF2RPL_EXECUTABLE}" "${UPDATER_ELF}" "${UPDATER_RPX}"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/updater.c" "${ELF2RPL_EXECUTABLE}"
+   VERBATIM)
 add_custom_command(
    OUTPUT "${WUHB}"
-   COMMAND "${WUHBTOOL_EXECUTABLE}" "${RPX}" "${WUHB}" "--name=MCHorizonWiiU" "--short-name=MCHorizonWiiU" ${_wuhb_extra_args}
-   DEPENDS "${RPX}" "${WUHBTOOL_EXECUTABLE}" VERBATIM)
+   COMMAND "${WUHBTOOL_EXECUTABLE}" "${RPX}" "${WUHB}" "--name=MCHorizonWiiU" "--short-name=MCHorizonWiiU"
+      "--content=${UPDATER_CONTENT_DIR}" ${_wuhb_extra_args}
+   DEPENDS "${RPX}" "${UPDATER_RPX}" "${WUHBTOOL_EXECUTABLE}" VERBATIM)
 add_custom_target(horizon_wiiu_night_wuhb ALL DEPENDS "${WUHB}")

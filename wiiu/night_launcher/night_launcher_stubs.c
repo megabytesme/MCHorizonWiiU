@@ -1,5 +1,7 @@
 /* Lightweight stubs and CafeOS AX audio lifecycle for standalone Night. */
+#include <coreinit/core.h>
 #include <coreinit/debug.h>
+#include <coreinit/thread.h>
 #include <proc_ui/procui.h>
 #include <sndcore2/core.h>
 #include <stdbool.h>
@@ -7,8 +9,38 @@
 
 static bool s_night_ax_claimed = false;
 static bool s_night_owns_ax = false;
+static volatile uint32_t s_night_seen_cores = 0;
+static volatile uint32_t s_night_worker_rr = 0;
+
+uint32_t horizon_cafe_spread_worker_core(uint32_t slot) {
+   uint32_t idx = (slot == 0xFFFFFFFFu)
+      ? __atomic_fetch_add(&s_night_worker_rr, 1u, __ATOMIC_RELAXED)
+      : slot;
+   OSThread *cur = OSGetCurrentThread();
+   if (cur) {
+      uint32_t mask = (idx & 1u) == 0u ? OS_THREAD_ATTRIB_AFFINITY_CPU0
+                                       : OS_THREAD_ATTRIB_AFFINITY_CPU2;
+      OSSetThreadAffinity(cur, mask);
+      OSYieldThread();
+   }
+   uint32_t core = OSGetCoreId();
+   uint32_t bit = 1u << (core & 7u);
+   uint32_t prev = __atomic_fetch_or(&s_night_seen_cores, bit, __ATOMIC_ACQ_REL);
+   if ((prev & bit) == 0u) {
+      OSReport("Horizon Night 3-core active: core=%u slot=%u (seen_mask=0x%x)\n",
+               (unsigned)core, (unsigned)idx, (unsigned)(prev | bit));
+   }
+   return core;
+}
 
 void horizon_wiiu_audio_claim(void) {
+   uint32_t main_core = OSGetCoreId();
+   uint32_t main_bit = 1u << (main_core & 7u);
+   uint32_t prev = __atomic_fetch_or(&s_night_seen_cores, main_bit, __ATOMIC_ACQ_REL);
+   if ((prev & main_bit) == 0u) {
+      OSReport("Horizon Night 3-core active: core=%u role=main-gx2 (seen_mask=0x%x)\n",
+               (unsigned)main_core, (unsigned)(prev | main_bit));
+   }
    s_night_ax_claimed = true;
    if (!AXIsInit()) {
       AXInit();

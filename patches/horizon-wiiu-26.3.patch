@@ -720,29 +720,29 @@ index 53484042dc..f6aec08497 100644
          config.memory_init_cow(false);
          config.memory_reservation(0);
 diff --git a/crates/horizon-narrator/src/speech.rs b/crates/horizon-narrator/src/speech.rs
-index 52f74f8f69..f3f4d89c03 100644
+index 52f74f8f69..40a71d4e2e 100644
 --- a/crates/horizon-narrator/src/speech.rs
 +++ b/crates/horizon-narrator/src/speech.rs
-@@ -1,7 +1,11 @@
+@@ -1,7 +1,12 @@
  //! `com.mojang.text2speech.Narrator`: the platform's speech, opened and driven
  //! on a thread of its own so the game never waits on it.
 +use std::sync::Arc;
 +use std::sync::atomic::{AtomicU32, Ordering};
  use std::sync::mpsc::{self, Receiver, Sender};
  
-+#[cfg(target_os = "cafe")]
-+mod cafe;
++// Temporarily disabled while evaluating higher-quality TTS voices in Desktop TTS Trials.
++// #[cfg(target_os = "cafe")]
++// mod cafe;
  #[cfg(target_os = "linux")]
  mod linux;
  #[cfg(any(test, target_os = "linux"))]
-@@ -25,7 +29,9 @@ pub trait Speech {
+@@ -25,7 +30,8 @@ pub trait Speech {
  
  /// `Narrator.getNarrator`: the platform's speech, or why there is none
  /// (`Narrator.EMPTY`).
 -fn open() -> Result<Box<dyn Speech>, String> {
 +fn open(_cancel_gen: Arc<AtomicU32>) -> Result<Box<dyn Speech>, String> {
-+    #[cfg(target_os = "cafe")]
-+    return cafe::CafeSpeech::open(_cancel_gen).map(|s| Box::new(s) as Box<dyn Speech>);
++    // Temporarily disabled on CafeOS pending Desktop TTS Trial voice selection.
      #[cfg(windows)]
      return windows::Sapi::open().map(|s| Box::new(s) as Box<dyn Speech>);
      #[cfg(target_os = "macos")]
@@ -1541,6 +1541,42 @@ index 0000000000..a4e2339e51
 +        unsafe { horizon_wiiu_narrator_clear() };
 +    }
 +}
+diff --git a/crates/horizon-threads/src/jobs.rs b/crates/horizon-threads/src/jobs.rs
+index 5e874e88e9..206c06d944 100644
+--- a/crates/horizon-threads/src/jobs.rs
++++ b/crates/horizon-threads/src/jobs.rs
+@@ -364,6 +364,15 @@ impl Pool {
+                 .name(format!("{name}-{i}"))
+                 .spawn(move || {
+                     IN_POOL.set(true);
++                    #[cfg(target_os = "cafe")]
++                    {
++                        unsafe extern "C" {
++                            fn horizon_cafe_spread_worker_core(slot: u32) -> u32;
++                        }
++                        unsafe {
++                            horizon_cafe_spread_worker_core(i as u32);
++                        }
++                    }
+                     if lowered {
+                         // Windows does not inherit the caller's priority, so a
+                         // child started here begins at normal priority and
+diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
+index 39a4660af3..3ed6644e4b 100644
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -68,6 +68,11 @@ pub fn worker_count() -> usize {
+ /// thread's own mask is narrower than the process's (the server thread's is that core alone,
+ /// the threads moved off it have the rest): then the whole set the reservation was taken from.
+ pub fn available_parallelism() -> std::io::Result<std::num::NonZeroUsize> {
++    #[cfg(target_os = "cafe")]
++    {
++        return Ok(std::num::NonZeroUsize::new(3).unwrap());
++    }
++    #[cfg(not(target_os = "cafe"))]
+     server_core::whole_set().map_or_else(std::thread::available_parallelism, Ok)
+ }
+ 
 diff --git a/wiiu/audio/audio.c b/wiiu/audio/audio.c
 index d45ca8b878..5d35920a3f 100644
 --- a/wiiu/audio/audio.c
@@ -1711,18 +1747,60 @@ index 29b59479fa..248aa55e7d 100644
  target_include_directories(horizon_wiiu_loading_app PRIVATE ../audio ../platform/src)
  if(HORIZON_WIIU_TRACE_VPAD_INPUT)
 diff --git a/wiiu/loading_app/engine_main.c b/wiiu/loading_app/engine_main.c
-index 22bd99de8e..b53db70e96 100644
+index 22bd99de8e..84c5ed862b 100644
 --- a/wiiu/loading_app/engine_main.c
 +++ b/wiiu/loading_app/engine_main.c
-@@ -35,7 +35,7 @@ extern void horizon_gx2_world_scale_foreground_released(void);
+@@ -4,6 +4,7 @@
+ #include "../platform/src/aroma_launch.h"
+ #include "gx2_profile.h"
+ 
++#include <coreinit/core.h>
+ #include <coreinit/debug.h>
+ #include <coreinit/foreground.h>
+ #include <coreinit/thread.h>
+@@ -35,7 +36,29 @@ extern void horizon_gx2_world_scale_foreground_released(void);
  static bool g_app_exiting = false;
  static bool g_game_focused = true;
  static bool g_game_release_pending = false;
 -static char g_return_wuhb[256] = "wiiu/apps/HorizonWiiU/HorizonWiiU.wuhb";
 +static char g_return_wuhb[256] = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
++static volatile uint32_t g_cafe_seen_cores = 0;
++
++/* Explicitly distribute worker threads across Espresso Core 0 and Core 2 while
++ * keeping the main GX2/ProcUI thread smooth on Core 1. */
++uint32_t horizon_cafe_spread_worker_core(uint32_t slot)
++{
++   OSThread *cur = OSGetCurrentThread();
++   if (cur) {
++      uint32_t mask = (slot & 1u) == 0u ? OS_THREAD_ATTRIB_AFFINITY_CPU0
++                                        : OS_THREAD_ATTRIB_AFFINITY_CPU2;
++      OSSetThreadAffinity(cur, mask);
++      OSYieldThread();
++   }
++   uint32_t core = OSGetCoreId();
++   uint32_t bit = 1u << (core & 7u);
++   uint32_t prev = __atomic_fetch_or(&g_cafe_seen_cores, bit, __ATOMIC_ACQ_REL);
++   if ((prev & bit) == 0u) {
++      OSReport("Horizon Cafe 3-core active: core=%u slot=%u (seen_mask=0x%x)\n",
++               (unsigned)core, (unsigned)slot, (unsigned)(prev | bit));
++   }
++   return core;
++}
  
  void horizon_wiiu_set_return_launcher(const char *path)
  {
+@@ -129,8 +152,9 @@ int main(int argc, char **argv)
+    horizon_wiiu_app_entropy_first();
+    const char *argv0 = (argc > 0 && argv) ? argv[0] : NULL;
+    horizon_wiiu_init_app_root(argv0);
+-   OSReport("Horizon Wii U Engine startup: argv0=%s app_root=%s\n",
+-            argv0 ? argv0 : "<null>", horizon_wiiu_app_root());
++   OSReport("Horizon Wii U Engine startup: argv0=%s app_root=%s main_core=%u\n",
++            argv0 ? argv0 : "<null>", horizon_wiiu_app_root(), (unsigned)OSGetCoreId());
++   __atomic_fetch_or(&g_cafe_seen_cores, 1u << (OSGetCoreId() & 7u), __ATOMIC_ACQ_REL);
+    horizon_wiiu_memory_init();
+ 
+    ProcUIInit(saves_ready);
 diff --git a/wiiu/loading_app/memory.c b/wiiu/loading_app/memory.c
 index 9efc635927..11ab34bacd 100644
 --- a/wiiu/loading_app/memory.c
@@ -2620,6 +2698,57 @@ index 1fd1a220a9..52a37d0006 100644
 +                              const HorizonGx2LightningVertex *vertices, uint32_t count);
 +int horizon_gx2_clouds_draw(HorizonGx2Lightning *clouds, HorizonGx2Terrain *terrain,
 +                            const uint32_t rect[4], const float clip_rows[4][4], uint32_t fancy);
+diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
+index f1c86953d1..2cbfca4098 100644
+--- a/wiiu/loading_host/loading_host.c
++++ b/wiiu/loading_host/loading_host.c
+@@ -10,6 +10,7 @@
+ #include <gx2/context.h>
+ #include <gx2/display.h>
+ #include <gx2/event.h>
++#include <gx2/mem.h>
+ #include <gx2/state.h>
+ #include <gx2/swap.h>
+ #include <gx2/semaphore.h>
+@@ -136,8 +137,12 @@ int horizon_loading_host_read_rgba(uint32_t target, uint8_t *out, size_t length)
+    dst.mipLevels = 1;
+    dst.format = src->format;
+    dst.aa = GX2_AA_MODE1X;
+-   dst.tileMode = GX2_TILE_MODE_LINEAR_SPECIAL;
++   /* Physical Latte GPU GX2CopySurface requires LINEAR_ALIGNED (LINEAR_SPECIAL
++    * under-allocates relative to 8-row GPU copy blocks and overruns dlmalloc). */
++   dst.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
++   dst.use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER;
+    const GX2RResourceFlags flags = GX2R_RESOURCE_BIND_TEXTURE |
++      GX2R_RESOURCE_BIND_COLOR_BUFFER |
+       GX2R_RESOURCE_USAGE_CPU_READ | GX2R_RESOURCE_USAGE_GPU_WRITE;
+    if (!GX2RCreateSurface(&dst, flags)) return -7;
+ 
+@@ -150,7 +155,7 @@ int horizon_loading_host_read_rgba(uint32_t target, uint8_t *out, size_t length)
+    }
+ 
+    /* Ensure the target draw has completed before copying, then ensure the copy
+-    * has completed before locking its CPU-readable destination. */
++    * has completed before locking and invalidating its CPU-readable destination. */
+    GX2DrawDone();
+    GX2CopySurface(src, 0, 0, &dst, 0, 0);
+    GX2DrawDone();
+@@ -159,6 +164,7 @@ int horizon_loading_host_read_rgba(uint32_t target, uint8_t *out, size_t length)
+       result = -9;
+       goto cleanup;
+    }
++   GX2Invalidate(GX2_INVALIDATE_MODE_CPU, (void *)pixels, dst.imageSize);
+    const size_t source_pitch = (size_t)dst.pitch * 4;
+    for (uint32_t y = 0; y < dst.height; ++y) {
+       memcpy(out + (size_t)y * row_bytes, pixels + (size_t)y * source_pitch, row_bytes);
+@@ -166,6 +172,7 @@ int horizon_loading_host_read_rgba(uint32_t target, uint8_t *out, size_t length)
+    GX2RUnlockSurfaceEx(&dst, 0, flags);
+ 
+ cleanup:
++   GX2DrawDone();
+    GX2RDestroySurfaceEx(&dst, flags);
+    return result;
+ }
 diff --git a/wiiu/loading_host/outline.c b/wiiu/loading_host/outline.c
 index debb276bc3..5b24b32751 100644
 --- a/wiiu/loading_host/outline.c

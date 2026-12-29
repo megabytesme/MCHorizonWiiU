@@ -606,6 +606,19 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             self.touch_action = None;
             self.controller(pressed);
         }
+        // Continuous Right-Stick vertical scroll when viewing a scrollable local page/modal.
+        if self.view.page == Page::Local
+            && self
+                .view
+                .local
+                .is_some_and(|m| !m.body.as_str().is_empty())
+        {
+            if held & 512 != 0 {
+                self.local_intent = Some((local_wire::SCROLL_UP, 0));
+            } else if held & 1024 != 0 {
+                self.local_intent = Some((local_wire::SCROLL_DOWN, 0));
+            }
+        }
         self.handle_touch(touch);
     }
 
@@ -659,6 +672,29 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
                 _ => self.dispatch(Action::Back),
             }
             return;
+        }
+        if self.view.page == Page::Local {
+            if pressed & 2048 != 0 {
+                self.local_intent = Some((local_wire::PAGE_UP, 0));
+                return;
+            }
+            if pressed & 4096 != 0 {
+                self.local_intent = Some((local_wire::PAGE_DOWN, 0));
+                return;
+            }
+            if self.view.local.is_some_and(|m| m.modal != 0) {
+                match pressed & (crate::LEFT | crate::RIGHT) {
+                    crate::LEFT => {
+                        self.move_focus(false);
+                        return;
+                    }
+                    crate::RIGHT => {
+                        self.move_focus(true);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
         if self.view.page == Page::Local
             && self

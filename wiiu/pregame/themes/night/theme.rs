@@ -252,6 +252,33 @@ impl Layout {
                 Rect::new(self.inset, y, 355.0, 74.0)
             }
             Page::Local => {
+                if let Some(local) = view.local {
+                    if local.modal != 0 {
+                        // Centered Update Available modal: side-by-side primary/secondary buttons at bottom.
+                        let modal_x = 140.0;
+                        let modal_w = 1000.0;
+                        let btn_w = (modal_w - 72.0) / 2.0;
+                        let btn_y = 532.0;
+                        let col = (index % 2) as f32;
+                        return Rect::new(
+                            modal_x + 24.0 + col * (btn_w + 24.0),
+                            btn_y,
+                            btn_w,
+                            64.0,
+                        );
+                    }
+                    if !local.body.as_str().is_empty() {
+                        // Page with scrollable wrapped body card above action rows (e.g. Mod Detail).
+                        let y = 456.0;
+                        let step = 58.0;
+                        return Rect::new(
+                            self.inset + 10.0,
+                            y + index as f32 * step + 4.0,
+                            self.width() - 20.0,
+                            step - 8.0,
+                        );
+                    }
+                }
                 let y = if self.display == Display::Tv {
                     266.0
                 } else {
@@ -559,6 +586,88 @@ fn loading(canvas: &mut Canvas<'_>, view: View, layout: Layout, frame: u32) {
     Font::Mono.draw_bytes(canvas, [x + w - 87.0, y + 38.0], 26.0, INK, shown);
 }
 
+/// Pixel-measured word wrapping with viewport clipping and a visible scrollbar track/thumb.
+fn draw_wrapped_scrollable(
+    canvas: &mut Canvas<'_>,
+    rect: Rect,
+    px: f32,
+    line_h: f32,
+    color: Color,
+    text: &str,
+    scroll_y: i16,
+) {
+    let text_w = (rect.w - 28.0).max(80.0);
+    let mut lines: [(&str, usize); 64] = [("", 0); 64];
+    let mut line_count = 0usize;
+
+    for para in text.split('\n') {
+        if para.trim().is_empty() {
+            if line_count < lines.len() {
+                lines[line_count] = ("", 0);
+                line_count += 1;
+            }
+            continue;
+        }
+        let bytes = para.as_bytes();
+        let mut start = 0usize;
+        while start < bytes.len() && line_count < lines.len() {
+            while start < bytes.len() && bytes[start] == b' ' {
+                start += 1;
+            }
+            if start >= bytes.len() {
+                break;
+            }
+            let mut end = start;
+            let mut last_space = start;
+            while end < bytes.len() {
+                let next = end + 1;
+                if bytes[end] == b' ' {
+                    last_space = end;
+                }
+                if Font::Ui.advance(&para[start..next], px) > text_w {
+                    if last_space > start {
+                        end = last_space;
+                    }
+                    break;
+                }
+                end = next;
+            }
+            if end == start {
+                end = (start + 1).min(bytes.len());
+            }
+            lines[line_count] = (&para[start..end], end - start);
+            line_count += 1;
+            start = end;
+        }
+    }
+
+    let content_h = (line_count as f32) * line_h;
+    let max_scroll = (content_h - rect.h).max(0.0);
+    let clamped_scroll = f32::from(scroll_y).max(0.0).min(max_scroll);
+    let top_y = rect.y + px;
+
+    for i in 0..line_count {
+        let baseline = top_y + (i as f32) * line_h - clamped_scroll;
+        if baseline - px < rect.y - 2.0 || baseline > rect.y + rect.h + 2.0 {
+            continue;
+        }
+        let (seg, _) = lines[i];
+        if !seg.is_empty() {
+            Font::Ui.draw(canvas, [rect.x + 8.0, baseline], px, color, seg);
+        }
+    }
+
+    if max_scroll > 1.0 {
+        let track_x = rect.x + rect.w - 10.0;
+        let track_y = rect.y + 4.0;
+        let track_h = (rect.h - 8.0).max(20.0);
+        canvas.solid(Rect::new(track_x, track_y, 5.0, track_h), RULE);
+        let thumb_h = (track_h * (rect.h / content_h)).max(24.0).min(track_h);
+        let thumb_y = track_y + (track_h - thumb_h) * (clamped_scroll / max_scroll);
+        canvas.solid(Rect::new(track_x, thumb_y, 5.0, thumb_h), FOCUS);
+    }
+}
+
 pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, media: MediaOverlay) {
     let layout = Layout::for_display(display);
     canvas.background = PAGE;
@@ -567,7 +676,64 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
         art(0.0, 0.0, 256.0, 144.0),
         WHITE,
     );
+
+    if let Some(local) = view.local {
+        if view.page == Page::Local && local.modal != 0 {
+            // Prominent centered Update Available Modal Dialog over Night sky.
+            canvas.solid(Rect::new(0.0, 0.0, 1280.0, 720.0), Color::rgba(8, 6, 20, 205));
+            let modal = Rect::new(140.0, 84.0, 1000.0, 540.0);
+            rounded(canvas, Rect::new(modal.x - 3.0, modal.y - 3.0, modal.w + 6.0, modal.h + 6.0), 22.0, FOCUS);
+            rounded(canvas, modal, 20.0, PLATE);
+            Font::Display.draw(canvas, [modal.x + 28.0, modal.y + 62.0], 42.0, INK, local.title.as_str());
+            Font::Ui.draw(canvas, [modal.x + 28.0, modal.y + 98.0], 22.0, SOFT, local.description.as_str());
+            canvas.solid(Rect::new(modal.x + 24.0, modal.y + 114.0, modal.w - 48.0, 1.0), RULE);
+
+            let body_box = Rect::new(modal.x + 24.0, modal.y + 126.0, modal.w - 48.0, 304.0);
+            rounded(canvas, body_box, 12.0, Color::rgba(14, 11, 34, 230));
+            draw_wrapped_scrollable(
+                canvas,
+                Rect::new(body_box.x + 10.0, body_box.y + 8.0, body_box.w - 16.0, body_box.h - 16.0),
+                22.0,
+                30.0,
+                INK,
+                local.body.as_str(),
+                local.scroll_y,
+            );
+
+            for (index, row) in view.rows().enumerate() {
+                let rect = layout.row_rect(view, index);
+                let focused = view.focused == Some(row.action);
+                button(canvas, rect, row, focused);
+            }
+            canvas.solid(Rect::new(layout.inset, 653.0, layout.width(), 1.0), RULE);
+            Font::Mono.draw(
+                canvas,
+                [layout.inset, 685.0],
+                20.0,
+                SOFT,
+                "A Update Now   B Remind Me Later   R-Stick / L / R Scroll",
+            );
+            return;
+        }
+    }
+
     header(canvas, view, layout, media);
+
+    if let Some(local) = view.local {
+        if view.page == Page::Local && !local.body.as_str().is_empty() {
+            let body_box = Rect::new(layout.inset, 248.0, layout.width(), 196.0);
+            rounded(canvas, body_box, 14.0, PLATE);
+            draw_wrapped_scrollable(
+                canvas,
+                Rect::new(body_box.x + 12.0, body_box.y + 10.0, body_box.w - 18.0, body_box.h - 20.0),
+                22.0,
+                29.0,
+                SOFT,
+                local.body.as_str(),
+                local.scroll_y,
+            );
+        }
+    }
 
     let count = view.rows().len();
     let group = match view.page {

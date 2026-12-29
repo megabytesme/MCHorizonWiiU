@@ -182,6 +182,7 @@ enum Page {
     Settings,
     AgentControl,
     Progress,
+    UpdateModal,
     About,
 }
 
@@ -215,6 +216,8 @@ struct NightLauncherState {
     page: Page,
     prompt: TextPrompt,
     status_note: String,
+    scroll_y: i16,
+    update_modal_dismissed: bool,
     mcp_service: Option<Service<NightMcpBackend>>,
 }
 
@@ -248,8 +251,13 @@ impl NightLauncherState {
             page: Page::Home,
             prompt: TextPrompt::None,
             status_note: String::new(),
+            scroll_y: 0,
+            update_modal_dismissed: false,
             mcp_service: None,
         };
+        // Clean up any leftover staging artifacts from prior updates.
+        let _ = fs::remove_file(state.base.join("MCHorizonWiiU.part"));
+        let _ = fs::remove_file(state.base.join("cache").join("updater.rpx"));
         // Avoid synchronous HTTPS/TLS or MCP vault init on the CafeOS main thread during boot.
         state.catalog = Some(hub::load_cached_or_default_catalog(&state.base));
         // Fetch live releases-v1.json catalog asynchronously in the background on startup.
@@ -257,6 +265,7 @@ impl NightLauncherState {
             .name("night-catalog".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                hub::spread_worker_core(0);
                 if let Some(cat) = hub::fetch_releases_catalog(&base) {
                     report(&format!(
                         "Horizon Night: fetched live releases-v1.json ({} engines)",
@@ -347,6 +356,7 @@ impl NightLauncherState {
             .name("night-dl-eng".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                hub::spread_worker_core(0);
                 let res = hub::download_engine_with_progress(&base, &entry, Some(Arc::clone(&prog)));
                 if let Ok(mut g) = prog.lock() {
                     g.active = false;
@@ -418,6 +428,7 @@ impl NightLauncherState {
             .name("night-dl-self".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                hub::spread_worker_core(0);
                 let res = hub::download_launcher_update_progress(&base, &release, Some(Arc::clone(&prog)));
                 if let Ok(mut g) = prog.lock() {
                     g.active = false;
@@ -464,7 +475,38 @@ impl NightLauncherState {
             });
     }
 
+    fn has_available_update(&self) -> bool {
+        let Some(cat) = &self.catalog else {
+            return false;
+        };
+        if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
+            && !cat.launcher.download_url.is_empty()
+        {
+            return true;
+        }
+        self.engines.iter().any(|e| {
+            e.has_engine
+                && e.manifest.channel != "custom"
+                && cat.engines.iter().any(|ce| {
+                    ce.id == e.manifest.id
+                        && engine_registry::is_newer_version(&ce.engine_version, &e.manifest.engine_version)
+                })
+        })
+    }
+
     fn poll_background_jobs(&mut self) {
+        let fetched_cat = self.catalog_bg.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(cat) = fetched_cat {
+            self.catalog = Some(cat);
+            self.refresh_engines();
+            if self.page == Page::Home
+                && !self.update_modal_dismissed
+                && self.has_available_update()
+            {
+                self.scroll_y = 0;
+                self.page = Page::UpdateModal;
+            }
+        }
         if self.mods_fetching {
             if let Ok(mut slot) = self.mods_loading.lock() {
                 if let Some(mods) = slot.take() {
@@ -485,13 +527,40 @@ impl NightLauncherState {
                 }
             });
             if let Some((msg, need_refresh)) = finished {
-                self.status_note = msg;
-                if need_refresh {
-                    self.refresh_engines();
-                    self.page = Page::Home;
+                if let Some(rest) = msg.strip_prefix("PENDING_UPDATER:") {
+                    let mut parts = rest.splitn(2, ':');
+                    let ver = parts.next().unwrap_or("new");
+                    let mb = parts.next().unwrap_or("?");
+                    report(&format!(
+                        "Horizon Night: verified v{ver} ({mb} MB) -> chain-loading cache/updater.rpx"
+                    ));
+                    unsafe { horizon_wiiu_audio_shutdown() };
+                    let c_upd = CString::new("wiiu/apps/MCHorizonWiiU/cache/updater.rpx").unwrap();
+                    let rc = unsafe { horizon_wiiu_aroma_launch_rpx(c_upd.as_ptr()) };
+                    if rc == 0 {
+                        self.status_note = format!("Applying Horizon Night v{ver} update...");
+                        self.page = Page::Home;
+                    } else {
+                        unsafe { horizon_wiiu_audio_claim() };
+                        // Non-Aroma fallback (e.g. Cemu): attempt direct swap, else leave .wuhb.pending
+                        let pending = self.base.join("MCHorizonWiiU.wuhb.pending");
+                        let dest = self.base.join("MCHorizonWiiU.wuhb");
+                        let _ = fs::remove_file(&dest);
+                        self.status_note = match fs::rename(&pending, &dest) {
+                            Ok(()) => format!("Updated Horizon Night to v{ver} ({mb} MB). Restart to apply."),
+                            Err(e) => format!("Verified v{ver} ({mb} MB) in .wuhb.pending (swap errno: {e})."),
+                        };
+                        self.page = Page::Home;
+                    }
                 } else {
-                    self.start_async_mods_fetch();
-                    self.page = Page::Mods;
+                    self.status_note = msg;
+                    if need_refresh {
+                        self.refresh_engines();
+                        self.page = Page::Home;
+                    } else {
+                        self.start_async_mods_fetch();
+                        self.page = Page::Mods;
+                    }
                 }
             }
         }
@@ -904,74 +973,89 @@ impl NightLauncherState {
                         .map(|e| e.manifest.minecraft_version.as_str())
                         .unwrap_or("26.4.1");
                     out.title = Text::new(&format!("{} v{}", m.name, m.version));
-                    let full_desc = if !m.description.is_empty() {
-                        m.description.replace('\r', " ").replace('\n', " ")
-                    } else if !m.summary.is_empty() {
-                        m.summary.replace('\r', " ").replace('\n', " ")
-                    } else {
-                        "No description provided.".to_owned()
-                    };
                     let header_desc = if !m.summary.is_empty() {
                         m.summary.replace('\r', " ").replace('\n', " ")
                     } else {
-                        full_desc.clone()
+                        format!("Compatible {} for Minecraft {ver}", m.kind)
                     };
                     out.description = Text::new(&header_desc);
+                    let mut body = String::new();
+                    if !m.authors.is_empty() {
+                        body.push_str(&format!("By {}", m.authors));
+                    }
+                    if !m.license.is_empty() {
+                        if !body.is_empty() {
+                            body.push_str("  |  ");
+                        }
+                        body.push_str(&format!("License: {}", m.license));
+                    }
+                    if !m.tags.is_empty() {
+                        if !body.is_empty() {
+                            body.push('\n');
+                        }
+                        body.push_str(&m.tags);
+                    }
+                    let full_desc = if !m.description.is_empty() {
+                        m.description.replace('\r', "")
+                    } else if !m.summary.is_empty() {
+                        m.summary.replace('\r', "")
+                    } else {
+                        "No description provided.".to_owned()
+                    };
+                    if !body.is_empty() {
+                        body.push_str("\n\n");
+                    }
+                    body.push_str(&full_desc);
+                    out.body = Text::new(&body);
+                    out.scroll_y = self.scroll_y;
                     if m.installed {
                         push_row("Installed", &format!("mods/{ver}/{}.hmod", m.id), SELECTED);
                     } else {
                         push_row("Install Mod", &format!("Download for Minecraft {ver}"), ACTIVE);
                     }
-                    // Word-wrap the full description into up to 2 info rows (~100 chars each)
-                    let mut rest = full_desc.trim();
-                    for line_idx in 0..2 {
-                        if rest.is_empty() {
-                            break;
-                        }
-                        let take_a = rest.len().min(44);
-                        let split_a = if take_a < rest.len() {
-                            rest[..take_a].rfind(' ').unwrap_or(take_a)
-                        } else {
-                            take_a
-                        };
-                        let part_a = rest[..split_a].trim();
-                        rest = rest[split_a..].trim_start();
-                        let take_b = rest.len().min(62);
-                        let split_b = if take_b < rest.len() {
-                            rest[..take_b].rfind(' ').unwrap_or(take_b)
-                        } else {
-                            take_b
-                        };
-                        let part_b = rest[..split_b].trim();
-                        rest = rest[split_b..].trim_start();
-                        let label = if part_a.is_empty() && line_idx == 0 {
-                            "Details"
-                        } else {
-                            part_a
-                        };
-                        push_row(label, part_b, DISABLED);
-                    }
-                    let mut meta_left = String::new();
-                    if !m.authors.is_empty() {
-                        meta_left = format!("By {}", m.authors);
-                    }
-                    if !m.license.is_empty() {
-                        if !meta_left.is_empty() {
-                            meta_left.push_str(" | ");
-                        }
-                        meta_left.push_str(&m.license);
-                    }
-                    if !meta_left.is_empty() || !m.tags.is_empty() {
-                        push_row(
-                            if meta_left.is_empty() { "Tags" } else { &meta_left },
-                            &m.tags,
-                            DISABLED,
-                        );
-                    }
                     push_row("Back to Mods", "", ACTIVE);
                 } else {
                     self.page = Page::Mods;
                 }
+            }
+            Page::UpdateModal => {
+                out.modal = 1;
+                out.title = Text::new("Update Available!");
+                out.description = Text::new("A newer Horizon Wii U release is ready to install.");
+                let mut body = String::new();
+                if let Some(cat) = &self.catalog {
+                    if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION) {
+                        body.push_str(&format!(
+                            "Horizon Night Launcher: v{} -> v{}\n",
+                            hub::LAUNCHER_VERSION, cat.launcher.version
+                        ));
+                        for line in &cat.launcher.changelog {
+                            body.push_str(&format!("* {}\n", hub::ascii_fold(line)));
+                        }
+                        body.push('\n');
+                    }
+                    for e in &self.engines {
+                        if e.has_engine && e.manifest.channel != "custom" {
+                            if let Some(ce) = cat.engines.iter().find(|ce| {
+                                ce.id == e.manifest.id
+                                    && engine_registry::is_newer_version(&ce.engine_version, &e.manifest.engine_version)
+                            }) {
+                                body.push_str(&format!(
+                                    "{} Engine: v{} -> v{}\n",
+                                    e.manifest.display_name, e.manifest.engine_version, ce.engine_version
+                                ));
+                                for line in &ce.changelog {
+                                    body.push_str(&format!("* {}\n", hub::ascii_fold(line)));
+                                }
+                                body.push('\n');
+                            }
+                        }
+                    }
+                }
+                out.body = Text::new(body.trim());
+                out.scroll_y = self.scroll_y;
+                push_row("[A] Update Now", "Download & install", SELECTED);
+                push_row("[B] Remind Me Later", "Continue to Night", ACTIVE);
             }
             Page::Profiles => {
                 out.title = Text::new("Profiles");
@@ -1174,12 +1258,28 @@ impl NightLauncherState {
             OPEN_AGENT => self.page = Page::AgentControl,
             BACK => {
                 self.prompt = TextPrompt::None;
+                self.scroll_y = 0;
+                if self.page == Page::UpdateModal {
+                    self.update_modal_dismissed = true;
+                }
                 self.page = match self.page {
                     Page::Worlds | Page::Servers => Page::Library,
                     Page::About => Page::Versions,
                     Page::ModDetail => Page::Mods,
                     _ => Page::Home,
                 };
+            }
+            SCROLL_UP => {
+                self.scroll_y = (self.scroll_y - 16).max(0);
+            }
+            SCROLL_DOWN => {
+                self.scroll_y = (self.scroll_y + 16).min(1200);
+            }
+            PAGE_UP => {
+                self.scroll_y = (self.scroll_y - 110).max(0);
+            }
+            PAGE_DOWN => {
+                self.scroll_y = (self.scroll_y + 110).min(1200);
             }
             TEXT_ACCEPTED => {
                 let text = input.trim();
@@ -1284,6 +1384,7 @@ impl NightLauncherState {
                 let shown = if self.mods_fetching || page_items.is_empty() { 1 } else { page_items.len() };
                 if !self.mods_fetching && !page_items.is_empty() && idx < page_items.len() {
                     self.selected_mod = Some(page_items[idx].clone());
+                    self.scroll_y = 0;
                     self.page = Page::ModDetail;
                 } else if idx == shown {
                     self.prompt = TextPrompt::ModSearch;
@@ -1292,6 +1393,36 @@ impl NightLauncherState {
                         self.mods_page = (page + 1) % total_pages;
                     }
                 } else {
+                    self.page = Page::Home;
+                }
+            }
+            Page::UpdateModal => {
+                if idx == 0 {
+                    if let Some(cat) = self.catalog.clone() {
+                        if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
+                            && !cat.launcher.download_url.is_empty()
+                        {
+                            self.update_modal_dismissed = true;
+                            self.start_async_launcher_update(cat.launcher);
+                            return;
+                        }
+                        for e in &self.engines {
+                            if e.has_engine && e.manifest.channel != "custom" {
+                                if let Some(ce) = cat.engines.iter().find(|ce| {
+                                    ce.id == e.manifest.id
+                                        && engine_registry::is_newer_version(&ce.engine_version, &e.manifest.engine_version)
+                                }) {
+                                    self.update_modal_dismissed = true;
+                                    self.start_async_engine_download(ce.clone());
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    self.update_modal_dismissed = true;
+                    self.page = Page::Home;
+                } else {
+                    self.update_modal_dismissed = true;
                     self.page = Page::Home;
                 }
             }

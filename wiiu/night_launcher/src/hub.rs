@@ -22,7 +22,7 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "1.0.1";
+pub const LAUNCHER_VERSION: &str = "1.0.3";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_INDEX_URL: &str =
@@ -315,7 +315,7 @@ pub fn http_agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(4)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.1")
+            .user_agent("HorizonNight-WiiU/1.0.3")
             .build()
     })
 }
@@ -330,7 +330,7 @@ fn catalog_http_agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(2)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.1")
+            .user_agent("HorizonNight-WiiU/1.0.3")
             .build()
     })
 }
@@ -378,6 +378,16 @@ fn fetch_live_catalog_sync(app_root: &Path) -> Option<ReleasesCatalog> {
     None
 }
 
+unsafe extern "C" {
+    fn horizon_cafe_spread_worker_core(slot: u32) -> u32;
+}
+
+pub fn spread_worker_core(slot: u32) {
+    unsafe {
+        horizon_cafe_spread_worker_core(slot);
+    }
+}
+
 /// Runs a network/TLS closure on a dedicated worker thread with a 2 MiB stack
 /// so `rustls`/`ring` never overflows the CafeOS main thread stack.
 fn with_large_stack<T, F>(f: F) -> Result<T, String>
@@ -388,7 +398,10 @@ where
     let handle = std::thread::Builder::new()
         .name("night-net".to_owned())
         .stack_size(2 * 1024 * 1024)
-        .spawn(f)
+        .spawn(move || {
+            spread_worker_core(0xFFFF_FFFF);
+            f()
+        })
         .map_err(|e| format!("failed to spawn network thread: {e}"))?;
     handle
         .join()
@@ -402,9 +415,9 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
-            release_tag: "v1.0.1".to_owned(),
+            release_tag: "v1.0.3".to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.1/MCHorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.3/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
             size_bytes: 0,
             changelog: Vec::new(),
@@ -538,6 +551,7 @@ pub fn download_verified_cafe_progress(
         .name("night-sd-writer".to_owned())
         .stack_size(512 * 1024)
         .spawn(move || -> Result<(u64, String), String> {
+            spread_worker_core(1);
             let mut out = BufWriter::with_capacity(SD_BUF_CAPACITY, out_file);
             let mut hasher = Sha256::new();
             let mut total = 0u64;
@@ -739,7 +753,12 @@ pub fn download_engine_from_catalog(
     with_large_stack(move || download_engine_with_progress(&root, &entry, None))?
 }
 
-/// Self-update of `MCHorizonWiiU.wuhb` with live progress via CafeOS-safe unlink-before-rename.
+/// Self-update of `MCHorizonWiiU.wuhb`:
+/// 1) Downloads & SHA-256-verifies to `MCHorizonWiiU.wuhb.pending` (avoiding EEXIST
+///    on Aroma's mounted `MCHorizonWiiU.wuhb` file handle).
+/// 2) Stages bundled `/vol/content/updater.rpx` to `cache/updater.rpx`.
+/// 3) Caller shuts down AX and chain-loads `cache/updater.rpx` via `homebrew_rpx_loader`
+///    to unmount, atomically swap `.pending -> .wuhb`, and relaunch Night.
 pub fn download_launcher_update_progress(
     app_root: &Path,
     release: &LauncherRelease,
@@ -748,19 +767,45 @@ pub fn download_launcher_update_progress(
     if release.sha256.is_empty() {
         return Err("Missing expected SHA-256 for launcher update".to_owned());
     }
-    let dest = app_root.join("MCHorizonWiiU.wuhb");
+    let pending = app_root.join("MCHorizonWiiU.wuhb.pending");
     let (bytes, _) = download_verified_cafe_progress(
         &release.download_url,
-        &dest,
+        &pending,
         &release.sha256,
         release.size_bytes,
         progress,
     )?;
+
+    // Stage updater.rpx from the WUHB's /vol/content/updater.rpx to cache/updater.rpx
+    let cache_dir = app_root.join("cache");
+    let _ = fs::create_dir_all(&cache_dir);
+    let staged_updater = cache_dir.join("updater.rpx");
+    let bundled_updater = Path::new("/vol/content/updater.rpx");
+    let has_updater = if bundled_updater.is_file() {
+        let _ = fs::remove_file(&staged_updater);
+        fs::copy(bundled_updater, &staged_updater).is_ok()
+    } else {
+        staged_updater.is_file()
+    };
+
     let mb = bytes as f64 / (1024.0 * 1024.0);
-    Ok(format!(
-        "Updated MCHorizonWiiU to v{} ({mb:.1} MB). Restart to apply.",
-        release.version
-    ))
+    if has_updater {
+        Ok(format!("PENDING_UPDATER:{}:{mb:.1}", release.version))
+    } else {
+        // Fallback when running outside a WUHB (e.g. direct RPX): try direct swap.
+        let dest = app_root.join("MCHorizonWiiU.wuhb");
+        let _ = fs::remove_file(&dest);
+        match fs::rename(&pending, &dest) {
+            Ok(()) => Ok(format!(
+                "Updated MCHorizonWiiU to v{} ({mb:.1} MB). Restart to apply.",
+                release.version
+            )),
+            Err(e) => Ok(format!(
+                "Verified v{} ({mb:.1} MB) as .wuhb.pending (swap deferred: {e}).",
+                release.version
+            )),
+        }
+    }
 }
 
 /// Optional self-update of `MCHorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
@@ -1070,7 +1115,7 @@ fn download_panorama_overrides(
     let workers = total_jobs.min(4);
     let mut handles = Vec::with_capacity(workers);
 
-    for _ in 0..workers {
+    for worker_idx in 0..workers {
         let q = Arc::clone(&queue);
         let res = Arc::clone(&results);
         let st = Arc::clone(&stats);
@@ -1079,6 +1124,7 @@ fn download_panorama_overrides(
             .name("night-pano".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                spread_worker_core(worker_idx as u32);
                 let agent = http_agent();
                 loop {
                     let next = q.lock().ok().and_then(|mut g| g.pop());

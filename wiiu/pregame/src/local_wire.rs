@@ -29,6 +29,10 @@ pub const CYCLE_ENGINE_PREV: u8 = 15;
 pub const CYCLE_ENGINE_NEXT: u8 = 16;
 pub const OPEN_MODS: u8 = 17;
 pub const HOME_CTA: u8 = 18;
+pub const SCROLL_UP: u8 = 20;
+pub const SCROLL_DOWN: u8 = 21;
+pub const PAGE_UP: u8 = 22;
+pub const PAGE_DOWN: u8 = 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
@@ -86,6 +90,10 @@ pub struct LocalMenu {
     pub settings: u8,
     pub input: Text<253>,
     pub input_limit: u16,
+    pub body: Text<1024>,
+    pub scroll_y: i16,
+    pub modal: u8,
+    pub _pad: u8,
 }
 
 impl core::fmt::Debug for LocalMenu {
