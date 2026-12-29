@@ -719,6 +719,984 @@ index 53484042dc..f6aec08497 100644
          config.signals_based_traps(false);
          config.memory_init_cow(false);
          config.memory_reservation(0);
+diff --git a/crates/horizon-narrator/src/speech.rs b/crates/horizon-narrator/src/speech.rs
+index 52f74f8f69..f3f4d89c03 100644
+--- a/crates/horizon-narrator/src/speech.rs
++++ b/crates/horizon-narrator/src/speech.rs
+@@ -1,7 +1,11 @@
+ //! `com.mojang.text2speech.Narrator`: the platform's speech, opened and driven
+ //! on a thread of its own so the game never waits on it.
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::mpsc::{self, Receiver, Sender};
+ 
++#[cfg(target_os = "cafe")]
++mod cafe;
+ #[cfg(target_os = "linux")]
+ mod linux;
+ #[cfg(any(test, target_os = "linux"))]
+@@ -25,7 +29,9 @@ pub trait Speech {
+ 
+ /// `Narrator.getNarrator`: the platform's speech, or why there is none
+ /// (`Narrator.EMPTY`).
+-fn open() -> Result<Box<dyn Speech>, String> {
++fn open(_cancel_gen: Arc<AtomicU32>) -> Result<Box<dyn Speech>, String> {
++    #[cfg(target_os = "cafe")]
++    return cafe::CafeSpeech::open(_cancel_gen).map(|s| Box::new(s) as Box<dyn Speech>);
+     #[cfg(windows)]
+     return windows::Sapi::open().map(|s| Box::new(s) as Box<dyn Speech>);
+     #[cfg(target_os = "macos")]
+@@ -51,6 +57,7 @@ enum Command {
+ /// The game's handle on the speech thread.
+ pub(crate) struct Thread {
+     commands: Sender<Command>,
++    cancel_gen: Arc<AtomicU32>,
+     /// Whether the speech opened, until [`super::Sink::active`] first asks.
+     opened: Option<Receiver<bool>>,
+     active: bool,
+@@ -60,25 +67,36 @@ impl Thread {
+     pub(crate) fn spawn(silent: bool) -> Thread {
+         let (commands, receive) = mpsc::channel();
+         let (opened, ready) = mpsc::channel();
+-        let spawned = std::thread::Builder::new()
+-            .name("Narrator".into())
+-            .spawn(move || run(silent, &opened, &receive));
++        let cancel_gen = Arc::new(AtomicU32::new(0));
++        let worker_gen = Arc::clone(&cancel_gen);
++        let mut builder = std::thread::Builder::new().name("Narrator".into());
++        #[cfg(target_os = "cafe")]
++        {
++            builder = builder.stack_size(256 * 1024);
++        }
++        let spawned = builder.spawn(move || run(silent, worker_gen, &opened, &receive));
+         if let Err(e) = spawned {
+             log::error!("Error while loading the narrator: {e}");
+         }
+         Thread {
+             commands,
++            cancel_gen,
+             opened: Some(ready),
+             active: false,
+         }
+     }
+ }
+ 
+-fn run(silent: bool, opened: &Sender<bool>, commands: &Receiver<Command>) {
++fn run(
++    silent: bool,
++    cancel_gen: Arc<AtomicU32>,
++    opened: &Sender<bool>,
++    commands: &Receiver<Command>,
++) {
+     let mut speech: Box<dyn Speech> = if silent {
+         Box::new(Silent)
+     } else {
+-        match open() {
++        match open(cancel_gen) {
+             Ok(speech) => speech,
+             Err(e) => {
+                 log::error!("Error while loading the narrator: {e}");
+@@ -111,11 +129,15 @@ fn run(silent: bool, opened: &Sender<bool>, commands: &Receiver<Command>) {
+ 
+ impl super::Sink for Thread {
+     fn say(&mut self, message: &str, interrupt: bool, volume: f32) {
++        if interrupt {
++            self.cancel_gen.fetch_add(1, Ordering::Release);
++        }
+         let _ = self
+             .commands
+             .send(Command::Say(message.to_owned(), interrupt, volume));
+     }
+     fn clear(&mut self) {
++        self.cancel_gen.fetch_add(1, Ordering::Release);
+         let _ = self.commands.send(Command::Clear);
+     }
+     /// Waits for the speech to open the first time it is asked (vanilla opens
+diff --git a/crates/horizon-narrator/src/speech/cafe.rs b/crates/horizon-narrator/src/speech/cafe.rs
+new file mode 100644
+index 0000000000..a4e2339e51
+--- /dev/null
++++ b/crates/horizon-narrator/src/speech/cafe.rs
+@@ -0,0 +1,723 @@
++//! Embedded offline English Text-to-Speech synthesizer for Wii U (CafeOS).
++//!
++//! Clean-room, MIT-compatible implementation combining:
++//! - Compact English grapheme-to-phoneme (G2P) rules (digraphs/trigraphs,
++//!   contextual soft c/g, silent-e vowel lengthening, digit/symbol expansion).
++//! - Smooth 3-formant Klatt-style cascade resonator (16,000 Hz mono PCM) with
++//!   warm Rosenberg glottal pulse source, formant coarticulation gliding,
++//!   natural pitch declination, fricative noise mix, low-pass warmth filter,
++//!   and de-click fade envelope.
++//! - Instant interrupt via atomic generation counter + `horizon_wiiu_narrator_clear()`.
++//!
++//! Streams 16 kHz mono PCM into `wiiu/audio/audio.c`, which upsample-mixes it
++//! directly into CafeOS `sndcore2` AX output for both TV and GamePad DRC speakers.
++
++use super::Speech;
++use std::ffi::CString;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::time::Duration;
++
++const SAMPLE_RATE: f32 = 16_000.0;
++const CHUNK_SAMPLES: usize = 320; // 20 ms chunks at 16 kHz
++
++unsafe extern "C" {
++    fn OSReport(format: *const std::ffi::c_char, ...);
++    fn horizon_wiiu_narrator_push_pcm(
++        mono_16khz: *const i16,
++        count: u32,
++        volume: f32,
++    ) -> u32;
++    fn horizon_wiiu_narrator_clear();
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++#[repr(u8)]
++enum Phoneme {
++    Pause = 0,
++    // Vowels
++    Iy, // beat
++    Ih, // bit
++    Eh, // bet
++    Ae, // bat
++    Aa, // father
++    Ao, // caught
++    Uh, // book
++    Uw, // boot
++    Ah, // but / schwa
++    Er, // bird
++    Ey, // bait
++    Ay, // bite
++    Oy, // boy
++    Aw, // bout
++    Ow, // boat
++    // Consonants
++    P,
++    B,
++    T,
++    D,
++    K,
++    G,
++    F,
++    V,
++    Th,
++    Dh,
++    S,
++    Z,
++    Sh,
++    Hh,
++    Ch,
++    Jh,
++    M,
++    N,
++    Ng,
++    L,
++    R,
++    W,
++    Y,
++}
++
++#[derive(Clone, Copy)]
++struct PhonemeSpec {
++    f1: f32,
++    b1: f32,
++    f2: f32,
++    b2: f32,
++    f3: f32,
++    b3: f32,
++    voiced: f32,
++    noise: f32,
++    dur_ms: u16,
++    /// Optional diphthong glide target (f1, f2); 0.0 means steady formant.
++    glide_f1: f32,
++    glide_f2: f32,
++    /// Plosive silence lead-in in ms before release burst.
++    stop_ms: u16,
++}
++
++const fn pspec(
++    f1: f32,
++    b1: f32,
++    f2: f32,
++    b2: f32,
++    f3: f32,
++    b3: f32,
++    voiced: f32,
++    noise: f32,
++    dur_ms: u16,
++) -> PhonemeSpec {
++    PhonemeSpec {
++        f1,
++        b1,
++        f2,
++        b2,
++        f3,
++        b3,
++        voiced,
++        noise,
++        dur_ms,
++        glide_f1: 0.0,
++        glide_f2: 0.0,
++        stop_ms: 0,
++    }
++}
++
++const fn diph(
++    f1: f32,
++    f2: f32,
++    f3: f32,
++    gf1: f32,
++    gf2: f32,
++    dur_ms: u16,
++) -> PhonemeSpec {
++    PhonemeSpec {
++        f1,
++        b1: 85.0,
++        f2,
++        b2: 110.0,
++        f3,
++        b3: 160.0,
++        voiced: 0.95,
++        noise: 0.0,
++        dur_ms,
++        glide_f1: gf1,
++        glide_f2: gf2,
++        stop_ms: 0,
++    }
++}
++
++const fn stop(
++    f1: f32,
++    f2: f32,
++    f3: f32,
++    voiced: f32,
++    noise: f32,
++    stop_ms: u16,
++    burst_ms: u16,
++) -> PhonemeSpec {
++    PhonemeSpec {
++        f1,
++        b1: 120.0,
++        f2,
++        b2: 200.0,
++        f3,
++        b3: 320.0,
++        voiced,
++        noise,
++        dur_ms: burst_ms,
++        glide_f1: 0.0,
++        glide_f2: 0.0,
++        stop_ms,
++    }
++}
++
++fn spec(p: Phoneme) -> PhonemeSpec {
++    match p {
++        Phoneme::Pause => pspec(500.0, 200.0, 1500.0, 200.0, 2500.0, 250.0, 0.0, 0.0, 65),
++        // Vowels
++        Phoneme::Iy => pspec(280.0, 65.0, 2250.0, 100.0, 2950.0, 160.0, 0.95, 0.0, 88),
++        Phoneme::Ih => pspec(400.0, 75.0, 1920.0, 110.0, 2560.0, 160.0, 0.92, 0.0, 68),
++        Phoneme::Eh => pspec(550.0, 80.0, 1770.0, 110.0, 2490.0, 160.0, 0.95, 0.0, 75),
++        Phoneme::Ae => pspec(690.0, 90.0, 1660.0, 120.0, 2430.0, 170.0, 0.95, 0.0, 85),
++        Phoneme::Aa => pspec(720.0, 95.0, 1100.0, 105.0, 2450.0, 170.0, 0.98, 0.0, 90),
++        Phoneme::Ao => pspec(580.0, 85.0, 860.0, 100.0, 2410.0, 170.0, 0.95, 0.0, 88),
++        Phoneme::Uh => pspec(440.0, 80.0, 1020.0, 100.0, 2250.0, 160.0, 0.90, 0.0, 68),
++        Phoneme::Uw => pspec(310.0, 70.0, 870.0, 95.0, 2250.0, 160.0, 0.92, 0.0, 88),
++        Phoneme::Ah => pspec(520.0, 90.0, 1250.0, 115.0, 2450.0, 170.0, 0.85, 0.0, 58),
++        Phoneme::Er => pspec(490.0, 85.0, 1350.0, 110.0, 1690.0, 140.0, 0.92, 0.0, 85),
++        // Diphthongs
++        Phoneme::Ey => diph(530.0, 1840.0, 2500.0, 320.0, 2200.0, 105),
++        Phoneme::Ay => diph(710.0, 1180.0, 2480.0, 380.0, 2050.0, 112),
++        Phoneme::Oy => diph(560.0, 880.0, 2400.0, 360.0, 2050.0, 112),
++        Phoneme::Aw => diph(700.0, 1200.0, 2460.0, 380.0, 860.0, 112),
++        Phoneme::Ow => diph(520.0, 920.0, 2380.0, 330.0, 820.0, 105),
++        // Stops / Plosives
++        Phoneme::P => stop(400.0, 1100.0, 2200.0, 0.0, 0.48, 36, 28),
++        Phoneme::B => stop(320.0, 1050.0, 2200.0, 0.42, 0.20, 28, 28),
++        Phoneme::T => stop(400.0, 1800.0, 2700.0, 0.0, 0.56, 32, 30),
++        Phoneme::D => stop(320.0, 1750.0, 2650.0, 0.45, 0.22, 26, 28),
++        Phoneme::K => stop(400.0, 1450.0, 2350.0, 0.0, 0.52, 36, 32),
++        Phoneme::G => stop(320.0, 1400.0, 2300.0, 0.45, 0.20, 28, 30),
++        // Fricatives
++        Phoneme::F => pspec(450.0, 200.0, 1500.0, 320.0, 2600.0, 420.0, 0.0, 0.42, 66),
++        Phoneme::V => pspec(360.0, 140.0, 1450.0, 260.0, 2500.0, 350.0, 0.45, 0.28, 60),
++        Phoneme::Th => pspec(420.0, 180.0, 1600.0, 300.0, 2650.0, 400.0, 0.0, 0.36, 66),
++        Phoneme::Dh => pspec(350.0, 140.0, 1550.0, 250.0, 2550.0, 340.0, 0.48, 0.24, 56),
++        Phoneme::S => pspec(450.0, 220.0, 2050.0, 320.0, 3450.0, 360.0, 0.0, 0.56, 74),
++        Phoneme::Z => pspec(360.0, 150.0, 1950.0, 260.0, 3200.0, 320.0, 0.48, 0.36, 64),
++        Phoneme::Sh => pspec(420.0, 200.0, 1850.0, 260.0, 2650.0, 300.0, 0.0, 0.55, 76),
++        Phoneme::Hh => pspec(500.0, 180.0, 1500.0, 260.0, 2500.0, 320.0, 0.0, 0.36, 54),
++        // Affricates
++        Phoneme::Ch => stop(420.0, 1900.0, 2650.0, 0.0, 0.55, 28, 52),
++        Phoneme::Jh => stop(340.0, 1850.0, 2600.0, 0.48, 0.34, 24, 48),
++        // Nasals & Liquids / Glides
++        Phoneme::M => pspec(270.0, 75.0, 1100.0, 140.0, 2250.0, 190.0, 0.65, 0.0, 64),
++        Phoneme::N => pspec(280.0, 75.0, 1650.0, 140.0, 2450.0, 190.0, 0.65, 0.0, 60),
++        Phoneme::Ng => pspec(290.0, 80.0, 1450.0, 150.0, 2350.0, 200.0, 0.62, 0.0, 66),
++        Phoneme::L => pspec(360.0, 85.0, 1050.0, 125.0, 2650.0, 180.0, 0.78, 0.0, 62),
++        Phoneme::R => pspec(420.0, 85.0, 1300.0, 120.0, 1680.0, 150.0, 0.78, 0.0, 60),
++        Phoneme::W => pspec(310.0, 75.0, 760.0, 105.0, 2200.0, 170.0, 0.80, 0.0, 56),
++        Phoneme::Y => pspec(290.0, 70.0, 2150.0, 110.0, 2850.0, 170.0, 0.80, 0.0, 54),
++    }
++}
++
++fn normalize_text(input: &str) -> String {
++    let mut out = String::with_capacity(input.len() + 32);
++    for ch in input.chars() {
++        match ch {
++            'A'..='Z' => out.push(ch.to_ascii_lowercase()),
++            'a'..='z' | '\'' => out.push(ch),
++            '0' => out.push_str(" zero "),
++            '1' => out.push_str(" one "),
++            '2' => out.push_str(" two "),
++            '3' => out.push_str(" three "),
++            '4' => out.push_str(" four "),
++            '5' => out.push_str(" five "),
++            '6' => out.push_str(" six "),
++            '7' => out.push_str(" seven "),
++            '8' => out.push_str(" eight "),
++            '9' => out.push_str(" nine "),
++            '%' => out.push_str(" percent "),
++            '+' => out.push_str(" plus "),
++            '/' => out.push_str(" slash "),
++            ',' | ';' | ':' | '.' | '!' | '?' | '\n' => {
++                out.push(' ');
++                out.push(if ch == '?' { '?' } else { ',' });
++                out.push(' ');
++            }
++            _ => out.push(' '),
++        }
++    }
++    out
++}
++
++fn is_vowel(b: u8) -> bool {
++    matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y')
++}
++
++fn word_to_phonemes(word: &str, out: &mut Vec<Phoneme>) {
++    // High-frequency Minecraft/UI words for crystal-clear pronunciation.
++    let known: Option<&[Phoneme]> = match word {
++        "the" => Some(&[Phoneme::Dh, Phoneme::Ah]),
++        "of" => Some(&[Phoneme::Ah, Phoneme::V]),
++        "to" => Some(&[Phoneme::T, Phoneme::Uw]),
++        "and" => Some(&[Phoneme::Ae, Phoneme::N, Phoneme::D]),
++        "you" => Some(&[Phoneme::Y, Phoneme::Uw]),
++        "your" => Some(&[Phoneme::Y, Phoneme::Ao, Phoneme::R]),
++        "are" => Some(&[Phoneme::Aa, Phoneme::R]),
++        "is" => Some(&[Phoneme::Ih, Phoneme::Z]),
++        "on" => Some(&[Phoneme::Aa, Phoneme::N]),
++        "off" => Some(&[Phoneme::Ao, Phoneme::F]),
++        "all" => Some(&[Phoneme::Ao, Phoneme::L]),
++        "one" => Some(&[Phoneme::W, Phoneme::Ah, Phoneme::N]),
++        "two" => Some(&[Phoneme::T, Phoneme::Uw]),
++        "eight" => Some(&[Phoneme::Ey, Phoneme::T]),
++        "yes" => Some(&[Phoneme::Y, Phoneme::Eh, Phoneme::S]),
++        "no" => Some(&[Phoneme::N, Phoneme::Ow]),
++        "new" => Some(&[Phoneme::N, Phoneme::Uw]),
++        "play" => Some(&[Phoneme::P, Phoneme::L, Phoneme::Ey]),
++        "world" => Some(&[Phoneme::W, Phoneme::Er, Phoneme::L, Phoneme::D]),
++        "button" => Some(&[Phoneme::B, Phoneme::Ah, Phoneme::T, Phoneme::Ah, Phoneme::N]),
++        "options" => Some(&[Phoneme::Aa, Phoneme::P, Phoneme::Sh, Phoneme::Ah, Phoneme::N, Phoneme::Z]),
++        "narrator" => Some(&[Phoneme::N, Phoneme::Ae, Phoneme::R, Phoneme::Ey, Phoneme::T, Phoneme::Er]),
++        "minecraft" => Some(&[
++            Phoneme::M, Phoneme::Ay, Phoneme::N, Phoneme::K, Phoneme::R, Phoneme::Ae, Phoneme::F, Phoneme::T,
++        ]),
++        "singleplayer" => Some(&[
++            Phoneme::S, Phoneme::Ih, Phoneme::Ng, Phoneme::G, Phoneme::Ah, Phoneme::L,
++            Phoneme::P, Phoneme::L, Phoneme::Ey, Phoneme::Er,
++        ]),
++        "multiplayer" => Some(&[
++            Phoneme::M, Phoneme::Ah, Phoneme::L, Phoneme::T, Phoneme::Iy,
++            Phoneme::P, Phoneme::L, Phoneme::Ey, Phoneme::Er,
++        ]),
++        _ => None,
++    };
++    if let Some(ph) = known {
++        out.extend_from_slice(ph);
++        return;
++    }
++
++    let b = word.as_bytes();
++    let len = b.len();
++    let mut i = 0usize;
++    while i < len {
++        let rem = &b[i..];
++        if rem.starts_with(b"tion") {
++            out.extend_from_slice(&[Phoneme::Sh, Phoneme::Ah, Phoneme::N]);
++            i += 4;
++            continue;
++        }
++        if rem.starts_with(b"sion") {
++            out.extend_from_slice(&[Phoneme::Sh, Phoneme::Ah, Phoneme::N]);
++            i += 4;
++            continue;
++        }
++        if rem.starts_with(b"igh") {
++            out.push(Phoneme::Ay);
++            i += 3;
++            continue;
++        }
++        if rem.starts_with(b"tch") {
++            out.push(Phoneme::Ch);
++            i += 3;
++            continue;
++        }
++        if rem.starts_with(b"dge") {
++            out.push(Phoneme::Jh);
++            i += 3;
++            continue;
++        }
++        if rem.starts_with(b"ch") {
++            out.push(Phoneme::Ch);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"sh") {
++            out.push(Phoneme::Sh);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"th") {
++            out.push(if i == 0 && len <= 4 { Phoneme::Dh } else { Phoneme::Th });
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ph") {
++            out.push(Phoneme::F);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"wh") {
++            out.push(Phoneme::W);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ng") {
++            out.push(Phoneme::Ng);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ck") {
++            out.push(Phoneme::K);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"qu") {
++            out.extend_from_slice(&[Phoneme::K, Phoneme::W]);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ee") || rem.starts_with(b"ea") {
++            out.push(Phoneme::Iy);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"oo") {
++            out.push(Phoneme::Uw);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ai") || rem.starts_with(b"ay") {
++            out.push(Phoneme::Ey);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"oi") || rem.starts_with(b"oy") {
++            out.push(Phoneme::Oy);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ou") || rem.starts_with(b"ow") {
++            out.push(Phoneme::Aw);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"au") || rem.starts_with(b"aw") {
++            out.push(Phoneme::Ao);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"ar") {
++            out.extend_from_slice(&[Phoneme::Aa, Phoneme::R]);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"or") {
++            out.extend_from_slice(&[Phoneme::Ao, Phoneme::R]);
++            i += 2;
++            continue;
++        }
++        if rem.starts_with(b"er") || rem.starts_with(b"ir") || rem.starts_with(b"ur") {
++            out.push(Phoneme::Er);
++            i += 2;
++            continue;
++        }
++
++        // Collapse double consonants (e.g., "tt", "ll", "ss").
++        if i + 1 < len && b[i] == b[i + 1] && !is_vowel(b[i]) {
++            i += 1;
++            continue;
++        }
++
++        let next = b.get(i + 1).copied().unwrap_or(0);
++        let silent_e_ahead =
++            i + 2 == len - 1 && !is_vowel(next) && b.get(i + 2).copied() == Some(b'e');
++
++        match b[i] {
++            b'a' => out.push(if silent_e_ahead { Phoneme::Ey } else { Phoneme::Ae }),
++            b'e' => {
++                // Trailing silent 'e' after consonant in multi-letter word.
++                if i + 1 == len && len > 2 && !is_vowel(b[i - 1]) {
++                    // skip
++                } else if silent_e_ahead {
++                    out.push(Phoneme::Iy);
++                } else {
++                    out.push(Phoneme::Eh);
++                }
++            }
++            b'i' => out.push(if silent_e_ahead { Phoneme::Ay } else { Phoneme::Ih }),
++            b'o' => out.push(if silent_e_ahead { Phoneme::Ow } else { Phoneme::Aa }),
++            b'u' => out.push(if silent_e_ahead { Phoneme::Uw } else { Phoneme::Ah }),
++            b'y' => out.push(if i == 0 { Phoneme::Y } else if i + 1 == len { Phoneme::Iy } else { Phoneme::Ih }),
++            b'b' => out.push(Phoneme::B),
++            b'c' => out.push(if matches!(next, b'e' | b'i' | b'y') { Phoneme::S } else { Phoneme::K }),
++            b'd' => out.push(Phoneme::D),
++            b'f' => out.push(Phoneme::F),
++            b'g' => out.push(if matches!(next, b'e' | b'i' | b'y') { Phoneme::Jh } else { Phoneme::G }),
++            b'h' => out.push(Phoneme::Hh),
++            b'j' => out.push(Phoneme::Jh),
++            b'k' => out.push(Phoneme::K),
++            b'l' => out.push(Phoneme::L),
++            b'm' => out.push(Phoneme::M),
++            b'n' => out.push(Phoneme::N),
++            b'p' => out.push(Phoneme::P),
++            b'q' => out.push(Phoneme::K),
++            b'r' => out.push(Phoneme::R),
++            b's' => out.push(Phoneme::S),
++            b't' => out.push(Phoneme::T),
++            b'v' => out.push(Phoneme::V),
++            b'w' => out.push(Phoneme::W),
++            b'x' => out.extend_from_slice(&[Phoneme::K, Phoneme::S]),
++            b'z' => out.push(Phoneme::Z),
++            _ => {}
++        }
++        i += 1;
++    }
++}
++
++fn text_to_phonemes(text: &str) -> (Vec<Phoneme>, bool) {
++    let question = text.trim_end().ends_with('?');
++    let norm = normalize_text(text);
++    let mut out = Vec::with_capacity(norm.len().min(256));
++    for tok in norm.split_whitespace() {
++        if tok == "," || tok == "?" {
++            out.push(Phoneme::Pause);
++            continue;
++        }
++        let clean = tok.trim_matches('\'');
++        if !clean.is_empty() {
++            word_to_phonemes(clean, &mut out);
++            out.push(Phoneme::Pause);
++        }
++    }
++    (out, question)
++}
++
++#[derive(Default)]
++struct Resonator {
++    y1: f32,
++    y2: f32,
++}
++
++impl Resonator {
++    #[inline]
++    fn step(&mut self, x: f32, freq: f32, bw: f32) -> f32 {
++        let r = (-std::f32::consts::PI * bw / SAMPLE_RATE).exp();
++        let c = -(r * r);
++        let b = 2.0 * r * (2.0 * std::f32::consts::PI * freq / SAMPLE_RATE).cos();
++        let a = 1.0 - b - c;
++        let y = a * x + b * self.y1 + c * self.y2;
++        self.y2 = self.y1;
++        self.y1 = y;
++        y
++    }
++}
++
++pub struct CafeSpeech {
++    cancel_gen: Arc<AtomicU32>,
++    lfsr: u32,
++    r1: Resonator,
++    r2: Resonator,
++    r3: Resonator,
++    lp_prev: f32,
++    hp_prev_x: f32,
++    hp_prev_y: f32,
++}
++
++impl CafeSpeech {
++    pub fn open(cancel_gen: Arc<AtomicU32>) -> Result<Self, String> {
++        if let Ok(c) = CString::new("Horizon narrator(cafe): embedded offline Klatt formant TTS ready") {
++            unsafe { OSReport(c"%s\n".as_ptr(), c.as_ptr()) };
++        }
++        Ok(Self {
++            cancel_gen,
++            lfsr: 0xACE1_u32,
++            r1: Resonator::default(),
++            r2: Resonator::default(),
++            r3: Resonator::default(),
++            lp_prev: 0.0,
++            hp_prev_x: 0.0,
++            hp_prev_y: 0.0,
++        })
++    }
++
++    #[inline]
++    fn next_noise(&mut self) -> f32 {
++        let mut x = self.lfsr;
++        x ^= x << 13;
++        x ^= x >> 17;
++        x ^= x << 5;
++        self.lfsr = if x == 0 { 0xACE1 } else { x };
++        ((self.lfsr as i32) as f32) * (1.0 / 2_147_483_648.0)
++    }
++
++    /// Warm Rosenberg-style glottal pulse (smooth raised-cosine opening + fast closure).
++    #[inline]
++    fn glottal_pulse(phase: f32) -> f32 {
++        if phase < 0.40 {
++            let t = phase / 0.40;
++            0.5 * (1.0 - (std::f32::consts::PI * t).cos())
++        } else if phase < 0.56 {
++            let t = (phase - 0.40) / 0.16;
++            (0.5 * std::f32::consts::PI * t).cos()
++        } else {
++            0.0
++        }
++    }
++
++    fn flush_chunk(&self, buf: &[i16], volume: f32, my_gen: u32) -> bool {
++        let mut offset = 0usize;
++        while offset < buf.len() {
++            if self.cancel_gen.load(Ordering::Acquire) != my_gen {
++                return false;
++            }
++            let pushed = unsafe {
++                horizon_wiiu_narrator_push_pcm(
++                    buf.as_ptr().add(offset),
++                    (buf.len() - offset) as u32,
++                    volume,
++                )
++            } as usize;
++            offset += pushed;
++            if offset < buf.len() {
++                std::thread::sleep(Duration::from_millis(8));
++            }
++        }
++        true
++    }
++}
++
++impl Speech for CafeSpeech {
++    fn say(&mut self, message: &str, interrupt: bool, volume: f32) {
++        if interrupt {
++            unsafe { horizon_wiiu_narrator_clear() };
++        }
++        let my_gen = self.cancel_gen.load(Ordering::Acquire);
++        let (phonemes, question) = text_to_phonemes(message);
++        if phonemes.is_empty() {
++            return;
++        }
++
++        // Reset filter state cleanly at start of utterance.
++        self.r1 = Resonator::default();
++        self.r2 = Resonator::default();
++        self.r3 = Resonator::default();
++        self.lp_prev = 0.0;
++
++        let vol = volume.clamp(0.0, 1.0);
++        let total_phonemes = phonemes.len().max(1) as f32;
++        let mut phase = 0.0f32;
++        let mut prev = spec(Phoneme::Pause);
++        let mut chunk = [0i16; CHUNK_SAMPLES];
++        let mut chunk_len = 0usize;
++        let mut total_samples = 0u32;
++        let mut peak_abs = 0i32;
++
++        for (idx, &ph) in phonemes.iter().enumerate() {
++            if self.cancel_gen.load(Ordering::Acquire) != my_gen {
++                return;
++            }
++            let cur = spec(ph);
++            let frac_utt = idx as f32 / total_phonemes;
++            let f0 = if question && frac_utt > 0.72 {
++                122.0 + (frac_utt - 0.72) * 80.0
++            } else {
++                132.0 - frac_utt * 20.0
++            };
++
++            // Optional plosive closure silence lead-in.
++            let stop_samples = ((cur.stop_ms as f32) * SAMPLE_RATE / 1000.0) as usize;
++            for _ in 0..stop_samples {
++                chunk[chunk_len] = 0;
++                chunk_len += 1;
++                total_samples += 1;
++                if chunk_len == CHUNK_SAMPLES {
++                    if !self.flush_chunk(&chunk, vol, my_gen) {
++                        return;
++                    }
++                    chunk_len = 0;
++                }
++            }
++
++            let n_samples = (((cur.dur_ms as f32) * SAMPLE_RATE / 1000.0) as usize).max(1);
++            let fade_n = (128usize).min(n_samples / 3).max(1); // ~8 ms de-click
++            let trans_n = (256usize).min(n_samples / 2).max(1); // ~16 ms coarticulation
++
++            for s in 0..n_samples {
++                let u = s as f32 / n_samples as f32;
++                let co = if s < trans_n {
++                    s as f32 / trans_n as f32
++                } else {
++                    1.0
++                };
++
++                let target_f1 = if cur.glide_f1 > 0.0 {
++                    cur.f1 + (cur.glide_f1 - cur.f1) * u
++                } else {
++                    cur.f1
++                };
++                let target_f2 = if cur.glide_f2 > 0.0 {
++                    cur.f2 + (cur.glide_f2 - cur.f2) * u
++                } else {
++                    cur.f2
++                };
++
++                let f1 = prev.f1 + (target_f1 - prev.f1) * co;
++                let f2 = prev.f2 + (target_f2 - prev.f2) * co;
++                let f3 = prev.f3 + (cur.f3 - prev.f3) * co;
++
++                phase += f0 / SAMPLE_RATE;
++                if phase >= 1.0 {
++                    phase -= 1.0;
++                }
++
++                let glottal = (Self::glottal_pulse(phase) - 0.28) * cur.voiced;
++                let raw_n = self.next_noise();
++                let hp_n = 0.82 * (self.hp_prev_y + raw_n - self.hp_prev_x);
++                self.hp_prev_x = raw_n;
++                self.hp_prev_y = hp_n;
++
++                let src = glottal + hp_n * cur.noise * 0.55;
++                let y = self.r1.step(src, f1, cur.b1);
++                let y = self.r2.step(y, f2, cur.b2);
++                let y = self.r3.step(y, f3, cur.b3);
++
++                // Gentle 1-pole low-pass warmth filter (~4.2 kHz)
++                let warm = self.lp_prev + 0.62 * (y - self.lp_prev);
++                self.lp_prev = warm;
++
++                // De-click envelope at segment edges
++                let env = if s < fade_n {
++                    s as f32 / fade_n as f32
++                } else if s >= n_samples - fade_n {
++                    (n_samples - 1 - s) as f32 / fade_n as f32
++                } else {
++                    1.0
++                };
++
++                // Soft-clip to prevent harsh distortion
++                let scaled = (warm * env * 2.4).tanh();
++                let sample = (scaled * 24_000.0).clamp(-32_767.0, 32_767.0) as i16;
++                let abs_s = (sample as i32).abs();
++                if abs_s > peak_abs {
++                    peak_abs = abs_s;
++                }
++                chunk[chunk_len] = sample;
++                chunk_len += 1;
++                total_samples += 1;
++                if chunk_len == CHUNK_SAMPLES {
++                    if !self.flush_chunk(&chunk, vol, my_gen) {
++                        return;
++                    }
++                    chunk_len = 0;
++                }
++            }
++            prev = cur;
++        }
++
++        if chunk_len > 0 {
++            let _ = self.flush_chunk(&chunk[..chunk_len], vol, my_gen);
++        }
++        let preview: String = message.chars().take(48).collect();
++        if let Ok(c) = CString::new(format!(
++            "Horizon narrator(cafe): spoke {total_samples} samples (peak={peak_abs}, vol={vol:.2}) for \"{preview}\""
++        )) {
++            unsafe { OSReport(c"%s\n".as_ptr(), c.as_ptr()) };
++        }
++    }
++
++    fn clear(&mut self) {
++        unsafe { horizon_wiiu_narrator_clear() };
++    }
++}
+diff --git a/wiiu/audio/audio.c b/wiiu/audio/audio.c
+index d45ca8b878..5d35920a3f 100644
+--- a/wiiu/audio/audio.c
++++ b/wiiu/audio/audio.c
+@@ -46,6 +46,17 @@ void horizon_wiiu_audio_foreground_acquired(void)
+ {
+ }
+ 
++uint32_t horizon_wiiu_narrator_push_pcm(const int16_t *mono_16khz, uint32_t count, float volume)
++{
++   (void)mono_16khz;
++   (void)volume;
++   return count;
++}
++
++void horizon_wiiu_narrator_clear(void)
++{
++}
++
+ #else
+ 
+ #include <coreinit/cache.h>
+@@ -95,6 +106,55 @@ static volatile uint32_t sCallbacksActive;
+ static volatile uint32_t sSuspended;
+ static volatile uint32_t sVoiceDropped;
+ 
++/* Lock-free 16 kHz mono narrator PCM ring (~2.05s at 16 kHz, 64 KiB BSS). */
++#define HORIZON_NARRATOR_RING_CAP 32768u
++#define HORIZON_NARRATOR_RING_MASK (HORIZON_NARRATOR_RING_CAP - 1u)
++#define HORIZON_NARRATOR_RATE 16000u
++
++static int16_t sNarratorRing[HORIZON_NARRATOR_RING_CAP];
++static volatile uint32_t sNarratorWrite;
++static volatile uint32_t sNarratorRead;
++static uint32_t sNarratorPhaseFrac;
++static int16_t sNarratorLastSample;
++
++static inline int16_t sat_i16(int32_t v)
++{
++   if (v > 32767) return 32767;
++   if (v < -32768) return -32768;
++   return (int16_t)v;
++}
++
++uint32_t horizon_wiiu_narrator_push_pcm(const int16_t *mono_16khz, uint32_t count, float volume)
++{
++   if (mono_16khz == NULL || count == 0) {
++      return 0;
++   }
++   if (volume < 0.0f) volume = 0.0f;
++   if (volume > 1.0f) volume = 1.0f;
++   const uint32_t read = __atomic_load_n(&sNarratorRead, __ATOMIC_ACQUIRE);
++   const uint32_t write = __atomic_load_n(&sNarratorWrite, __ATOMIC_RELAXED);
++   const uint32_t used = write - read;
++   if (used >= HORIZON_NARRATOR_RING_CAP - 1u) {
++      return 0;
++   }
++   uint32_t avail = (HORIZON_NARRATOR_RING_CAP - 1u) - used;
++   uint32_t n = count < avail ? count : avail;
++   for (uint32_t i = 0; i < n; ++i) {
++      int32_t s = (int32_t)((float)mono_16khz[i] * volume);
++      sNarratorRing[(write + i) & HORIZON_NARRATOR_RING_MASK] = sat_i16(s);
++   }
++   __atomic_store_n(&sNarratorWrite, write + n, __ATOMIC_RELEASE);
++   return n;
++}
++
++void horizon_wiiu_narrator_clear(void)
++{
++   const uint32_t write = __atomic_load_n(&sNarratorWrite, __ATOMIC_ACQUIRE);
++   __atomic_store_n(&sNarratorRead, write, __ATOMIC_RELEASE);
++   sNarratorPhaseFrac = 0;
++   sNarratorLastSample = 0;
++}
++
+ static void voice_drop_callback(void *context)
+ {
+    (void)context;
+@@ -175,6 +235,39 @@ static void audio_frame_callback(void)
+    if (read != write) {
+       stereo = &audio->queue[read % HORIZON_AUDIO_QUEUE_FRAMES][0][0];
+    }
++
++   int16_t mixed[HORIZON_AUDIO_MAX_FRAME_SAMPLES * 2u];
++   uint32_t n_read = __atomic_load_n(&sNarratorRead, __ATOMIC_RELAXED);
++   const uint32_t n_write = __atomic_load_n(&sNarratorWrite, __ATOMIC_ACQUIRE);
++   int narrator_nonzero = 0;
++   if (n_read != n_write && audio->samples_per_second > 0) {
++      const uint32_t step = (uint32_t)(((uint64_t)HORIZON_NARRATOR_RATE << 16) /
++                                       (uint64_t)audio->samples_per_second);
++      uint32_t frac = sNarratorPhaseFrac;
++      int16_t prev = sNarratorLastSample;
++      for (uint32_t i = 0; i < audio->samples_per_frame; ++i) {
++         int16_t n_sample = 0;
++         if (n_read != n_write) {
++            int16_t cur = sNarratorRing[n_read & HORIZON_NARRATOR_RING_MASK];
++            int32_t interp = (int32_t)prev + (((int32_t)cur - (int32_t)prev) * (int32_t)(frac >> 8) >> 8);
++            n_sample = sat_i16(interp);
++            if (n_sample != 0) narrator_nonzero = 1;
++            frac += step;
++            while (frac >= 65536u && n_read != n_write) {
++               prev = sNarratorRing[n_read & HORIZON_NARRATOR_RING_MASK];
++               n_read++;
++               frac -= 65536u;
++            }
++         }
++         mixed[i * 2u] = sat_i16((int32_t)stereo[i * 2u] + (int32_t)n_sample);
++         mixed[i * 2u + 1u] = sat_i16((int32_t)stereo[i * 2u + 1u] + (int32_t)n_sample);
++      }
++      sNarratorPhaseFrac = frac;
++      sNarratorLastSample = prev;
++      __atomic_store_n(&sNarratorRead, n_read, __ATOMIC_RELEASE);
++      stereo = mixed;
++   }
++
+    const uint32_t write_at = (audio->ring_cursor + 2u * audio->samples_per_frame) % audio->ring_samples;
+    write_ring(audio->left_ring, write_at, stereo, 0, audio->samples_per_frame,
+               audio->ring_samples);
+@@ -182,6 +275,9 @@ static void audio_frame_callback(void)
+               audio->ring_samples);
+    uint32_t milestones = __atomic_load_n(&audio->callback_milestones, __ATOMIC_RELAXED);
+    uint32_t next = milestones | AUDIO_CALLBACK_SEEN;
++   if (narrator_nonzero) {
++      next |= AUDIO_PCM_DELIVERED;
++   }
+    if (read != write) {
+       if (audio->non_silent[read % HORIZON_AUDIO_QUEUE_FRAMES]) next |= AUDIO_PCM_DELIVERED;
+       __atomic_store_n(&audio->queue_read, read + 1u, __ATOMIC_RELEASE);
+@@ -351,6 +447,7 @@ void horizon_wiiu_audio_close(void *handle)
+             __atomic_load_n(&audio->queue_write, __ATOMIC_RELAXED),
+             __atomic_load_n(&audio->queue_read, __ATOMIC_RELAXED));
+    close_partial(audio);
++   horizon_wiiu_narrator_clear();
+    free(audio);
+ }
+ 
+@@ -382,6 +479,7 @@ void horizon_wiiu_audio_foreground_released(void)
+       return;
+    }
+    __atomic_store_n(&sSuspended, 1u, __ATOMIC_RELEASE);
++   horizon_wiiu_narrator_clear();
+    if (audio->callback_registered) {
+       AXDeregisterAppFrameCallback(audio_frame_callback);
+       audio->callback_registered = FALSE;
+diff --git a/wiiu/audio/audio.h b/wiiu/audio/audio.h
+index 5607811f7d..5416bf171c 100644
+--- a/wiiu/audio/audio.h
++++ b/wiiu/audio/audio.h
+@@ -14,3 +14,7 @@ void horizon_wiiu_audio_shutdown(void);
+ /* ProcUI HOME Menu suspend/resume voice lifecycle hooks. */
+ void horizon_wiiu_audio_foreground_released(void);
+ void horizon_wiiu_audio_foreground_acquired(void);
++
++/* Embedded offline Cafe Narrator TTS 16 kHz mono PCM ring mixer hooks. */
++uint32_t horizon_wiiu_narrator_push_pcm(const int16_t *mono_16khz, uint32_t count, float volume);
++void horizon_wiiu_narrator_clear(void);
 diff --git a/wiiu/loading_app/CMakeLists.txt b/wiiu/loading_app/CMakeLists.txt
 index 29b59479fa..248aa55e7d 100644
 --- a/wiiu/loading_app/CMakeLists.txt

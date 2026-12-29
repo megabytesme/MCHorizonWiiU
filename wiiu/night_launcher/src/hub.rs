@@ -22,7 +22,7 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "1.0.0";
+pub const LAUNCHER_VERSION: &str = "1.0.1";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_INDEX_URL: &str =
@@ -315,7 +315,7 @@ pub fn http_agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(4)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.0")
+            .user_agent("HorizonNight-WiiU/1.0.1")
             .build()
     })
 }
@@ -330,7 +330,7 @@ fn catalog_http_agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(2)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.0")
+            .user_agent("HorizonNight-WiiU/1.0.1")
             .build()
     })
 }
@@ -402,9 +402,9 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
-            release_tag: "v1.0.0".to_owned(),
+            release_tag: "v1.0.1".to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.1/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
             size_bytes: 0,
             changelog: Vec::new(),
@@ -412,8 +412,8 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         engines: vec![
             CatalogEngineEntry {
                 id: "26.4.1".to_owned(),
-                engine_version: "1.0.0".to_owned(),
-                release_tag: "engine-26.4.1-v1.0.0".to_owned(),
+                engine_version: "1.0.1".to_owned(),
+                release_tag: "engine-26.4.1-v1.0.1".to_owned(),
                 display_name: "Minecraft 26.4.1".to_owned(),
                 channel: "latest".to_owned(),
                 default: true,
@@ -426,10 +426,10 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 resource_schema: 7,
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.4.1.rpx".to_owned(),
-                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx".to_owned(),
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.1/horizon-engine-26.4.1.rpx".to_owned(),
                 sha256: String::new(),
                 size_bytes: 0,
-                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip".to_owned(),
+                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.1/horizon-oracles-26.4.1.zip".to_owned(),
                 oracles_sha256: "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc".to_owned(),
                 changelog: Vec::new(),
                 capabilities: EngineCapabilities {
@@ -441,8 +441,8 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
             },
             CatalogEngineEntry {
                 id: "26.3".to_owned(),
-                engine_version: "1.0.0".to_owned(),
-                release_tag: "engine-26.3-v1.0.0".to_owned(),
+                engine_version: "1.0.1".to_owned(),
+                release_tag: "engine-26.3-v1.0.1".to_owned(),
                 display_name: "Minecraft 26.3 (Mod Ecosystem)".to_owned(),
                 channel: "legacy-mods".to_owned(),
                 default: false,
@@ -455,10 +455,10 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                 resource_schema: 7,
                 archive_format: "hzdata-v2".to_owned(),
                 entrypoint: "horizon-engine-26.3.rpx".to_owned(),
-                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx".to_owned(),
+                download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.1/horizon-engine-26.3.rpx".to_owned(),
                 sha256: String::new(),
                 size_bytes: 0,
-                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip".to_owned(),
+                oracles_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/engine-26.3-v1.0.1/horizon-oracles-26.3.zip".to_owned(),
                 oracles_sha256: "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b".to_owned(),
                 changelog: Vec::new(),
                 capabilities: EngineCapabilities {
@@ -739,21 +739,38 @@ pub fn download_engine_from_catalog(
     with_large_stack(move || download_engine_with_progress(&root, &entry, None))?
 }
 
-/// Optional self-update of `HorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
-pub fn download_launcher_update(
+/// Self-update of `MCHorizonWiiU.wuhb` with live progress via CafeOS-safe unlink-before-rename.
+pub fn download_launcher_update_progress(
     app_root: &Path,
     release: &LauncherRelease,
+    progress: Option<Arc<Mutex<ProgressState>>>,
 ) -> Result<String, String> {
     if release.sha256.is_empty() {
         return Err("Missing expected SHA-256 for launcher update".to_owned());
     }
     let dest = app_root.join("MCHorizonWiiU.wuhb");
-    let (bytes, _) = download_verified_cafe(&release.download_url, &dest, &release.sha256)?;
+    let (bytes, _) = download_verified_cafe_progress(
+        &release.download_url,
+        &dest,
+        &release.sha256,
+        release.size_bytes,
+        progress,
+    )?;
     let mb = bytes as f64 / (1024.0 * 1024.0);
     Ok(format!(
         "Updated MCHorizonWiiU to v{} ({mb:.1} MB). Restart to apply.",
         release.version
     ))
+}
+
+/// Optional self-update of `MCHorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
+pub fn download_launcher_update(
+    app_root: &Path,
+    release: &LauncherRelease,
+) -> Result<String, String> {
+    let root = app_root.to_path_buf();
+    let release = release.clone();
+    with_large_stack(move || download_launcher_update_progress(&root, &release, None))?
 }
 
 fn pad8(len: u64) -> u64 {

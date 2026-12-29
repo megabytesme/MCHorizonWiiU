@@ -2,23 +2,23 @@
   "schema_version": 1,
   "platform": "wiiu",
   "launcher": {
-    "version": "1.0.0",
-    "release_tag": "v1.0.0",
+    "version": "1.0.1",
+    "release_tag": "v1.0.1",
     "abi_version": 1,
-    "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.0/MCHorizonWiiU.wuhb",
-    "sha256": "fdb7d4f7845fc8521e7bf695cf3b3b72635a6e1f7eafd9fd7338cf0f51b62d5d",
-    "size_bytes": 4972048,
+    "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.1/MCHorizonWiiU.wuhb",
+    "sha256": "231ea84236161a4e42b0b905bc2355bab756bd7015d73113aab5a6d3c0cd3225",
+    "size_bytes": 4973120,
     "changelog": [
-      "Two-Track release catalog with fail-safe redirect discovery and offline cache",
-      "In-launcher versioned engine updates and dynamic parity oracle URLs",
-      "Optimize Wii U HTTPS throughput (SO_WINSCALE + 256 KiB SO_RCVBUF, ChaCha20-Poly1305 TLS, pipelined 512 KiB SDIO writes, parallel asset fetch, live MB/s readout)"
+      "Stop Wii U CafeOS boot transition audio loop on Horizon Night menu via AXInit/AXQuit + ProcUI lifecycle",
+      "Add async self-update progress bar with live MB/s readout for future launcher updates",
+      "Retain all Phase 7D HTTPS throughput optimizations (SO_WINSCALE, 256 KiB SO_RCVBUF, ChaCha20-Poly1305 TLS, pipelined SDIO writes)"
     ]
   },
   "engines": [
     {
       "id": "26.4.1",
-      "engine_version": "1.0.0",
-      "release_tag": "engine-26.4.1-v1.0.0",
+      "engine_version": "1.0.1",
+      "release_tag": "engine-26.4.1-v1.0.1",
       "display_name": "Minecraft 26.4.1",
       "channel": "latest",
       "default": true,
@@ -31,14 +31,14 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.4.1.rpx",
-      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx",
-      "sha256": "77ba09597bea55c9adb01f1b5a81a69ec8bee400d8f98323c7256ea4e1a95bff",
-      "size_bytes": 42400000,
-      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-oracles-26.4.1.zip",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.1/horizon-engine-26.4.1.rpx",
+      "sha256": "779515a970b74b2968a517c7a653ecfc4358148a007be00751c0badeb4e450af",
+      "size_bytes": 42425060,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.1/horizon-oracles-26.4.1.zip",
       "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
       "changelog": [
-        "Fix CafeOS FAT32 ENOSYS in mods.content_root with copy-based overlay",
-        "Enable Title Screen D-Pad menu focus navigation on Wii U"
+        "Add built-in offline English Text-to-Speech Narrator (Klatt formant synthesizer routed to TV and GamePad DRC speakers)",
+        "Preserve all existing prepared assets and installed mods across 1.0.0 -> 1.0.1 engine updates"
       ],
       "capabilities": {
         "content_mods": true,
@@ -49,8 +49,8 @@
     },
     {
       "id": "26.3",
-      "engine_version": "1.0.0",
-      "release_tag": "engine-26.3-v1.0.0",
+      "engine_version": "1.0.1",
+      "release_tag": "engine-26.3-v1.0.1",
       "display_name": "Minecraft 26.3 (Mod Ecosystem)",
       "channel": "legacy-mods",
       "default": false,
@@ -63,14 +63,14 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.3.rpx",
-      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx",
-      "sha256": "ef86d28e2fad3f0cc71c9d4b3fe3d86b4ef381320f912e2d394545dbabd631e9",
-      "size_bytes": 40723983,
-      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-oracles-26.3.zip",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.1/horizon-engine-26.3.rpx",
+      "sha256": "774954b21c36600b01bfe7cc33e231b6e54cd614aba9f3f2163f349cca7ed5cc",
+      "size_bytes": 40731791,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.1/horizon-oracles-26.3.zip",
       "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
       "changelog": [
-        "Fix CafeOS FAT32 ENOSYS in mods.content_root with copy-based overlay",
-        "Enable Title Screen D-Pad menu focus navigation on Wii U"
+        "Add built-in offline English Text-to-Speech Narrator (Klatt formant synthesizer routed to TV and GamePad DRC speakers)",
+        "Preserve all existing prepared assets and installed mods across 1.0.0 -> 1.0.1 engine updates"
       ],
       "capabilities": {
         "content_mods": true,

@@ -55,6 +55,8 @@ const FAILED: i32 = 3;
 unsafe extern "C" {
     fn OSReport(format: *const std::ffi::c_char, ...);
     fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
+    fn horizon_wiiu_audio_claim();
+    fn horizon_wiiu_audio_shutdown();
     fn horizon_wiiu_aroma_launch_rpx(path: *const std::ffi::c_char) -> i32;
     fn horizon_wiiu_write_launch_ticket(
         app_root: *const std::ffi::c_char,
@@ -383,6 +385,40 @@ impl NightLauncherState {
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
                 let res = hub::prepare_assets_with_progress(&base, &mc_ver, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => g.result_message = Some(msg),
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
+    fn start_async_launcher_update(&mut self, release: hub::LauncherRelease) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Updating Horizon Night to v{}", release.version),
+                detail: "Connecting to GitHub Releases...".to_owned(),
+                received: 0,
+                total: release.size_bytes,
+                speed_bps: 0,
+                done: false,
+                error: None,
+                result_message: None,
+                refresh_engines: false,
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-dl-self".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let res = hub::download_launcher_update_progress(&base, &release, Some(Arc::clone(&prog)));
                 if let Ok(mut g) = prog.lock() {
                     g.active = false;
                     g.done = true;
@@ -1224,10 +1260,8 @@ impl NightLauncherState {
                         if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
                             && !cat.launcher.download_url.is_empty()
                         {
-                            self.status_note = match hub::download_launcher_update(&self.base, &cat.launcher) {
-                                Ok(msg) => msg,
-                                Err(e) => format!("Launcher update failed: {e}"),
-                            };
+                            self.start_async_launcher_update(cat.launcher);
+                            return;
                         } else {
                             self.refresh_engines();
                             self.status_note = format!("Catalog refreshed (v{} up to date).", hub::LAUNCHER_VERSION);
@@ -1450,6 +1484,9 @@ impl NightLauncherState {
         if w_rc != 0 {
             return FAILED;
         }
+        // Release CafeOS sndcore2 (AXQuit) cleanly before Aroma chain-loads the engine RPX
+        // so the incoming engine owns a clean AXInit() lifecycle.
+        unsafe { horizon_wiiu_audio_shutdown() };
         let rc = unsafe { horizon_wiiu_aroma_launch_rpx(c_eng.as_ptr()) };
         if rc == 0 {
             report(&format!(
@@ -1458,6 +1495,7 @@ impl NightLauncherState {
             ));
             return RETURNED;
         }
+        unsafe { horizon_wiiu_audio_claim() };
         self.status_note = format!(
             "Ticket ready for {} (boot engine RPX directly in Cemu).",
             engine.manifest.display_name
