@@ -102,11 +102,13 @@ def write_uncompressed_tga(png_path: Path, tga_path: Path, size: tuple[int, int]
     img = Image.open(png_path).convert("RGBA" if bpp == 32 else "RGB")
     if img.size != size:
         img = img.resize(size, Image.Resampling.LANCZOS)
+    # CafeOS/Wii U Menu TGA loader requires bottom-left origin (descriptor 0x08 / 0x00).
+    img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
     w, h = img.size
     header = struct.pack(
         "<BBBHHBHHHHBB",
         0, 0, 2, 0, 0, 0, 0, 0, w, h, bpp,
-        0x20 | (8 if bpp == 32 else 0),
+        8 if bpp == 32 else 0,
     )
     raw = img.tobytes()
     out = bytearray(len(raw))
@@ -184,7 +186,7 @@ def main() -> int:
   <group_id type="hexBinary" length="4">00004D43</group_id>
   <os_mask type="hexBinary" length="32">0000000000000000000000000000000000000000000000000000000000000000</os_mask>
 </app>
-""", encoding="utf-8")
+""", encoding="utf-8", newline="\n")
 
         (in_dir / "code" / "cos.xml").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <app type="complex" access="777">
@@ -268,7 +270,7 @@ def main() -> int:
   <exception_stack1_size type="hexBinary" length="4">00001000</exception_stack1_size>
   <exception_stack2_size type="hexBinary" length="4">00001000</exception_stack2_size>
 </app>
-""", encoding="utf-8")
+""", encoding="utf-8", newline="\n")
 
         langs = ("ja", "en", "fr", "de", "it", "es", "zhs", "ko", "nl", "pt", "ru", "zht")
         lang_xml = "\n".join(
@@ -354,7 +356,7 @@ def main() -> int:
 {lang_xml}
 {addon_xml}
 </menu>
-""", encoding="utf-8")
+""", encoding="utf-8", newline="\n")
 
         boot_dir = args.boot_assets or (Path(__file__).resolve().parents[1] / "wiiu" / "assets" / "boot")
         write_uncompressed_tga(boot_dir / "iconTex.png", in_dir / "meta" / "iconTex.tga", (128, 128), 32)
@@ -367,11 +369,25 @@ def main() -> int:
                 break
         else:
             raise SystemExit(f"bootMovie.h264 not found in {boot_dir} or {args.tools_dir}")
+        for sound_candidate in (boot_dir / "bootSound.btsnd", args.tools_dir / "bootSound.btsnd"):
+            if sound_candidate.is_file():
+                shutil.copy2(sound_candidate, in_dir / "meta" / "bootSound.btsnd")
+                break
+        else:
+            raise SystemExit(f"bootSound.btsnd not found in {boot_dir} or {args.tools_dir}")
+
+        # Prefer portable Java 8 JRE if present in tools_dir/jre8/ (NUSPacker 0.3-i targets Java 8).
+        java_bin = "java"
+        jre8_candidates = list((args.tools_dir / "jre8").glob("*/bin/java.exe")) + list(
+            (args.tools_dir / "jre8").glob("*/bin/java")
+        )
+        if jre8_candidates:
+            java_bin = str(jre8_candidates[0])
 
         # Invoke NUSPacker strictly without -encryptKeyWith so it reads its local file directly.
         # Capture and drop any output lines referencing keys so key material never reaches logs.
         proc = subprocess.run(
-            ["java", "-jar", "NUSPacker.jar", "-in", str(in_dir), "-out", str(out_dir)],
+            [java_bin, "-jar", "NUSPacker.jar", "-in", str(in_dir), "-out", str(out_dir)],
             cwd=str(args.tools_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
