@@ -51,6 +51,7 @@ const MICROSOFT_CLIENT_ID: &str = "331e08f8-172d-43b9-835a-3108c2fcdbf3";
 const RETURNED: i32 = 0;
 const RESOURCES: i32 = 2;
 const FAILED: i32 = 3;
+const AROMA_HANDOFF: i32 = 6;
 
 unsafe extern "C" {
     fn OSReport(format: *const std::ffi::c_char, ...);
@@ -1743,10 +1744,19 @@ impl NightLauncherState {
     }
 
     fn launch_selected(&mut self) -> i32 {
+        report("Horizon Night: launch_selected() start");
         let Some(engine) = self.active_engine().cloned() else {
             report("Horizon Night: cannot launch, no engines discovered");
             return RESOURCES;
         };
+        report(&format!(
+            "Horizon Night: launch target id={} rpx_rel={} has_engine={} has_data={} abi_ok={}",
+            engine.manifest.id,
+            engine.engine_rpx_rel,
+            engine.has_engine,
+            engine.has_data,
+            engine.abi_compatible
+        ));
         if !engine.abi_compatible {
             self.status_note = "Launcher Update Required".to_owned();
             report("Horizon Night: Launcher Update Required");
@@ -1760,8 +1770,20 @@ impl NightLauncherState {
             ));
             return RESOURCES;
         }
-        // Gate P3: Precompile any new/changed WASM .hmod payloads to cache/pulley32be/<sha256>.cwasm
-        let pre = wasm_precompile::precompile_engine_mods(&self.base, &engine.manifest.id);
+        // Gate P3: Run pulley32be WASM precompiler on a 2 MiB worker thread so
+        // Cranelift / ZIP inflation never overflows the small CafeOS main-thread stack.
+        let pre_base = self.base.clone();
+        let pre_id = engine.manifest.id.clone();
+        let pre = std::thread::Builder::new()
+            .name("night-precompile".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                hub::spread_worker_core(0);
+                wasm_precompile::precompile_engine_mods(&pre_base, &pre_id)
+            })
+            .ok()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         report(&format!(
             "Horizon Night pulley32be precompile ({}): scanned={} compiled={} cached={} errors={}",
             engine.manifest.id,
@@ -1774,6 +1796,7 @@ impl NightLauncherState {
             report(&format!("Horizon Night pulley32be warn: {err}"));
         }
         hub::sync_mods_to_horizon_mods(&self.base, &engine.manifest.id);
+        report("Horizon Night: launch step sync_mods_to_horizon_mods done");
         let (prof_name, prof_id, online_id) = self.active_profile();
         let launcher_rel = "wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb";
         let c_root = CString::new(self.base.to_string_lossy().as_ref()).unwrap();
@@ -1805,27 +1828,43 @@ impl NightLauncherState {
                 c_token.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             )
         };
+        report(&format!("Horizon Night: launch step ticket written rc={w_rc}"));
         if w_rc != 0 {
+            self.status_note = format!("Failed to write launch ticket (rc={w_rc}).");
             return FAILED;
         }
         Self::stage_bundled_tts_lingware(&self.base);
-        // Release CafeOS sndcore2 (AXQuit) cleanly before Aroma chain-loads the engine RPX
-        // so the incoming engine owns a clean AXInit() lifecycle.
+        // Stop background media worker and release CafeOS sndcore2 (AXQuit) cleanly
+        // before Aroma chain-loads the engine RPX.
+        self.media.shutdown();
         unsafe { horizon_wiiu_audio_shutdown() };
+        report(&format!(
+            "Horizon Night: launch step pre-launch cleanup done -> calling RL_LaunchHomebrew({})",
+            engine.engine_rpx_rel
+        ));
         let rc = unsafe { horizon_wiiu_aroma_launch_rpx(c_eng.as_ptr()) };
+        report(&format!(
+            "Horizon Night: launch step RL_LaunchHomebrew({}) rc={rc}",
+            engine.engine_rpx_rel
+        ));
         if rc == 0 {
-            report(&format!(
-                "Horizon Night: Aroma chain-load initiated -> {}",
-                engine.engine_rpx_rel
-            ));
-            return RETURNED;
+            return AROMA_HANDOFF;
         }
         unsafe { horizon_wiiu_audio_claim() };
-        self.status_note = format!(
-            "Ticket ready for {} (boot engine RPX directly in Cemu).",
-            engine.manifest.display_name
-        );
-        RETURNED
+        if rc == -1001 {
+            // homebrew_rpx_loader absent (e.g. Cemu): return cleanly to Home with ticket ready.
+            self.status_note = format!(
+                "Ticket ready for {} (boot engine RPX directly in Cemu).",
+                engine.manifest.display_name
+            );
+            RETURNED
+        } else {
+            self.status_note = format!(
+                "Engine launch failed (RPXLoader rc={rc}) for {}.",
+                engine.manifest.display_name
+            );
+            FAILED
+        }
     }
 }
 

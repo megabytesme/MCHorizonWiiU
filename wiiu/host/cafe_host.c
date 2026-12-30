@@ -108,6 +108,11 @@ void shell_release(void)
    ProcUIDrawDoneRelease();
 }
 
+void shell_sleep_ms(uint32_t ms)
+{
+   OSSleepTicks(OSMillisecondsToTicks(ms));
+}
+
 static void finish_system_close(void)
 {
    // Let an existing foreground transition finish before requesting a new

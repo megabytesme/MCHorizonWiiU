@@ -33,6 +33,7 @@ struct Sample {
 extern "C" {
     fn shell_process() -> i32;
     fn shell_release();
+    fn shell_sleep_ms(ms: u32);
     #[cfg(horizon_wiiu_hosted)]
     fn shell_destroy_view();
     #[cfg(horizon_wiiu_hosted)]
@@ -245,7 +246,32 @@ extern "C" fn horizon_pregame_run() -> i32 {
             unsafe { shell_destroy_view() };
             drop(storage.take());
             trace(c"game.borrowed_foreground");
-            if driver.run() {
+            let run_code = driver.run();
+            if run_code == 6 {
+                // Aroma RPXLoader_LaunchHomebrew() succeeded asynchronously.
+                // Do NOT recreate the GX2 view or re-init AX; pump ProcUI cleanly
+                // until RELEASE_FOREGROUND -> EXITING so CafeOS hands off to the engine.
+                trace(c"game.aroma_handoff_wait");
+                let mut exited = false;
+                for _ in 0..320 {
+                    match unsafe { shell_process() } {
+                        2 => {
+                            exited = true;
+                            break;
+                        }
+                        3 => {
+                            trace(c"game.aroma_handoff_release");
+                            unsafe { shell_release() };
+                        }
+                        _ => unsafe { shell_sleep_ms(16) },
+                    }
+                }
+                if exited {
+                    trace(c"game.aroma_handoff_exiting");
+                    break;
+                }
+                trace(c"game.aroma_handoff_timeout");
+            } else if run_code == 4 {
                 exit_code = 3;
             }
             launcher.advance();

@@ -131,16 +131,17 @@ impl SessionFactory for CafeFactory {
 impl CafeDriver {
     // The caller has released the shell GPU and CPU buffers. The borrowed
     // foreground loop runs until the game acknowledges save and teardown.
-    pub(crate) fn run(&mut self) -> bool {
+    // Returns raw host code: 6 = Aroma RPX handoff in progress, 4 = fatal exit.
+    pub(crate) fn run(&mut self) -> i32 {
         let code = unsafe { horizon_hosted_game_run() };
         self.outcome = Some(match code {
-            0 => ReturnTo::Cancelled,
+            0 | 6 => ReturnTo::Cancelled,
             1 => ReturnTo::Saved,
             2 => ReturnTo::StartError(StartError::Resources),
             5 => ReturnTo::StartError(StartError::Target),
             _ => ReturnTo::StartError(StartError::Engine),
         });
-        code == 4
+        code
     }
 }
 

@@ -83,7 +83,7 @@ int32_t horizon_wiiu_aroma_launch_rpx(const char *path)
    if (err != OS_DYNLOAD_OK || !handle) {
       OSReport("Horizon aroma: homebrew_rpx_loader unavailable (err=%d) for %s\n",
                (int)err, rel);
-      return -1;
+      return -1001;
    }
 
    RpxLoaderLaunchFn launch_fn = NULL;
@@ -97,13 +97,13 @@ int32_t horizon_wiiu_aroma_launch_rpx(const char *path)
       OSReport("Horizon aroma: launch export missing in homebrew_rpx_loader (err=%d)\n",
                (int)err);
       OSDynLoad_Release(handle);
-      return -1;
+      return -1002;
    }
 
    const int32_t rc = launch_fn(rel);
-   OSReport("Horizon aroma: chain-load requested path=%s rc=%d\n", rel, (int)rc);
+   OSReport("Horizon aroma: RL_LaunchHomebrew(%s) rc=%d\n", rel, (int)rc);
    OSDynLoad_Release(handle);
-   return rc == 0 ? 0 : -1;
+   return rc;
 }
 
 static bool valid_version_name(const char *name)
