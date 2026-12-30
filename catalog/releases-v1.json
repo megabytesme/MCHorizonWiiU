@@ -17,9 +17,9 @@
   "engines": [
     {
       "id": "26.4.1",
-      "engine_version": "1.0.3",
-      "release_tag": "engine-26.4.1-v1.0.3",
-      "display_name": "Minecraft 26.4.1 Engine v1.0.3",
+      "engine_version": "1.0.4",
+      "release_tag": "engine-26.4.1-v1.0.4",
+      "display_name": "Minecraft 26.4.1 Engine v1.0.4",
       "channel": "latest",
       "default": true,
       "minecraft_version": "26.4.1",
@@ -31,14 +31,15 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.4.1.rpx",
-      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-engine-26.4.1.rpx",
-      "sha256": "468ac589004df9bbe63785dbe70de65894bfe3d2812b5bcfaeac79199dab2898",
-      "size_bytes": 42588116,
-      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-oracles-26.4.1.zip",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.4/horizon-engine-26.4.1.rpx",
+      "sha256": "a23a24e9222cf3f7a2709f0d1ad9aa8d3659f4c0c47315aa3686e068b2eb6f17",
+      "size_bytes": 43012030,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.4/horizon-oracles-26.4.1.zip",
       "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
       "changelog": [
-        "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
-        "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+        "Enable wasmparser shared-group validation on CafeOS (fixes mod.wasm not a valid shared group member)",
+        "Capture world save icon.png from pre-HUD TvWorld buffer so in-game UI no longer appears in world icons",
+        "Render F3 debug crosshair with un-bobbed hand projection and no fog so it no longer bobs while walking"
       ],
       "capabilities": {
         "content_mods": true,
@@ -49,9 +50,9 @@
     },
     {
       "id": "26.3",
-      "engine_version": "1.0.3",
-      "release_tag": "engine-26.3-v1.0.3",
-      "display_name": "Minecraft 26.3 Engine v1.0.3",
+      "engine_version": "1.0.4",
+      "release_tag": "engine-26.3-v1.0.4",
+      "display_name": "Minecraft 26.3 Engine v1.0.4",
       "channel": "legacy-mods",
       "default": false,
       "minecraft_version": "26.3",
@@ -63,14 +64,15 @@
       "resource_schema": 7,
       "archive_format": "hzdata-v2",
       "entrypoint": "horizon-engine-26.3.rpx",
-      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-engine-26.3.rpx",
-      "sha256": "0873b7e80649b833f5274a0841abdc9bc4197cd23bfed60eba64509da1313519",
-      "size_bytes": 40894610,
-      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-oracles-26.3.zip",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.4/horizon-engine-26.3.rpx",
+      "sha256": "960cef627a9194cb6f7c70b1c94e655bc0d6b7bbc2f5c8c311ea2e438da6a825",
+      "size_bytes": 41329825,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.4/horizon-oracles-26.3.zip",
       "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
       "changelog": [
-        "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
-        "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+        "Enable wasmparser shared-group validation on CafeOS (fixes mod.wasm not a valid shared group member)",
+        "Capture world save icon.png from pre-HUD TvWorld buffer so in-game UI no longer appears in world icons",
+        "Render F3 debug crosshair with un-bobbed hand projection and no fog so it no longer bobs while walking"
       ],
       "capabilities": {
         "content_mods": true,
