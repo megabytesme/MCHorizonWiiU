@@ -150,7 +150,7 @@ def main() -> int:
     tid_hex = (args.title_id or default_tid).upper()
     prod_code = args.product_code or default_prod
     short_name = default_name
-    long_name = f"Minecraft {args.version} (Horizon Engine)"
+    long_name = default_name
     title_ver_hex = f"{args.title_version:04X}"
 
     nuspacker_jar = args.tools_dir / "NUSPacker.jar"
@@ -174,36 +174,14 @@ def main() -> int:
 
         (in_dir / "code" / "app.xml").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <app type="complex" access="777">
-  <version type="unsignedInt" length="4">16</version>
+  <version type="unsignedInt" length="4">1</version>
   <os_version type="hexBinary" length="8">000500101000400A</os_version>
   <title_id type="hexBinary" length="8">{tid_hex}</title_id>
   <title_version type="hexBinary" length="2">{title_ver_hex}</title_version>
-  <sdk_version type="unsignedInt" length="4">21204</sdk_version>
+  <sdk_version type="unsignedInt" length="4">20811</sdk_version>
   <app_type type="hexBinary" length="4">80000000</app_type>
   <group_id type="hexBinary" length="4">00004D43</group_id>
   <os_mask type="hexBinary" length="32">0000000000000000000000000000000000000000000000000000000000000000</os_mask>
-  <common_boss_size type="hexBinary" length="4">00000000</common_boss_size>
-  <account_save_size type="hexBinary" length="4">00000000</account_save_size>
-  <common_save_size type="hexBinary" length="4">00000000</common_save_size>
-  <account_boss_size type="hexBinary" length="4">00000000</account_boss_size>
-  <boss_ext_storage_size type="hexBinary" length="4">00000000</boss_ext_storage_size>
-  <join_game_id type="hexBinary" length="4">00000000</join_game_id>
-  <join_game_mode_mask type="hexBinary" length="8">0000000000000000</join_game_mode_mask>
-  <bg_daemon_enable type="unsignedInt" length="4">1</bg_daemon_enable>
-  <olv_accesskey type="unsignedInt" length="4">0</olv_accesskey>
-  <wood_tin type="unsignedInt" length="4">0</wood_tin>
-  <e_manual type="unsignedInt" length="4">0</e_manual>
-  <e_manual_version type="unsignedInt" length="4">0</e_manual_version>
-  <region type="hexBinary" length="4">FFFFFFFF</region>
-  <pc_bypass type="unsignedInt" length="4">0</pc_bypass>
-  <add_on_unique_id0 type="hexBinary" length="4">00000000</add_on_unique_id0>
-  <add_on_unique_id1 type="hexBinary" length="4">00000000</add_on_unique_id1>
-  <add_on_unique_id2 type="hexBinary" length="4">00000000</add_on_unique_id2>
-  <add_on_unique_id3 type="hexBinary" length="4">00000000</add_on_unique_id3>
-  <add_on_unique_id4 type="hexBinary" length="4">00000000</add_on_unique_id4>
-  <add_on_unique_id5 type="hexBinary" length="4">00000000</add_on_unique_id5>
-  <add_on_unique_id6 type="hexBinary" length="4">00000000</add_on_unique_id6>
-  <add_on_unique_id7 type="hexBinary" length="4">00000000</add_on_unique_id7>
 </app>
 """, encoding="utf-8")
 
@@ -291,17 +269,23 @@ def main() -> int:
 </app>
 """, encoding="utf-8")
 
+        langs = ("ja", "en", "fr", "de", "it", "es", "zhs", "ko", "nl", "pt", "ru", "zht")
+        lang_xml = "\n".join(
+            [f'  <longname_{l} type="string" length="512">{long_name}</longname_{l}>' for l in langs]
+            + [f'  <shortname_{l} type="string" length="256">{short_name}</shortname_{l}>' for l in langs]
+            + [f'  <publisher_{l} type="string" length="256">MegaBytesMe</publisher_{l}>' for l in langs]
+        )
+        addon_xml = "\n".join(
+            f'  <add_on_unique_id{i} type="hexBinary" length="4">00000000</add_on_unique_id{i}>'
+            for i in range(32)
+        )
         (in_dir / "meta" / "meta.xml").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <menu type="complex" access="777">
-  <version type="unsignedInt" length="4">33</version>
+  <version type="unsignedInt" length="4">1</version>
   <product_code type="string" length="32">{prod_code}</product_code>
   <content_platform type="string" length="32">WUP</content_platform>
   <company_code type="string" length="8">0001</company_code>
-  <promotion_survivor type="unsignedInt" length="4">0</promotion_survivor>
-  <title_version type="unsignedInt" length="4">{args.title_version}</title_version>
-  <title_id type="hexBinary" length="8">{tid_hex}</title_id>
-  <group_id type="hexBinary" length="4">00004D43</group_id>
-  <mastering_date type="string" length="32"/>
+  <mastering_date type="string" length="32"></mastering_date>
   <logo_type type="unsignedInt" length="4">0</logo_type>
   <app_launch_type type="hexBinary" length="4">00000000</app_launch_type>
   <invisible_flag type="hexBinary" length="4">00000000</invisible_flag>
@@ -310,36 +294,64 @@ def main() -> int:
   <no_icon_database type="hexBinary" length="4">00000000</no_icon_database>
   <launching_flag type="hexBinary" length="4">00000004</launching_flag>
   <install_flag type="hexBinary" length="4">00000000</install_flag>
-  <closing_msg type="unsignedInt" length="4">0</closing_msg>
-  <boss_app_id type="hexBinary" length="8">0000000000000000</boss_app_id>
+  <closing_msg type="unsignedInt" length="4">1</closing_msg>
+  <title_version type="unsignedInt" length="4">{args.title_version}</title_version>
+  <title_id type="hexBinary" length="8">{tid_hex}</title_id>
+  <group_id type="hexBinary" length="4">00004D43</group_id>
+  <boss_id type="hexBinary" length="8">0000000000000000</boss_id>
+  <os_version type="hexBinary" length="8">000500101000400A</os_version>
+  <app_size type="hexBinary" length="8">0000000000000000</app_size>
+  <common_save_size type="hexBinary" length="8">0000000000000000</common_save_size>
+  <account_save_size type="hexBinary" length="8">0000000000000000</account_save_size>
+  <common_boss_size type="hexBinary" length="8">0000000000000000</common_boss_size>
+  <account_boss_size type="hexBinary" length="8">0000000000000000</account_boss_size>
+  <save_no_rollback type="unsignedInt" length="4">0</save_no_rollback>
+  <join_game_id type="hexBinary" length="4">00000000</join_game_id>
+  <join_game_mode_mask type="hexBinary" length="8">0000000000000000</join_game_mode_mask>
+  <bg_daemon_enable type="unsignedInt" length="4">1</bg_daemon_enable>
+  <olv_accesskey type="unsignedInt" length="4">0</olv_accesskey>
+  <wood_tin type="unsignedInt" length="4">0</wood_tin>
+  <e_manual type="unsignedInt" length="4">0</e_manual>
+  <e_manual_version type="unsignedInt" length="4">0</e_manual_version>
   <region type="hexBinary" length="4">FFFFFFFF</region>
-  <rating_jpn type="unsignedInt" length="4">0</rating_jpn>
-  <rating_usa type="unsignedInt" length="4">0</rating_usa>
-  <rating_eur type="unsignedInt" length="4">0</rating_eur>
-  <rating_aus type="unsignedInt" length="4">0</rating_aus>
-  <rating_ger type="unsignedInt" length="4">0</rating_ger>
-  <rating_fra type="unsignedInt" length="4">0</rating_fra>
-  <rating_gbr type="unsignedInt" length="4">0</rating_gbr>
-  <rating_rus type="unsignedInt" length="4">0</rating_rus>
-  <rating_cnt type="unsignedInt" length="4">0</rating_cnt>
-  <rating_twn type="unsignedInt" length="4">0</rating_twn>
-  <max_players type="unsignedInt" length="4">1</max_players>
+  <pc_cero type="unsignedInt" length="4">128</pc_cero>
+  <pc_esrb type="unsignedInt" length="4">128</pc_esrb>
+  <pc_bbfc type="unsignedInt" length="4">192</pc_bbfc>
+  <pc_usk type="unsignedInt" length="4">128</pc_usk>
+  <pc_pegi_gen type="unsignedInt" length="4">128</pc_pegi_gen>
+  <pc_pegi_fin type="unsignedInt" length="4">192</pc_pegi_fin>
+  <pc_pegi_prt type="unsignedInt" length="4">128</pc_pegi_prt>
+  <pc_pegi_bbfc type="unsignedInt" length="4">128</pc_pegi_bbfc>
+  <pc_cob type="unsignedInt" length="4">128</pc_cob>
+  <pc_grb type="unsignedInt" length="4">128</pc_grb>
+  <pc_cgsrr type="unsignedInt" length="4">128</pc_cgsrr>
+  <pc_oflc type="unsignedInt" length="4">128</pc_oflc>
+  <pc_reserved0 type="unsignedInt" length="4">192</pc_reserved0>
+  <pc_reserved1 type="unsignedInt" length="4">192</pc_reserved1>
+  <pc_reserved2 type="unsignedInt" length="4">192</pc_reserved2>
+  <pc_reserved3 type="unsignedInt" length="4">192</pc_reserved3>
+  <ext_dev_nunchaku type="unsignedInt" length="4">1</ext_dev_nunchaku>
+  <ext_dev_classic type="unsignedInt" length="4">0</ext_dev_classic>
+  <ext_dev_urcc type="unsignedInt" length="4">1</ext_dev_urcc>
+  <ext_dev_board type="unsignedInt" length="4">0</ext_dev_board>
+  <ext_dev_usb_keyboard type="unsignedInt" length="4">1</ext_dev_usb_keyboard>
+  <ext_dev_etc type="unsignedInt" length="4">0</ext_dev_etc>
+  <ext_dev_etc_name type="string" length="512"></ext_dev_etc_name>
+  <eula_version type="unsignedInt" length="4">0</eula_version>
   <drc_use type="unsignedInt" length="4">1</drc_use>
   <network_use type="unsignedInt" length="4">1</network_use>
   <online_account_use type="unsignedInt" length="4">0</online_account_use>
   <direct_boot type="unsignedInt" length="4">0</direct_boot>
-  <reserved_flag0 type="hexBinary" length="8">0000000000000000</reserved_flag0>
-  <reserved_flag1 type="hexBinary" length="8">0000000000000000</reserved_flag1>
-  <reserved_flag2 type="hexBinary" length="8">0000000000000000</reserved_flag2>
-  <reserved_flag3 type="hexBinary" length="8">0000000000000000</reserved_flag3>
-  <reserved_flag4 type="hexBinary" length="8">0000000000000000</reserved_flag4>
-  <reserved_flag5 type="hexBinary" length="8">0000000000000000</reserved_flag5>
-  <reserved_flag6 type="hexBinary" length="8">0000000000000000</reserved_flag6>
-  <reserved_flag7 type="hexBinary" length="8">0000000000000000</reserved_flag7>
-  <reserved_flag8 type="hexBinary" length="8">0000000000000000</reserved_flag8>
-  <longname_en type="string" length="512">{long_name}</longname_en>
-  <shortname_en type="string" length="256">{short_name}</shortname_en>
-  <publisher_en type="string" length="256">MegaBytesMe</publisher_en>
+  <reserved_flag0 type="hexBinary" length="4">00010001</reserved_flag0>
+  <reserved_flag1 type="hexBinary" length="4">00000000</reserved_flag1>
+  <reserved_flag2 type="hexBinary" length="4">00000000</reserved_flag2>
+  <reserved_flag3 type="hexBinary" length="4">00000000</reserved_flag3>
+  <reserved_flag4 type="hexBinary" length="4">00000000</reserved_flag4>
+  <reserved_flag5 type="hexBinary" length="4">00000000</reserved_flag5>
+  <reserved_flag6 type="hexBinary" length="4">00000003</reserved_flag6>
+  <reserved_flag7 type="hexBinary" length="4">00000000</reserved_flag7>
+{lang_xml}
+{addon_xml}
 </menu>
 """, encoding="utf-8")
 
