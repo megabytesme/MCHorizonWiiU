@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-assets/src/resource_source.rs b/crates/horizon-assets/src/resource_source.rs
-index 27b1fdcc5c..5aaed3fef8 100644
+index 27b1fdcc5c371f07f2b49bc47b4ff01a20cdf25b..5aaed3fef8d66620700a6aaca195c57769c5d3c5 100644
 --- a/crates/horizon-assets/src/resource_source.rs
 +++ b/crates/horizon-assets/src/resource_source.rs
 @@ -990,8 +990,23 @@ impl ResourceSource {
@@ -57,7 +57,7 @@ index 27b1fdcc5c..5aaed3fef8 100644
              }
              Storage::Overlaid(stack) => merged(stack, |layer| layer.list_under(top, kinds)),
 diff --git a/crates/horizon-assets/src/zip.rs b/crates/horizon-assets/src/zip.rs
-index 34277b1e0b..8a15eb228b 100644
+index 34277b1e0ba498faed79ebc754aebfc95e629bfd..8a15eb228b6315672c40377423700fb56e607784 100644
 --- a/crates/horizon-assets/src/zip.rs
 +++ b/crates/horizon-assets/src/zip.rs
 @@ -18,7 +18,7 @@ use zip::{CompressionMethod, ZipArchive};
@@ -98,7 +98,7 @@ index 34277b1e0b..8a15eb228b 100644
      }
      /// The central directory on, as read at opening: every entry's name, sizes
 diff --git a/crates/horizon-client-render/src/graphics.rs b/crates/horizon-client-render/src/graphics.rs
-index a2de1dcf74..490eec1994 100644
+index a2de1dcf743f0b26dd1029185a78ce0593d03d0c..490eec1994ff0249cb637f189266ac0bb0e85400 100644
 --- a/crates/horizon-client-render/src/graphics.rs
 +++ b/crates/horizon-client-render/src/graphics.rs
 @@ -17,23 +17,10 @@ pub struct WorldResolution {
@@ -141,7 +141,7 @@ index a2de1dcf74..490eec1994 100644
              taa: false,
              msaa4x: false,
 diff --git a/crates/horizon-client-render/src/graphics_preset.rs b/crates/horizon-client-render/src/graphics_preset.rs
-index 21be68563b..4a28305025 100644
+index 21be68563b5ae7d10fad6d6673116004d903c403..4a283050253b47da3445ca4cd66fc40d0d0ca771 100644
 --- a/crates/horizon-client-render/src/graphics_preset.rs
 +++ b/crates/horizon-client-render/src/graphics_preset.rs
 @@ -162,7 +162,7 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
@@ -154,7 +154,7 @@ index 21be68563b..4a28305025 100644
      g.taa = false;
      g.msaa4x = false;
 diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
-index 54056976ab..e784669eaf 100644
+index 54056976ab6a455c8d1a31c3ef6738d534eff901..e784669eaf8615f77145ecf7603e43c0bc9cfeed 100644
 --- a/crates/horizon-client/src/game/interface/pad_menu.rs
 +++ b/crates/horizon-client/src/game/interface/pad_menu.rs
 @@ -1506,6 +1506,17 @@ impl Game<'_> {
@@ -176,7 +176,7 @@ index 54056976ab..e784669eaf 100644
              self.pad_take_pointer(event_loop);
          }
 diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
-index 029ae1f61b..d04c903418 100644
+index 029ae1f61b88566a52987b713574939c284a92d0..d04c90341860221b2fc133d42229a1ba378a0186 100644
 --- a/crates/horizon-client/src/game/interface/pointer_capture.rs
 +++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
 @@ -252,7 +252,7 @@ impl Game<'_> {
@@ -189,7 +189,7 @@ index 029ae1f61b..d04c903418 100644
                  self.mouse.set_ignore_first_move();
              }
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index 690deb21d1..d5a027038e 100644
+index 690deb21d1c5ae3b6ae9300baeae677af57c2c88..d5a027038e0001905d535c0ccc0a8c0db88b20eb 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -283,7 +283,7 @@ impl Game<'_> {
@@ -201,8 +201,21 @@ index 690deb21d1..d5a027038e 100644
          };
          if !ours {
              return;
+diff --git a/crates/horizon-client/src/game/world/saving.rs b/crates/horizon-client/src/game/world/saving.rs
+index 9e1604c9fe27c7b2ee73b403d3d1d8e34083c440..f3ff8357919c4f04a86c7011ea226fed3b9c76cc 100644
+--- a/crates/horizon-client/src/game/world/saving.rs
++++ b/crates/horizon-client/src/game/world/saving.rs
+@@ -686,7 +686,7 @@ impl Game<'_> {
+                 size: Some([64, 64]),
+                 announce_chat: false,
+             });
+-            self.cafe_screenshot_requested = Some(super::CafeScreenshotOutput::Tv);
++            self.cafe_screenshot_requested = Some(super::CafeScreenshotOutput::TvWorld);
+             return;
+         }
+         let Some(renderer) = self.renderer.as_mut() else {
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
-index f5fda54347..1be7629bc3 100644
+index f5fda5434778429595e146303d03af0789ead0b2..1be7629bc3f57c2ff5fd828db61320511afcc115 100644
 --- a/crates/horizon-client/src/mod_content.rs
 +++ b/crates/horizon-client/src/mod_content.rs
 @@ -3343,6 +3343,9 @@ mod carver_registry;
@@ -290,7 +303,7 @@ index f5fda54347..1be7629bc3 100644
          String::from_utf8_lossy(&fs::read(base.join("horizon-resources.json"))?).into_owned(),
      );
 diff --git a/crates/horizon-client/src/mod_content/load_conditions.rs b/crates/horizon-client/src/mod_content/load_conditions.rs
-index a3dc75323f..af1f9259c2 100644
+index a3dc75323f4b9c89a5205dad95dfd786d26cf516..af1f9259c20e6d77717f995c11feb7dc4e3946d9 100644
 --- a/crates/horizon-client/src/mod_content/load_conditions.rs
 +++ b/crates/horizon-client/src/mod_content/load_conditions.rs
 @@ -185,7 +185,7 @@ pub fn build_with_conditions(
@@ -312,7 +325,7 @@ index a3dc75323f..af1f9259c2 100644
          overlay.write(
              horizon_mod_package::enabled::MARKER,
 diff --git a/crates/horizon-client/src/mod_content/root_lifetime.rs b/crates/horizon-client/src/mod_content/root_lifetime.rs
-index 2198543b22..0fb9c5214a 100644
+index 2198543b229b6900d78bf4bef722f91e6527e0a4..0fb9c5214acd014507ffa11cd7b2839e8abb640b 100644
 --- a/crates/horizon-client/src/mod_content/root_lifetime.rs
 +++ b/crates/horizon-client/src/mod_content/root_lifetime.rs
 @@ -59,6 +59,12 @@ fn is_current(file: &fs::File, name: &Path) -> bool {
@@ -330,7 +343,7 @@ index 2198543b22..0fb9c5214a 100644
  
 diff --git a/crates/horizon-client/src/mod_content/uwp_overlay.rs b/crates/horizon-client/src/mod_content/uwp_overlay.rs
 new file mode 100644
-index 0000000000..016a5f9ddb
+index 0000000000000000000000000000000000000000..016a5f9ddb778e722a607864d0c4f7002206a91e
 --- /dev/null
 +++ b/crates/horizon-client/src/mod_content/uwp_overlay.rs
 @@ -0,0 +1,152 @@
@@ -487,10 +500,19 @@ index 0000000000..016a5f9ddb
 +    Ok(())
 +}
 diff --git a/crates/horizon-client/src/platform/cafe.rs b/crates/horizon-client/src/platform/cafe.rs
-index 57aeee0af0..49a043c946 100644
+index 57aeee0af0686b4ab67aa37470de4236844323fe..6c90daf551c255ba2f753b456b77deae288b8461 100644
 --- a/crates/horizon-client/src/platform/cafe.rs
 +++ b/crates/horizon-client/src/platform/cafe.rs
-@@ -990,6 +990,7 @@ impl<'resources> CafeLoadingSession<'resources> {
+@@ -120,6 +120,8 @@ pub trait CafeLoadingPresenter {
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum CafeScreenshotOutput {
+     Tv,
++    /// TV world buffer captured before HUD/UI overlays (for world save `icon.png`).
++    TvWorld,
+     GamePad,
+ }
+ 
+@@ -990,6 +992,7 @@ impl<'resources> CafeLoadingSession<'resources> {
              _ => None,
          };
          game.world_renderer_ready = true;
@@ -499,7 +521,7 @@ index 57aeee0af0..49a043c946 100644
          game.panorama_rotation = self.loading.panorama_rotation;
          game.previous = Instant::now();
 diff --git a/crates/horizon-client/src/platform/cafe_performance.rs b/crates/horizon-client/src/platform/cafe_performance.rs
-index 842136cf5e..969f878fcf 100644
+index 842136cf5e6001e9e0c9881275e0af25a3531872..969f878fcf96173a7baf2ce5805d9c8b9e2b9f5f 100644
 --- a/crates/horizon-client/src/platform/cafe_performance.rs
 +++ b/crates/horizon-client/src/platform/cafe_performance.rs
 @@ -124,8 +124,23 @@ impl CafeFrameWork {
@@ -541,7 +563,7 @@ index 842136cf5e..969f878fcf 100644
              return Err("invalid_wall_times");
          }
 diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src/prepared_files.rs
-index 0139fd0d4d..e1ca8ef881 100644
+index 0139fd0d4d63a21981cf279cf1e449ddd533806a..e1ca8ef8813b254ef4049462a12c55eb9492e28f 100644
 --- a/crates/horizon-core/src/prepared_files.rs
 +++ b/crates/horizon-core/src/prepared_files.rs
 @@ -547,6 +547,11 @@ impl PreparedFiles {
@@ -556,8 +578,39 @@ index 0139fd0d4d..e1ca8ef881 100644
          prepared_trace!("Horizon prepared files: root validation complete matches={root_matches}");
          if !root_matches {
              return Ok(None);
+diff --git a/crates/horizon-mod-package/Cargo.toml b/crates/horizon-mod-package/Cargo.toml
+index 42c336b48dc27a15a48d6dc2d07b0636f123a93b..5056d802761465b0604be7f983fc5d42f19952ab 100644
+--- a/crates/horizon-mod-package/Cargo.toml
++++ b/crates/horizon-mod-package/Cargo.toml
+@@ -38,8 +38,6 @@ libc = { version = "0.2", optional = true }
+ tar = { version = "0.4", default-features = false, optional = true }
+ # The SDK's `.tar.xz` assets (`sdk::unpack`): pure Rust, streaming through a bounded dictionary.
+ xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"], optional = true }
+-
+-[target.'cfg(not(target_os = "cafe"))'.dependencies]
+ wasmparser = "0.261"
+ 
+ [target.'cfg(unix)'.dependencies]
+diff --git a/crates/horizon-mod-package/src/manifest/wasm.rs b/crates/horizon-mod-package/src/manifest/wasm.rs
+index 8a9fce3d30aaa20f9012432f054003e4c8456e5a..7f64cac199ed4d00f0c9c5f5fa8ee1dced144be8 100644
+--- a/crates/horizon-mod-package/src/manifest/wasm.rs
++++ b/crates/horizon-mod-package/src/manifest/wasm.rs
+@@ -150,13 +150,6 @@ static VALIDATED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+     std::sync::Mutex::new(std::collections::BTreeSet::new());
+ 
+ /// Whether `bytes` are a valid shared group member with the guest entry points.
+-#[cfg(target_os = "cafe")]
+-fn valid_member(_bytes: &[u8]) -> Result<(), WasmError> {
+-    Err(WasmError::InvalidMember)
+-}
+-
+-/// Whether `bytes` are a valid shared group member with the guest entry points.
+-#[cfg(not(target_os = "cafe"))]
+ fn valid_member(bytes: &[u8]) -> Result<(), WasmError> {
+     wasmparser::Validator::new()
+         .validate_all(bytes)
 diff --git a/crates/horizon-mod-wasm/Cargo.toml b/crates/horizon-mod-wasm/Cargo.toml
-index 387bc27cdb..8367b7f420 100644
+index 387bc27cdbe4c090540b61f1abf699ee5ccaf648..8367b7f42093d26fc8f63a48ef45bdb8ac7d37c1 100644
 --- a/crates/horizon-mod-wasm/Cargo.toml
 +++ b/crates/horizon-mod-wasm/Cargo.toml
 @@ -24,7 +24,7 @@ wasmparser = "0.261"
@@ -570,7 +623,7 @@ index 387bc27cdb..8367b7f420 100644
  [build-dependencies]
  horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }
 diff --git a/crates/horizon-mod-wasm/src/compile_child.rs b/crates/horizon-mod-wasm/src/compile_child.rs
-index 9efcf14330..0136b58488 100644
+index 9efcf14330151acdfb3d425028a78fea263b10cb..0136b58488a873c73ede3b9be9708f161f038112 100644
 --- a/crates/horizon-mod-wasm/src/compile_child.rs
 +++ b/crates/horizon-mod-wasm/src/compile_child.rs
 @@ -149,8 +149,16 @@ pub(crate) fn compile(input: &Path, expected_key: &str) -> wasmtime::Result<()>
@@ -593,7 +646,7 @@ index 9efcf14330..0136b58488 100644
  
  /// Waits only on process status; a compiler crash cannot unwind into the game.
 diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/link.rs
-index 201e7f5568..a7385cfeda 100644
+index 201e7f5568f4c5b2bdbee3aae8df2150d870da2e..a7385cfeda5d51ace96afc27cbb56ac08fc4610a 100644
 --- a/crates/horizon-mod-wasm/src/link.rs
 +++ b/crates/horizon-mod-wasm/src/link.rs
 @@ -633,6 +633,9 @@ impl Layout {
@@ -607,7 +660,7 @@ index 201e7f5568..a7385cfeda 100644
          }
          .map_err(|error| LinkError::compile(member.name, error))?;
 diff --git a/crates/horizon-mod-wasm/src/module_cache.rs b/crates/horizon-mod-wasm/src/module_cache.rs
-index 510febe181..eb9e0402d7 100644
+index 510febe1810a840ac36f3d840e180522179024a5..eb9e0402d7043577b58480b7965b60e6485f3067 100644
 --- a/crates/horizon-mod-wasm/src/module_cache.rs
 +++ b/crates/horizon-mod-wasm/src/module_cache.rs
 @@ -158,7 +158,13 @@ impl ModuleCache {
@@ -708,7 +761,7 @@ index 510febe181..eb9e0402d7 100644
  
      #[cfg(not(windows))]
 diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
-index 53484042dc..f6aec08497 100644
+index 53484042dcc98b5f330105072cd2d15903f15517..f6aec08497d6dc2d401d8fc068638e879b15b877 100644
 --- a/crates/horizon-mod-wasm/src/runtime.rs
 +++ b/crates/horizon-mod-wasm/src/runtime.rs
 @@ -267,7 +267,6 @@ pub(crate) fn engine_config() -> wasmtime::Config {
@@ -720,7 +773,7 @@ index 53484042dc..f6aec08497 100644
          config.memory_init_cow(false);
          config.memory_reservation(0);
 diff --git a/crates/horizon-narrator/src/speech.rs b/crates/horizon-narrator/src/speech.rs
-index 52f74f8f69..89bcc1aabc 100644
+index 52f74f8f69902fd606ed78bcae53e900523cdb16..89bcc1aabc56cd9dd03405878a081bc5665fd7de 100644
 --- a/crates/horizon-narrator/src/speech.rs
 +++ b/crates/horizon-narrator/src/speech.rs
 @@ -1,7 +1,11 @@
@@ -816,7 +869,7 @@ index 52f74f8f69..89bcc1aabc 100644
      /// Waits for the speech to open the first time it is asked (vanilla opens
 diff --git a/crates/horizon-narrator/src/speech/cafe.rs b/crates/horizon-narrator/src/speech/cafe.rs
 new file mode 100644
-index 0000000000..98f533785c
+index 0000000000000000000000000000000000000000..98f533785c45505d050cbeef1eac1a17e871ad18
 --- /dev/null
 +++ b/crates/horizon-narrator/src/speech/cafe.rs
 @@ -0,0 +1,76 @@
@@ -897,7 +950,7 @@ index 0000000000..98f533785c
 +    }
 +}
 diff --git a/crates/horizon-threads/src/jobs.rs b/crates/horizon-threads/src/jobs.rs
-index 5e874e88e9..206c06d944 100644
+index 5e874e88e90452be0845b9e70dc1bce05736b7f1..206c06d9445344a2dd14f84f2fc9a08e52e97986 100644
 --- a/crates/horizon-threads/src/jobs.rs
 +++ b/crates/horizon-threads/src/jobs.rs
 @@ -364,6 +364,15 @@ impl Pool {
@@ -917,7 +970,7 @@ index 5e874e88e9..206c06d944 100644
                          // Windows does not inherit the caller's priority, so a
                          // child started here begins at normal priority and
 diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
-index 39a4660af3..3ed6644e4b 100644
+index 39a4660af344715a91643ad4094ff6bd246dcf8c..3ed6644e4b35422d07a99b5a0acf5bb166611866 100644
 --- a/crates/horizon-threads/src/lib.rs
 +++ b/crates/horizon-threads/src/lib.rs
 @@ -68,6 +68,11 @@ pub fn worker_count() -> usize {
@@ -933,7 +986,7 @@ index 39a4660af3..3ed6644e4b 100644
  }
  
 diff --git a/wiiu/audio/audio.c b/wiiu/audio/audio.c
-index d45ca8b878..5d35920a3f 100644
+index d45ca8b878f73dd228279376e307b6d9f4e5b81a..5d35920a3fb6d61cc206b74e708601ff36575d29 100644
 --- a/wiiu/audio/audio.c
 +++ b/wiiu/audio/audio.c
 @@ -46,6 +46,17 @@ void horizon_wiiu_audio_foreground_acquired(void)
@@ -1077,7 +1130,7 @@ index d45ca8b878..5d35920a3f 100644
        AXDeregisterAppFrameCallback(audio_frame_callback);
        audio->callback_registered = FALSE;
 diff --git a/wiiu/audio/audio.h b/wiiu/audio/audio.h
-index 5607811f7d..5416bf171c 100644
+index 5607811f7df77e9675e649fcc534f9cdea313cb6..5416bf171cb880802e3c1160b67303e72d3414e7 100644
 --- a/wiiu/audio/audio.h
 +++ b/wiiu/audio/audio.h
 @@ -14,3 +14,7 @@ void horizon_wiiu_audio_shutdown(void);
@@ -1090,7 +1143,7 @@ index 5607811f7d..5416bf171c 100644
 +void horizon_wiiu_narrator_clear(void);
 diff --git a/wiiu/audio/pico_narrator.c b/wiiu/audio/pico_narrator.c
 new file mode 100644
-index 0000000000..d79d30f844
+index 0000000000000000000000000000000000000000..d79d30f84452918037355246a30fa7d04d1b141a
 --- /dev/null
 +++ b/wiiu/audio/pico_narrator.c
 @@ -0,0 +1,251 @@
@@ -1347,7 +1400,7 @@ index 0000000000..d79d30f844
 +}
 diff --git a/wiiu/audio/pico_narrator.h b/wiiu/audio/pico_narrator.h
 new file mode 100644
-index 0000000000..b88773b352
+index 0000000000000000000000000000000000000000..b88773b352004d526c0245eba2d47e0505281381
 --- /dev/null
 +++ b/wiiu/audio/pico_narrator.h
 @@ -0,0 +1,13 @@
@@ -1365,7 +1418,7 @@ index 0000000000..b88773b352
 +   uint32_t expected_gen);
 +void horizon_wiiu_pico_shutdown(void);
 diff --git a/wiiu/gx2_hud/hud.c b/wiiu/gx2_hud/hud.c
-index 66601bc19b..6f1e69bb3b 100644
+index 66601bc19bbefa92fd7dc00833376e625cd60eca..6f1e69bb3bc78507b95179a3a06b85d05988d1ca 100644
 --- a/wiiu/gx2_hud/hud.c
 +++ b/wiiu/gx2_hud/hud.c
 @@ -17,9 +17,7 @@
@@ -1405,7 +1458,7 @@ index 66601bc19b..6f1e69bb3b 100644
     hud->buffer = grown;
     hud->capacity = next_cap;
 diff --git a/wiiu/loading_app/CMakeLists.txt b/wiiu/loading_app/CMakeLists.txt
-index 29b59479fa..65abc8e3e1 100644
+index 29b59479fa6ec2d94fd7ae94ec8c9fbff0754d86..65abc8e3e17dba8ec07a666fcd915f66bc4ab3c0 100644
 --- a/wiiu/loading_app/CMakeLists.txt
 +++ b/wiiu/loading_app/CMakeLists.txt
 @@ -177,6 +177,14 @@ set_target_properties(horizon_wiiu_loading_rustlib PROPERTIES IMPORTED_LOCATION
@@ -1451,7 +1504,7 @@ index 29b59479fa..65abc8e3e1 100644
  
  set(PACKAGE_ELF "${CMAKE_CURRENT_BINARY_DIR}/loading_app.package.elf")
 diff --git a/wiiu/loading_app/engine_main.c b/wiiu/loading_app/engine_main.c
-index 22bd99de8e..b62f3f6ce7 100644
+index 22bd99de8ee968465f2306a33a867e85b34d412c..b62f3f6ce7518cf5f8bb43f73165b9ff2b62c86f 100644
 --- a/wiiu/loading_app/engine_main.c
 +++ b/wiiu/loading_app/engine_main.c
 @@ -4,6 +4,7 @@
@@ -1521,7 +1574,7 @@ index 22bd99de8e..b62f3f6ce7 100644
  
     ProcUIInit(saves_ready);
 diff --git a/wiiu/loading_app/memory.c b/wiiu/loading_app/memory.c
-index 9efc635927..11ab34bacd 100644
+index 9efc635927535bb208f7e94ac1b88aac708d1ba1..11ab34bacdadd1bb54b5bd0e4c8aae761e7b802d 100644
 --- a/wiiu/loading_app/memory.c
 +++ b/wiiu/loading_app/memory.c
 @@ -11,7 +11,7 @@
@@ -1534,7 +1587,7 @@ index 9efc635927..11ab34bacd 100644
  static char s_app_root[256] = "/vol/external01/wiiu/apps/" HORIZON_WIIU_DEFAULT_APP_DIR;
  
 diff --git a/wiiu/loading_app/src/lib.rs b/wiiu/loading_app/src/lib.rs
-index edc50f51e4..ea7356a116 100644
+index edc50f51e473c53e749f0ac62f2a15215fa605a4..ea7356a116c377ee59859508cce3768946240124 100644
 --- a/wiiu/loading_app/src/lib.rs
 +++ b/wiiu/loading_app/src/lib.rs
 @@ -62,7 +62,7 @@ const REMOTE_SERVER_START_FAILED: i32 = 6;
@@ -1548,7 +1601,7 @@ index edc50f51e4..ea7356a116 100644
      fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
 diff --git a/wiiu/loading_host/clouds.rs b/wiiu/loading_host/clouds.rs
 new file mode 100644
-index 0000000000..804661e318
+index 0000000000000000000000000000000000000000..804661e318a3e9f27ea672c90cac51728dad9402
 --- /dev/null
 +++ b/wiiu/loading_host/clouds.rs
 @@ -0,0 +1,248 @@
@@ -1801,7 +1854,7 @@ index 0000000000..804661e318
 +    }
 +}
 diff --git a/wiiu/loading_host/hand.c b/wiiu/loading_host/hand.c
-index b12baab2ad..f78793fc5a 100644
+index b12baab2ad8aef5a4017e2f5d4ac399dbddb907a..f78793fc5a5a92d7f65725fcd26e961b4c5dda07 100644
 --- a/wiiu/loading_host/hand.c
 +++ b/wiiu/loading_host/hand.c
 @@ -36,11 +36,17 @@ enum {
@@ -1890,7 +1943,7 @@ index b12baab2ad..f78793fc5a 100644
     else
        horizon_gx2_terrain_draw_quads(terrain, count);
 diff --git a/wiiu/loading_host/hand.rs b/wiiu/loading_host/hand.rs
-index ada6bcf624..975138cd6e 100644
+index ada6bcf6241604559c9a141ad7506724c731a3e4..975138cd6eef8e288233f6e5bb50ca171f1ee2f7 100644
 --- a/wiiu/loading_host/hand.rs
 +++ b/wiiu/loading_host/hand.rs
 @@ -16,6 +16,8 @@ use std::{ffi::c_void, ptr::NonNull};
@@ -2225,7 +2278,7 @@ index ada6bcf624..975138cd6e 100644
          assert_eq!(models.world.len(), 4);
          assert_eq!(models.particles.len(), 4 * MAX_PARTICLE_QUADS);
 diff --git a/wiiu/loading_host/lib.rs b/wiiu/loading_host/lib.rs
-index 3df8b3662d..3d492e3e8f 100644
+index 3df8b3662d42a36dd574c2526b73d74bd7c748ed..32860290c663f1ee28be753c82f392f495e787d2 100644
 --- a/wiiu/loading_host/lib.rs
 +++ b/wiiu/loading_host/lib.rs
 @@ -22,6 +22,7 @@ mod hand;
@@ -2252,7 +2305,42 @@ index 3df8b3662d..3d492e3e8f 100644
              lightning: lightning::Lightning::default(),
              world_border: world_border::WorldBorder::default(),
              stock_sky: stock_sky::Sky::default(),
-@@ -2026,7 +2029,6 @@ impl TerrainProjection {
+@@ -1948,6 +1951,7 @@ struct TerrainProjection {
+     camera: [f64; 3],
+     min_y: i32,
+     clip: TerrainClipRows,
++    crosshair_clip: TerrainClipRows,
+     axis_eye: Option<[f64; 3]>,
+     vis_eye: Option<[f64; 3]>,
+     vis_near_margin: f64,
+@@ -1957,9 +1961,10 @@ impl TerrainProjection {
+     fn new(frame: &Frame<'_>, min_y: i32, aspect: f32) -> Self {
+         let near = 0.05f32;
+         let far = frame.depth_far.max(near + 1.0);
+-        let view =
+-            frame.bob * frame.spin * horizon_client::camera::view_matrix(frame.yaw, frame.pitch);
++        let raw_view = horizon_client::camera::view_matrix(frame.yaw, frame.pitch);
++        let view = frame.bob * frame.spin * raw_view;
+         let focal = 1.0 / (frame.fov_degrees.to_radians() * 0.5).tan();
++        let hand_focal = 1.0 / (frame.hand_fov_degrees.to_radians() * 0.5).tan();
+         let camera = frame.camera.to_array();
+         let pose_valid = focal.is_finite()
+             && focal > 0.0
+@@ -2006,6 +2011,13 @@ impl TerrainProjection {
+                 far / (near - far),
+                 far * near / (near - far),
+             ),
++            crosshair_clip: terrain_view_rows(
++                raw_view.transpose().to_cols_array_2d(),
++                hand_focal,
++                aspect,
++                far / (near - far),
++                far * near / (near - far),
++            ),
+         }
+     }
+ 
+@@ -2026,7 +2038,6 @@ impl TerrainProjection {
  
  fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'static str)> {
      [
@@ -2260,7 +2348,7 @@ index 3df8b3662d..3d492e3e8f 100644
          (
              !frame.static_block_entities.is_empty(),
              1 << 5,
-@@ -2034,18 +2036,7 @@ fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'s
+@@ -2034,18 +2045,7 @@ fn unsupported_world_passes(frame: &Frame<'_>) -> impl Iterator<Item = (u32, &'s
          ),
          (frame.skin.is_some(), 1 << 16, "skinned entities"),
          (outline::exceeds_budget(frame), 1 << 23, "outline budget"),
@@ -2279,7 +2367,7 @@ index 3df8b3662d..3d492e3e8f 100644
          (
              !frame.world_primitives.is_empty(),
              1 << 12,
-@@ -3252,6 +3243,11 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+@@ -3252,6 +3252,11 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
              self.crumbling.upload(0)?;
              self.crumbling.upload(1)?;
          }
@@ -2291,7 +2379,7 @@ index 3df8b3662d..3d492e3e8f 100644
          let lightning_partial = !frame.title
              && if self.terrain.is_some() {
                  self.lightning.prepare(frame.lightning.bolts, frame.camera.to_array())
-@@ -4445,6 +4441,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+@@ -4445,6 +4450,9 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
                      {
                          let _span = Span::new([Stage::WorldEntitiesTv, Stage::WorldEntitiesDrc][index]);
                          draw.presenter.lightning.draw(terrain, world_rect, &projection.clip)?;
@@ -2301,7 +2389,7 @@ index 3df8b3662d..3d492e3e8f 100644
                      }
                      if !draw.frame.outline_after_terrain {
                          draw.presenter
-@@ -4486,11 +4485,15 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+@@ -4486,11 +4494,15 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
                      draw.presenter
                          .crumbling
                          .draw(draw.frame, projection, target, world_rect, hud, true)?;
@@ -2318,8 +2406,40 @@ index 3df8b3662d..3d492e3e8f 100644
                          draw.frame, projection, target, world_rect, rect[2],
                      )?;
                      let _span = Span::new([Stage::FirstPersonTv, Stage::FirstPersonDrc][index]);
+@@ -4520,6 +4532,31 @@ impl PresentationBackend for Gx2LoadingPresenter<'_> {
+                 world_target.composite();
+             }
+             gpu_boundary(GpuBoundary::CompositeDone);
++            if target == 0 && draw.presenter.screenshot_requested == Some(CafeScreenshotOutput::TvWorld) {
++                let _readback = Span::new(Stage::Screenshot);
++                draw.presenter.screenshot_requested = None;
++                let size = (width as usize)
++                    .checked_mul(height as usize)
++                    .and_then(|n| n.checked_mul(4));
++                draw.presenter.screenshot_result = Some(match size {
++                    Some(size) if width > 0 && height > 0 && size <= 1920 * 1080 * 4 => {
++                        let mut rgba = vec![0; size];
++                        if unsafe {
++                            horizon_loading_host_read_rgba(target, rgba.as_mut_ptr(), rgba.len())
++                        } == 0
++                        {
++                            Ok(CafeScreenshot {
++                                width,
++                                height,
++                                rgba,
++                            })
++                        } else {
++                            Err("GX2 TvWorld readback failed".into())
++                        }
++                    }
++                    _ => Err("unsupported Cafe screenshot dimensions".into()),
++                });
++            }
+             let Some(hud) = draw.presenter.hud.as_mut() else {
+                 draw.result = Err("GX2 HUD presenter is not prepared");
+                 return -1;
 diff --git a/wiiu/loading_host/lightning.c b/wiiu/loading_host/lightning.c
-index 504046ae64..b8b57c3f76 100644
+index 504046ae6460d824c3db4e3bd973092326293f9f..b8b57c3f76f389129f488ad0c154e9901acdac7b 100644
 --- a/wiiu/loading_host/lightning.c
 +++ b/wiiu/loading_host/lightning.c
 @@ -13,7 +13,7 @@
@@ -2406,7 +2526,7 @@ index 504046ae64..b8b57c3f76 100644
 +   return draw_quads(clouds, terrain, rect, clip_rows, false, fancy != 0);
 +}
 diff --git a/wiiu/loading_host/lightning.h b/wiiu/loading_host/lightning.h
-index 1fd1a220a9..52a37d0006 100644
+index 1fd1a220a93e20195d94efd5aa7ac819f91104fb..52a37d0006b0db2a13d5dc7322851523169e4a35 100644
 --- a/wiiu/loading_host/lightning.h
 +++ b/wiiu/loading_host/lightning.h
 @@ -16,3 +16,7 @@ int horizon_gx2_lightning_upload(HorizonGx2Lightning *lightning,
@@ -2418,7 +2538,7 @@ index 1fd1a220a9..52a37d0006 100644
 +int horizon_gx2_clouds_draw(HorizonGx2Lightning *clouds, HorizonGx2Terrain *terrain,
 +                            const uint32_t rect[4], const float clip_rows[4][4], uint32_t fancy);
 diff --git a/wiiu/loading_host/loading_host.c b/wiiu/loading_host/loading_host.c
-index f1c86953d1..2cbfca4098 100644
+index f1c86953d1d6bc968e4cefe12ac1db0bca110c9a..2cbfca4098f3e225e9c6518fcd05c09c21f3fbe9 100644
 --- a/wiiu/loading_host/loading_host.c
 +++ b/wiiu/loading_host/loading_host.c
 @@ -10,6 +10,7 @@
@@ -2469,7 +2589,7 @@ index f1c86953d1..2cbfca4098 100644
     return result;
  }
 diff --git a/wiiu/loading_host/outline.c b/wiiu/loading_host/outline.c
-index debb276bc3..5b24b32751 100644
+index debb276bc31e6a9b39cf798c2e797809f631abe3..5b24b3275188809504c90750f830a501d176a1b7 100644
 --- a/wiiu/loading_host/outline.c
 +++ b/wiiu/loading_host/outline.c
 @@ -24,9 +24,11 @@ _Static_assert(sizeof(OutlineVertex) == 28, "outline vertex ABI changed");
@@ -2548,7 +2668,7 @@ index debb276bc3..5b24b32751 100644
                            fog_color, fog_ranges, false);
  }
 diff --git a/wiiu/loading_host/outline.rs b/wiiu/loading_host/outline.rs
-index 92b58f507a..ff24eccf43 100644
+index 92b58f507a67b95867e62e006bd614a5c4fcd43d..c84870bca6f004bb8c796586b8b529954b7f1aaa 100644
 --- a/wiiu/loading_host/outline.rs
 +++ b/wiiu/loading_host/outline.rs
 @@ -21,6 +21,15 @@ unsafe extern "C" {
@@ -2576,7 +2696,7 @@ index 92b58f507a..ff24eccf43 100644
          &mut self,
          frame: &Frame<'_>,
          projection: &TerrainProjection,
-@@ -132,52 +141,93 @@ impl Outline {
+@@ -132,52 +141,123 @@ impl Outline {
          rect: [u32; 4],
          output_width: u32,
      ) -> Result<(), &'static str> {
@@ -2594,18 +2714,6 @@ index 92b58f507a..ff24eccf43 100644
 -                [width, height],
 -                raster_scale,
 -            );
--        }
--        let count = self.vertices.len() as u32;
--        if count == 0 {
--            return Ok(());
--        }
--        let native = match self.native {
--            Some(native) => native,
--            None => {
--                let mut resource = std::ptr::null_mut();
--                let capacity = 2 * geometry::MAX_EDGES * geometry::VERTICES_PER_EDGE;
--                if unsafe { horizon_gx2_outline_create(&mut resource, capacity as u32) } != 0 {
--                    return Err("could not allocate the GX2 debug crosshair");
 +        let (fog_color, fog_ranges) = fog_uniform(frame);
 +        let ensure_native = |slot: &mut Option<NonNull<c_void>>| -> Result<NonNull<c_void>, &'static str> {
 +            match *slot {
@@ -2619,26 +2727,9 @@ index 92b58f507a..ff24eccf43 100644
 +                    let native = NonNull::new(resource).ok_or("missing GX2 debug line buffer")?;
 +                    *slot = Some(native);
 +                    Ok(native)
-                 }
--                let native = NonNull::new(resource).ok_or("missing GX2 debug crosshair")?;
--                self.native = Some(native);
--                native
-             }
-         };
--        let (fog_color, fog_ranges) = fog_uniform(frame);
--        if unsafe {
--            horizon_gx2_outline_draw_on_top(
--                native.as_ptr(),
--                target,
--                rect.as_ptr(),
--                self.vertices.as_ptr(),
--                count,
--                fog_color.as_ptr(),
--                fog_ranges.as_ptr(),
--            )
--        } != 0
--        {
--            return Err("GX2 debug crosshair draw failed");
++                }
++            }
++        };
 +
 +        // Depth-tested world lines: fishing lines, mob leash ropes, F3+B hitboxes.
 +        if !frame.debug_lines.is_empty() {
@@ -2670,18 +2761,16 @@ index 92b58f507a..ff24eccf43 100644
 +                    return Err("GX2 debug lines draw failed");
 +                }
 +            }
-+        }
+         }
+-        let count = self.vertices.len() as u32;
+-        if count == 0 {
+-            return Ok(());
 +
-+        // Depth-disabled lines: debug_lines_on_top + F3 debug crosshair.
-+        if !frame.debug_lines_on_top.is_empty() || !frame.debug_crosshair.is_empty() {
++        // Depth-disabled world lines: debug_lines_on_top (with camera pose + fog).
++        if !frame.debug_lines_on_top.is_empty() {
 +            self.vertices.clear();
 +            let cap = geometry::MAX_EDGES * 2;
-+            for &line in frame
-+                .debug_lines_on_top
-+                .iter()
-+                .chain(frame.debug_crosshair.iter())
-+                .take(cap)
-+            {
++            for &line in frame.debug_lines_on_top.iter().take(cap) {
 +                geometry::append_camera_relative_line(
 +                    &mut self.vertices,
 +                    line,
@@ -2709,10 +2798,70 @@ index 92b58f507a..ff24eccf43 100644
 +                }
 +            }
          }
+-        let native = match self.native {
+-            Some(native) => native,
+-            None => {
+-                let mut resource = std::ptr::null_mut();
+-                let capacity = 2 * geometry::MAX_EDGES * geometry::VERTICES_PER_EDGE;
+-                if unsafe { horizon_gx2_outline_create(&mut resource, capacity as u32) } != 0 {
+-                    return Err("could not allocate the GX2 debug crosshair");
++
++        // F3 debug crosshair: hand projection without view bob/spin and without fog.
++        if !frame.debug_crosshair.is_empty() {
++            self.vertices.clear();
++            let cap = geometry::MAX_EDGES * 2;
++            for &line in frame.debug_crosshair.iter().take(cap) {
++                geometry::append_camera_relative_line(
++                    &mut self.vertices,
++                    line,
++                    |position| projection.crosshair_clip.transform(position),
++                    [width, height],
++                    raster_scale,
++                );
++            }
++            let count = self.vertices.len() as u32;
++            if count > 0 {
++                let native = ensure_native(&mut self.native)?;
++                let no_fog_color = [0.0f32; 4];
++                let no_fog_ranges = [1.0e9f32; 4];
++                if unsafe {
++                    horizon_gx2_outline_draw_on_top(
++                        native.as_ptr(),
++                        target,
++                        rect.as_ptr(),
++                        self.vertices.as_ptr(),
++                        count,
++                        no_fog_color.as_ptr(),
++                        no_fog_ranges.as_ptr(),
++                    )
++                } != 0
++                {
++                    return Err("GX2 debug crosshair draw failed");
+                 }
+-                let native = NonNull::new(resource).ok_or("missing GX2 debug crosshair")?;
+-                self.native = Some(native);
+-                native
+             }
+-        };
+-        let (fog_color, fog_ranges) = fog_uniform(frame);
+-        if unsafe {
+-            horizon_gx2_outline_draw_on_top(
+-                native.as_ptr(),
+-                target,
+-                rect.as_ptr(),
+-                self.vertices.as_ptr(),
+-                count,
+-                fog_color.as_ptr(),
+-                fog_ranges.as_ptr(),
+-            )
+-        } != 0
+-        {
+-            return Err("GX2 debug crosshair draw failed");
+         }
          Ok(())
      }
 diff --git a/wiiu/loading_host/world_scale.c b/wiiu/loading_host/world_scale.c
-index 22d28b60d2..337a847186 100644
+index 22d28b60d2b820a13d858cc132a798782d217c5f..337a847186348a011f833a12f7676a3756eb753b 100644
 --- a/wiiu/loading_host/world_scale.c
 +++ b/wiiu/loading_host/world_scale.c
 @@ -1040,6 +1040,8 @@ void horizon_gx2_world_scale_destroy(HorizonGx2WorldScale *scale)
@@ -2725,7 +2874,7 @@ index 22d28b60d2..337a847186 100644
        WorldTarget *output = &scale->outputs[i];
        if (output->depth.surface.image) GX2RDestroySurfaceEx(&output->depth.surface, depth_flags);
 diff --git a/wiiu/platform/src/aroma_launch.c b/wiiu/platform/src/aroma_launch.c
-index 22958a0d63..2a890af655 100644
+index 22958a0d63135ef51347c6a52a2090c9dd34eefe..2a890af6555886b0920c97233ce51349bf778b72 100644
 --- a/wiiu/platform/src/aroma_launch.c
 +++ b/wiiu/platform/src/aroma_launch.c
 @@ -256,7 +256,7 @@ int32_t horizon_wiiu_write_launch_ticket(const char *app_root,

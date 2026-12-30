@@ -14,7 +14,8 @@ ORIGINAL_JDK_TOOLS = {"tools/JfrSummary.java", "tests/java/JfrFixture.java"}
 # The prepared folder's files in one file (crates/horizon-core/src/prepared_files.rs): Mojang's data.
 PRIVATE_NAMES = {"horizon-data.bin", "horizon-resources.json", "level.dat", "level.dat_old",
                  "launcher_accounts.json", "accounts.json", "access_token", "refresh_token",
-                 "agent-token", "id_ed25519", "id_rsa", ".env"}
+                 "agent-token", "id_ed25519", "id_rsa", ".env",
+                 "encryptkeywith", "otp.bin", "keys.txt", "01_sigpatches.rpx"}
 PRIVATE_FOLDERS = {".local", "saves", "playerdata", "datagen", "decompiled", ".minecraft"}
 
 

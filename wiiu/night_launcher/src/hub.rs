@@ -23,7 +23,7 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "1.0.8";
+pub const LAUNCHER_VERSION: &str = "1.0.9";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_INDEX_URL: &str =
@@ -216,6 +216,18 @@ pub struct CatalogEngineEntry {
     pub changelog: Vec<String>,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
+    #[serde(default)]
+    pub title_id: String,
+    #[serde(default)]
+    pub install_format: String,
+    #[serde(default)]
+    pub max_codesize_hex: String,
+    #[serde(default)]
+    pub wup_zip_url: String,
+    #[serde(default)]
+    pub wup_zip_sha256: String,
+    #[serde(default)]
+    pub wup_zip_size_bytes: u64,
 }
 
 impl CatalogEngineEntry {
@@ -496,9 +508,9 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
-            release_tag: "v1.0.8".to_owned(),
+            release_tag: "v1.0.9".to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.8/MCHorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.9/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
             size_bytes: 0,
             changelog: Vec::new(),
@@ -532,6 +544,12 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                     shader_packs: false,
                     baked_native_mods: Vec::new(),
                 },
+                title_id: "00050000104D4301".to_owned(),
+                install_format: "wup".to_owned(),
+                max_codesize_hex: String::new(),
+                wup_zip_url: String::new(),
+                wup_zip_sha256: String::new(),
+                wup_zip_size_bytes: 0,
             },
             CatalogEngineEntry {
                 id: "26.3".to_owned(),
@@ -561,6 +579,12 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
                     shader_packs: false,
                     baked_native_mods: Vec::new(),
                 },
+                title_id: "00050000104D4302".to_owned(),
+                install_format: "wup".to_owned(),
+                max_codesize_hex: String::new(),
+                wup_zip_url: String::new(),
+                wup_zip_sha256: String::new(),
+                wup_zip_size_bytes: 0,
             },
         ],
     }
@@ -753,11 +777,87 @@ pub fn fetch_releases_catalog(app_root: &Path) -> Option<ReleasesCatalog> {
     .flatten()
 }
 
-/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` with live progress.
-/// Refreshes live `releases-v1.json` first so a stale cached/builtin SHA-256 never fails verification.
-pub fn download_engine_with_progress(
+#[cfg(target_os = "cafe")]
+unsafe extern "C" {
+    fn horizon_wup_install_title(
+        wup_sd_dir: *const std::ffi::c_char,
+        use_usb: i32,
+        expected_tid: u64,
+        progress_cb: Option<extern "C" fn(u64, u64)>,
+    ) -> i32;
+}
+
+static WUP_ACTIVE_PROGRESS: Mutex<Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>> =
+    Mutex::new(None);
+
+extern "C" fn wup_install_progress_cb(done: u64, total: u64) {
+    if let Ok(slot) = WUP_ACTIVE_PROGRESS.lock() {
+        if let Some(ref prog) = *slot {
+            if let Ok(mut g) = prog.lock() {
+                g.received = done;
+                g.total = total;
+                let pct = if total > 0 {
+                    (done.saturating_mul(100) / total).min(100)
+                } else {
+                    0
+                };
+                g.detail = format!("Installing WUP title ({pct}%)...");
+            }
+        }
+    }
+}
+
+fn sd_to_mcp_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix("/vol/external01/") {
+        format!("/vol/app_sd/{rest}")
+    } else if let Some(rest) = raw.strip_prefix("fs:/vol/external01/") {
+        format!("/vol/app_sd/{rest}")
+    } else if let Some(rest) = raw.strip_prefix("sd:/") {
+        format!("/vol/app_sd/{rest}")
+    } else {
+        raw.into_owned()
+    }
+}
+
+pub fn read_wup_target_usb(app_root: &Path, has_usb: bool) -> bool {
+    if !has_usb {
+        return false;
+    }
+    let p = app_root.join("private").join("wup-target.txt");
+    match fs::read_to_string(p) {
+        Ok(s) => !s.trim().eq_ignore_ascii_case("nand") && !s.trim().eq_ignore_ascii_case("mlc"),
+        Err(_) => true, // default to USB when USB is attached
+    }
+}
+
+pub fn write_wup_target_usb(app_root: &Path, use_usb: bool) {
+    let priv_dir = app_root.join("private");
+    let _ = fs::create_dir_all(&priv_dir);
+    let _ = fs::write(
+        priv_dir.join("wup-target.txt"),
+        if use_usb { "usb\n" } else { "nand\n" },
+    );
+}
+
+fn write_engine_manifest_atomic(dir: &Path, manifest: &EngineManifest) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create engine dir: {e}"))?;
+    let manifest_json =
+        serde_json::to_string_pretty(manifest).map_err(|e| format!("serialize manifest: {e}"))?;
+    let manifest_path = dir.join("engine.json");
+    let manifest_part = dir.join("engine.json.part");
+    fs::write(&manifest_part, manifest_json).map_err(|e| format!("write engine.json: {e}"))?;
+    let _ = fs::remove_file(&manifest_path);
+    fs::rename(&manifest_part, &manifest_path).map_err(|e| format!("rename engine.json: {e}"))?;
+    Ok(())
+}
+
+/// Downloads an engine from `releases-v1.json` (preferring WUP zip when available)
+/// and installs via `MCP_InstallTitleAsync` or RPX into `engines/<id>/`.
+pub fn download_engine_with_progress_target(
     app_root: &Path,
     entry: &CatalogEngineEntry,
+    use_usb: bool,
     progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
 ) -> Result<String, String> {
     if !valid_id(&entry.id) {
@@ -773,11 +873,152 @@ pub fn download_engine_with_progress(
     if !entry.abi_compatible() {
         return Err("Launcher Update Required".to_owned());
     }
+
+    let dir = app_root.join("engines").join(&entry.id);
+    let rpx_name = entry.effective_entrypoint();
+
+    if entry.install_format.eq_ignore_ascii_case("wup")
+        && !entry.wup_zip_url.is_empty()
+        && !entry.wup_zip_sha256.is_empty()
+    {
+        let stage_dir = app_root.join("cache").join("wup-stage").join(&entry.id);
+        let _ = fs::remove_dir_all(&stage_dir);
+        let extract_dir = stage_dir.join("wup");
+        fs::create_dir_all(&extract_dir).map_err(|e| format!("create wup stage dir: {e}"))?;
+        let zip_path = stage_dir.join("engine.wup.zip");
+        let (bytes, _sha) = download_verified_cafe_progress(
+            &entry.wup_zip_url,
+            &zip_path,
+            &entry.wup_zip_sha256,
+            entry.wup_zip_size_bytes,
+            progress.clone(),
+        )?;
+
+        if let Some(ref p) = progress {
+            if let Ok(mut g) = p.lock() {
+                g.detail = "Extracting WUP package...".to_owned();
+                g.received = 0;
+                g.total = 0;
+            }
+        }
+        {
+            let file = fs::File::open(&zip_path).map_err(|e| format!("open wup zip: {e}"))?;
+            let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read wup zip: {e}"))?;
+            for i in 0..archive.len() {
+                let mut zf = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
+                let Some(rel) = zf.enclosed_name().map(|p| p.to_path_buf()) else {
+                    continue;
+                };
+                if zf.is_dir() {
+                    let _ = fs::create_dir_all(extract_dir.join(&rel));
+                    continue;
+                }
+                let out_path = extract_dir.join(&rel);
+                if let Some(parent) = out_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let mut out_f =
+                    fs::File::create(&out_path).map_err(|e| format!("extract file: {e}"))?;
+                std::io::copy(&mut zf, &mut out_f).map_err(|e| format!("copy zip entry: {e}"))?;
+                let _ = out_f.sync_all();
+            }
+        }
+        let _ = fs::remove_file(&zip_path);
+
+        if let Some(ref p) = progress {
+            if let Ok(mut g) = p.lock() {
+                g.detail = if use_usb {
+                    "Installing WUP title to USB..."
+                } else {
+                    "Installing WUP title to NAND..."
+                }
+                .to_owned();
+            }
+            if let Ok(mut slot) = WUP_ACTIVE_PROGRESS.lock() {
+                *slot = Some(std::sync::Arc::clone(p));
+            }
+        }
+
+        let mcp_path = sd_to_mcp_path(&extract_dir);
+        let expected_tid = crate::engine_registry::parse_title_id(&entry.title_id).unwrap_or(0);
+        #[cfg(target_os = "cafe")]
+        let inst_rc = {
+            let c_path =
+                std::ffi::CString::new(mcp_path.as_str()).map_err(|_| "invalid mcp path".to_owned())?;
+            unsafe {
+                horizon_wup_install_title(
+                    c_path.as_ptr(),
+                    if use_usb { 1 } else { 0 },
+                    expected_tid,
+                    Some(wup_install_progress_cb),
+                )
+            }
+        };
+        #[cfg(not(target_os = "cafe"))]
+        let inst_rc: i32 = {
+            let _ = (mcp_path, expected_tid, use_usb);
+            wup_install_progress_cb(0, 0);
+            -1
+        };
+
+        if let Ok(mut slot) = WUP_ACTIVE_PROGRESS.lock() {
+            *slot = None;
+        }
+        let _ = fs::remove_dir_all(&stage_dir);
+
+        if inst_rc == -2 {
+            return Ok("SIGPATCHES_NEEDED".to_owned());
+        }
+        if inst_rc != 0 {
+            return Err(format!("WUP install failed (MCP rc=0x{:08x})", inst_rc as u32));
+        }
+
+        let manifest = EngineManifest {
+            contract_version: ENGINE_CONTRACT_VERSION,
+            launcher_abi_min: entry.launcher_abi_min,
+            launcher_abi_max: entry.launcher_abi_max,
+            id: entry.id.clone(),
+            engine_version: entry.engine_version.clone(),
+            release_tag: entry.release_tag.clone(),
+            display_name: entry.display_name.clone(),
+            channel: entry.channel.clone(),
+            minecraft_version: entry.minecraft_version.clone(),
+            protocol_version: entry.protocol_version,
+            data_version: entry.data_version,
+            horizon_commit: entry.horizon_commit.clone(),
+            resource_schema: entry.resource_schema,
+            archive_format: entry.archive_format.clone(),
+            entrypoint: rpx_name,
+            sha256: if entry.sha256.is_empty() {
+                None
+            } else {
+                Some(entry.sha256.clone())
+            },
+            resources_rel_path: Some(format!(".local/horizon-client/{}", entry.minecraft_version)),
+            oracles_url: entry.oracles_url.clone(),
+            oracles_sha256: entry.oracles_sha256.clone(),
+            changelog: entry.changelog.clone(),
+            capabilities: entry.capabilities.clone(),
+            title_id: entry.title_id.clone(),
+            install_format: "wup".to_owned(),
+            max_codesize_hex: entry.max_codesize_hex.clone(),
+            wup_zip_url: entry.wup_zip_url.clone(),
+            wup_zip_sha256: entry.wup_zip_sha256.clone(),
+            supports_content_mods: None,
+            supports_wasm_mods: None,
+        };
+        write_engine_manifest_atomic(&dir, &manifest)?;
+        let mb = bytes as f64 / (1024.0 * 1024.0);
+        let target_label = if use_usb { "USB" } else { "NAND" };
+        return Ok(format!(
+            "Installed {} WUP to {target_label} ({mb:.1} MB)",
+            entry.display_name
+        ));
+    }
+
     if entry.sha256.is_empty() {
         return Err("Missing expected SHA-256 for engine package".to_owned());
     }
-    let dir = app_root.join("engines").join(&entry.id);
-    let rpx_name = entry.effective_entrypoint();
     let dest = dir.join(&rpx_name);
     let (bytes, sha256) = download_verified_cafe_progress(
         &entry.download_url,
@@ -809,19 +1050,28 @@ pub fn download_engine_with_progress(
         oracles_sha256: entry.oracles_sha256.clone(),
         changelog: entry.changelog.clone(),
         capabilities: entry.capabilities.clone(),
+        title_id: entry.title_id.clone(),
+        install_format: entry.install_format.clone(),
+        max_codesize_hex: entry.max_codesize_hex.clone(),
+        wup_zip_url: entry.wup_zip_url.clone(),
+        wup_zip_sha256: entry.wup_zip_sha256.clone(),
         supports_content_mods: None,
         supports_wasm_mods: None,
     };
-    let manifest_json =
-        serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
-    let manifest_path = dir.join("engine.json");
-    let manifest_part = dir.join("engine.json.part");
-    fs::write(&manifest_part, manifest_json).map_err(|e| format!("write engine.json: {e}"))?;
-    let _ = fs::remove_file(&manifest_path);
-    fs::rename(&manifest_part, &manifest_path).map_err(|e| format!("rename engine.json: {e}"))?;
+    write_engine_manifest_atomic(&dir, &manifest)?;
 
     let mb = bytes as f64 / (1024.0 * 1024.0);
     Ok(format!("Installed {} ({mb:.1} MB)", entry.display_name))
+}
+
+/// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` with live progress.
+/// Refreshes live `releases-v1.json` first so a stale cached/builtin SHA-256 never fails verification.
+pub fn download_engine_with_progress(
+    app_root: &Path,
+    entry: &CatalogEngineEntry,
+    progress: Option<std::sync::Arc<std::sync::Mutex<ProgressState>>>,
+) -> Result<String, String> {
+    download_engine_with_progress_target(app_root, entry, false, progress)
 }
 
 /// Downloads an engine from `releases-v1.json` straight to `engines/<id>/` and writes `engine.json`.
@@ -832,6 +1082,52 @@ pub fn download_engine_from_catalog(
     let root = app_root.to_path_buf();
     let entry = entry.clone();
     with_large_stack(move || download_engine_with_progress(&root, &entry, None))?
+}
+
+pub const SIGPATCHES_PATH: &str =
+    "/vol/external01/wiiu/environments/aroma/modules/setup/01_sigpatches.rpx";
+pub const SIGPATCHES_URL: &str =
+    "https://github.com/marco-calautti/SigpatchesModuleWiiU/releases/download/1.2/01_sigpatches.rpx";
+pub const SIGPATCHES_SHA256: &str =
+    "41f9409f0c615cf3276e647bcad44a4723389388342f0e2b8994527651a38776";
+pub const SIGPATCHES_SIZE: u64 = 14409;
+
+pub fn sigpatches_installed() -> bool {
+    Path::new(SIGPATCHES_PATH).is_file()
+}
+
+pub fn download_sigpatches_progress(
+    progress: Option<Arc<Mutex<ProgressState>>>,
+) -> Result<String, String> {
+    let dest = Path::new(SIGPATCHES_PATH);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create Aroma setup dir: {e}"))?;
+    }
+    let tmp = dest.with_extension("rpx.tmp");
+    let _ = fs::remove_file(&tmp);
+    let (_bytes, _hash) = download_verified_cafe_progress(
+        SIGPATCHES_URL,
+        &tmp,
+        SIGPATCHES_SHA256,
+        SIGPATCHES_SIZE,
+        progress,
+    )?;
+    if let Ok(f) = fs::File::open(&tmp) {
+        let _ = f.sync_all();
+    }
+    // CafeOS FAT requires removing an existing target before rename.
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to install 01_sigpatches.rpx: {e}")
+    })?;
+    if let Ok(f) = fs::File::open(dest) {
+        let _ = f.sync_all();
+    }
+    Ok("REBOOT_FOR_SIGPATCHES".to_owned())
 }
 
 /// Single in-process self-update of `MCHorizonWiiU.wuhb`:

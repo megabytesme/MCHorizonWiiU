@@ -61,6 +61,16 @@ pub struct EngineManifest {
     pub changelog: Vec<String>,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
+    #[serde(default)]
+    pub title_id: String,
+    #[serde(default)]
+    pub install_format: String,
+    #[serde(default)]
+    pub max_codesize_hex: String,
+    #[serde(default)]
+    pub wup_zip_url: String,
+    #[serde(default)]
+    pub wup_zip_sha256: String,
     // Legacy flat fields accepted for backward compatibility with older manifests.
     #[serde(default, skip_serializing)]
     pub supports_content_mods: Option<bool>,
@@ -90,6 +100,39 @@ impl EngineManifest {
     pub fn supports_wasm_mods(&self) -> bool {
         self.supports_wasm_mods
             .unwrap_or(self.capabilities.wasm_mods)
+    }
+
+    pub fn is_wup(&self) -> bool {
+        self.install_format.eq_ignore_ascii_case("wup") || !self.title_id.is_empty()
+    }
+
+    pub fn parsed_title_id(&self) -> Option<u64> {
+        parse_title_id(&self.title_id)
+    }
+}
+
+pub fn parse_title_id(hex: &str) -> Option<u64> {
+    let trimmed = hex.trim().trim_start_matches("0x").trim_start_matches("0X").replace('-', "");
+    if trimmed.is_empty() || trimmed.len() > 16 {
+        return None;
+    }
+    u64::from_str_radix(&trimmed, 16).ok().filter(|&v| v != 0)
+}
+
+#[cfg(target_os = "cafe")]
+unsafe extern "C" {
+    fn horizon_wup_is_title_installed(tid: u64) -> i32;
+}
+
+pub fn is_wup_title_installed(tid: u64) -> bool {
+    #[cfg(target_os = "cafe")]
+    {
+        unsafe { horizon_wup_is_title_installed(tid) != 0 }
+    }
+    #[cfg(not(target_os = "cafe"))]
+    {
+        let _ = tid;
+        false
     }
 }
 
@@ -130,6 +173,7 @@ pub struct DiscoveredEngine {
     pub engine_bytes: u64,
     pub data_bytes: u64,
     pub has_engine: bool,
+    pub wup_installed: bool,
     pub has_data: bool,
     pub has_sounds: bool,
     pub abi_compatible: bool,
@@ -137,7 +181,7 @@ pub struct DiscoveredEngine {
 
 impl DiscoveredEngine {
     pub fn is_ready(&self) -> bool {
-        self.abi_compatible && self.has_engine && self.has_data
+        self.abi_compatible && (self.has_engine || self.wup_installed) && self.has_data
     }
 
     pub fn status_detail(&self) -> String {
@@ -268,6 +312,11 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
                 shader_packs: false,
                 baked_native_mods: Vec::new(),
             },
+            title_id: String::new(),
+            install_format: String::new(),
+            max_codesize_hex: String::new(),
+            wup_zip_url: String::new(),
+            wup_zip_sha256: String::new(),
             supports_content_mods: None,
             supports_wasm_mods: None,
         }
@@ -276,7 +325,11 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
     let abi_compatible = manifest.abi_compatible();
     let engine_rpx_path = dir_path.join(&manifest.entrypoint);
     let engine_bytes = file_size(&engine_rpx_path).unwrap_or(0);
-    let has_engine = engine_bytes > 0;
+    let wup_installed = manifest
+        .parsed_title_id()
+        .map(is_wup_title_installed)
+        .unwrap_or(false);
+    let has_engine = engine_bytes > 0 || wup_installed;
 
     let resources_dir = app_root.join(manifest.effective_resources_rel_path());
     let registries_bytes = file_size(&resources_dir.join("registries.json")).unwrap_or(0);
@@ -302,6 +355,7 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
         engine_bytes,
         data_bytes,
         has_engine,
+        wup_installed,
         has_data,
         has_sounds,
         abi_compatible,

@@ -58,6 +58,10 @@ unsafe extern "C" {
     fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
     fn horizon_wiiu_audio_claim();
     fn horizon_wiiu_audio_shutdown();
+    fn horizon_wiiu_reboot_console() -> i32;
+    fn horizon_wup_has_usb() -> i32;
+    fn horizon_wup_uninstall_title(tid: u64) -> i32;
+    fn horizon_wup_launch_title(tid: u64) -> i32;
     fn horizon_wiiu_aroma_unmount_current_bundle() -> i32;
     fn horizon_wiiu_aroma_launch_rpx(path: *const std::ffi::c_char) -> i32;
     fn horizon_wiiu_write_launch_ticket(
@@ -185,6 +189,7 @@ enum Page {
     AgentControl,
     Progress,
     UpdateModal,
+    SigpatchesModal,
     About,
 }
 
@@ -222,6 +227,10 @@ struct NightLauncherState {
     body_buf: String,
     scroll_y: i32,
     update_modal_dismissed: bool,
+    sigpatches_modal_dismissed: bool,
+    sigpatches_reboot_only: bool,
+    wup_has_usb: bool,
+    wup_target_usb: bool,
     mcp_service: Option<Service<NightMcpBackend>>,
 }
 
@@ -233,6 +242,8 @@ impl NightLauncherState {
         let online = Online::new(&base, provider);
         let media = mod_media::ModMediaManager::new(&base);
         let catalog_bg = Arc::new(Mutex::new(None));
+        let has_usb = unsafe { horizon_wup_has_usb() != 0 };
+        let wup_target_usb = hub::read_wup_target_usb(&base, has_usb);
         let mut state = Self {
             base: base.clone(),
             store,
@@ -259,6 +270,10 @@ impl NightLauncherState {
             body_buf: String::new(),
             scroll_y: 0,
             update_modal_dismissed: false,
+            sigpatches_modal_dismissed: false,
+            sigpatches_reboot_only: false,
+            wup_has_usb: has_usb,
+            wup_target_usb,
             mcp_service: None,
         };
         // Clean up any leftover staging artifacts from prior updates.
@@ -294,6 +309,11 @@ impl NightLauncherState {
         state.refresh_engines();
         state.refresh_worlds();
         state.refresh_precompile_status();
+        if !hub::sigpatches_installed() {
+            report("Horizon Night: 01_sigpatches.rpx missing -> prompting user");
+            state.sigpatches_reboot_only = false;
+            state.page = Page::SigpatchesModal;
+        }
         state
     }
 
@@ -417,12 +437,19 @@ impl NightLauncherState {
     }
 
     fn start_async_engine_download(&mut self, entry: hub::CatalogEngineEntry) {
+        let is_wup = entry.install_format.eq_ignore_ascii_case("wup")
+            && !entry.wup_zip_url.is_empty();
+        let total = if is_wup && entry.wup_zip_size_bytes > 0 {
+            entry.wup_zip_size_bytes
+        } else {
+            entry.size_bytes
+        };
         if let Ok(mut g) = self.progress.lock() {
             *g = hub::ProgressState {
                 active: true,
                 title: format!("Downloading {}", entry.display_name),
                 detail: "Connecting to GitHub Releases...".to_owned(),
-                total: entry.size_bytes,
+                total,
                 refresh_engines: true,
                 started_at: Some(std::time::Instant::now()),
                 ..Default::default()
@@ -430,19 +457,27 @@ impl NightLauncherState {
         }
         self.page = Page::Progress;
         let base = self.base.clone();
+        let use_usb = self.wup_target_usb && self.wup_has_usb;
         let prog = Arc::clone(&self.progress);
         let _ = std::thread::Builder::new()
             .name("night-dl-eng".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
                 hub::spread_worker_core(0);
-                let res = hub::download_engine_with_progress(&base, &entry, Some(Arc::clone(&prog)));
+                let res = hub::download_engine_with_progress_target(
+                    &base,
+                    &entry,
+                    use_usb,
+                    Some(Arc::clone(&prog)),
+                );
                 if let Ok(mut g) = prog.lock() {
                     g.active = false;
                     g.done = true;
                     match res {
                         Ok(msg) => {
-                            let _ = write_selected_engine(&base, &entry.id);
+                            if msg != "SIGPATCHES_NEEDED" {
+                                let _ = write_selected_engine(&base, &entry.id);
+                            }
                             g.result_message = Some(msg);
                         }
                         Err(e) => g.error = Some(e),
@@ -501,6 +536,36 @@ impl NightLauncherState {
             .spawn(move || {
                 hub::spread_worker_core(0);
                 let res = hub::download_game_sounds_with_progress(&base, &mc_ver, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => g.result_message = Some(msg),
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
+    fn start_async_sigpatches_install(&mut self) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: "Installing Aroma Sigpatches".to_owned(),
+                detail: "Downloading 01_sigpatches.rpx v1.2...".to_owned(),
+                total: hub::SIGPATCHES_SIZE,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
+            };
+        }
+        self.page = Page::Progress;
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-dl-sigp".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                hub::spread_worker_core(0);
+                let res = hub::download_sigpatches_progress(Some(Arc::clone(&prog)));
                 if let Ok(mut g) = prog.lock() {
                     g.active = false;
                     g.done = true;
@@ -689,7 +754,32 @@ impl NightLauncherState {
                 }
             });
             if let Some((msg, need_refresh)) = finished {
-                if let Some(rest) = msg.strip_prefix("APPLY_SELF_UPDATE:") {
+                if msg == "SIGPATCHES_NEEDED" {
+                    let installed = hub::sigpatches_installed();
+                    report(&format!(
+                        "Horizon Night: WUP install aborted (0/0 bytes) -> sigpatches modal (reboot_only={installed})"
+                    ));
+                    self.sigpatches_reboot_only = installed;
+                    self.sigpatches_modal_dismissed = false;
+                    self.scroll_y = 0;
+                    self.page = Page::SigpatchesModal;
+                } else if msg == "REBOOT_FOR_SIGPATCHES" {
+                    report("Horizon Night: 01_sigpatches.rpx verified & installed -> rebooting Wii U");
+                    self.media.shutdown();
+                    unsafe { horizon_wiiu_audio_shutdown() };
+                    let rc = unsafe { horizon_wiiu_reboot_console() };
+                    if rc != 0 {
+                        unsafe { horizon_wiiu_audio_claim() };
+                        self.status_note =
+                            "01_sigpatches.rpx installed! Please restart your Wii U manually."
+                                .to_owned();
+                    } else {
+                        self.status_note =
+                            "01_sigpatches.rpx installed! Restarting Wii U into Aroma..."
+                                .to_owned();
+                    }
+                    self.page = Page::Home;
+                } else if let Some(rest) = msg.strip_prefix("APPLY_SELF_UPDATE:") {
                     let mut parts = rest.splitn(2, ':');
                     let ver = parts.next().unwrap_or("new");
                     let mb = parts.next().unwrap_or("?");
@@ -778,6 +868,9 @@ impl NightLauncherState {
                         .join("engines")
                         .join(&entry.id)
                         .join(entry.effective_entrypoint());
+                    let wup_installed = engine_registry::parse_title_id(&entry.title_id)
+                        .map(engine_registry::is_wup_title_installed)
+                        .unwrap_or(false);
                     engines.push(DiscoveredEngine {
                         manifest: engine_registry::EngineManifest {
                             contract_version: engine_registry::ENGINE_CONTRACT_VERSION,
@@ -805,6 +898,11 @@ impl NightLauncherState {
                             oracles_sha256: entry.oracles_sha256.clone(),
                             changelog: entry.changelog.clone(),
                             capabilities: entry.capabilities.clone(),
+                            title_id: entry.title_id.clone(),
+                            install_format: entry.install_format.clone(),
+                            max_codesize_hex: entry.max_codesize_hex.clone(),
+                            wup_zip_url: entry.wup_zip_url.clone(),
+                            wup_zip_sha256: entry.wup_zip_sha256.clone(),
                             supports_content_mods: None,
                             supports_wasm_mods: None,
                         },
@@ -817,7 +915,8 @@ impl NightLauncherState {
                         resources_dir,
                         engine_bytes: 0,
                         data_bytes: 0,
-                        has_engine: false,
+                        has_engine: wup_installed,
+                        wup_installed,
                         has_data,
                         has_sounds,
                         abi_compatible: entry.abi_compatible(),
@@ -1104,7 +1203,14 @@ impl NightLauncherState {
                     };
                     push_row(&e.manifest.display_name, &detail, st);
                 }
-                if let Some(cat) = &self.catalog {
+                if self.wup_has_usb {
+                    let target = if self.wup_target_usb { "USB" } else { "NAND" };
+                    push_row(
+                        &format!("Install Target: {target}"),
+                        "Press [A] to toggle USB / NAND",
+                        ACTIVE,
+                    );
+                } else if let Some(cat) = &self.catalog {
                     let (label, detail) = if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION) {
                         let cl = cat.launcher.changelog.first().map(|s| hub::ascii_fold(s)).unwrap_or_else(|| "Tap [A] to Update Now".to_owned());
                         (format!("Update Horizon Night to v{}", cat.launcher.version), cl)
@@ -1115,7 +1221,15 @@ impl NightLauncherState {
                 } else {
                     push_row("Check for updates", "Fetch releases-v1.json", ACTIVE);
                 }
-                push_row("About Horizon Wii U", "Engine contract v1", ACTIVE);
+                if let Some(active) = self.active_engine().filter(|e| e.wup_installed) {
+                    push_row(
+                        &format!("Uninstall {} WUP", active.manifest.minecraft_version),
+                        "Removes title; keeps worlds/mods/assets on SD",
+                        ACTIVE,
+                    );
+                } else {
+                    push_row("About Horizon Wii U", "Engine contract v1", ACTIVE);
+                }
             }
             Page::Mods => {
                 let ver = self
@@ -1224,6 +1338,41 @@ impl NightLauncherState {
                     push_row("Back to Mods", "", ACTIVE);
                 } else {
                     self.page = Page::Mods;
+                }
+            }
+            Page::SigpatchesModal => {
+                out.modal = 1;
+                if self.sigpatches_reboot_only {
+                    out.title = Text::new("Reboot Required");
+                    out.description =
+                        Text::new("01_sigpatches.rpx is present but not active yet.");
+                    self.body_buf = "Aroma loads setup modules only at boot.\n\n\
+                        A full Wii U reboot is required before WUP engine titles can be installed.\n\n\
+                        Choose [A] Reboot Wii U Now to restart into Aroma cleanly."
+                        .to_owned();
+                    out.body = BodySlice::from_str(&self.body_buf);
+                    out.scroll_y = self.scroll_y;
+                    push_row("[A] Reboot Wii U Now", "Full restart into Aroma", SELECTED);
+                    push_row("[B] Cancel", "Continue to Night", ACTIVE);
+                } else {
+                    out.title = Text::new("Sigpatches Required");
+                    out.description =
+                        Text::new("Aroma signature patches are needed to install WUP engines.");
+                    self.body_buf = "Missing file:\n\
+                        sd:/wiiu/environments/aroma/modules/setup/01_sigpatches.rpx\n\n\
+                        Horizon Night can download 01_sigpatches.rpx (v1.2, 14 KB) over HTTPS, \
+                        verify its SHA-256 checksum, save it atomically to your SD card, and \
+                        perform a full reboot into Aroma.\n\n\
+                        Nothing is bundled in Horizon Night."
+                        .to_owned();
+                    out.body = BodySlice::from_str(&self.body_buf);
+                    out.scroll_y = self.scroll_y;
+                    push_row(
+                        "[A] Install & Reboot",
+                        "Download 01_sigpatches.rpx & restart",
+                        SELECTED,
+                    );
+                    push_row("[B] Cancel", "Continue without WUP installs", ACTIVE);
                 }
             }
             Page::UpdateModal => {
@@ -1433,7 +1582,13 @@ impl NightLauncherState {
             }
             OPEN_VERSIONS => {
                 self.refresh_engines();
-                self.page = Page::Versions;
+                if !hub::sigpatches_installed() && !self.sigpatches_modal_dismissed {
+                    self.sigpatches_reboot_only = false;
+                    self.scroll_y = 0;
+                    self.page = Page::SigpatchesModal;
+                } else {
+                    self.page = Page::Versions;
+                }
             }
             OPEN_MODS => {
                 self.page = Page::Mods;
@@ -1473,6 +1628,9 @@ impl NightLauncherState {
                 self.scroll_y = 0;
                 if self.page == Page::UpdateModal {
                     self.update_modal_dismissed = true;
+                }
+                if self.page == Page::SigpatchesModal {
+                    self.sigpatches_modal_dismissed = true;
                 }
                 self.page = match self.page {
                     Page::Worlds | Page::Servers => Page::Library,
@@ -1594,22 +1752,47 @@ impl NightLauncherState {
                         self.start_async_engine_download(ce);
                     }
                 } else if idx == shown {
-                    self.catalog = hub::fetch_releases_catalog(&self.base);
-                    if let Some(cat) = self.catalog.clone() {
-                        if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
-                            && !cat.launcher.download_url.is_empty()
-                        {
-                            self.start_async_launcher_update(cat.launcher);
-                            return;
-                        } else {
-                            self.refresh_engines();
-                            self.status_note = format!("Catalog refreshed (v{} up to date).", hub::LAUNCHER_VERSION);
-                        }
+                    if self.wup_has_usb {
+                        self.wup_target_usb = !self.wup_target_usb;
+                        hub::write_wup_target_usb(&self.base, self.wup_target_usb);
+                        let target = if self.wup_target_usb { "USB" } else { "NAND" };
+                        self.status_note = format!("WUP install target set to {target}.");
                     } else {
-                        self.status_note = "Offline: could not reach releases-v1.json.".to_owned();
+                        self.catalog = hub::fetch_releases_catalog(&self.base);
+                        if let Some(cat) = self.catalog.clone() {
+                            if engine_registry::is_newer_version(&cat.launcher.version, hub::LAUNCHER_VERSION)
+                                && !cat.launcher.download_url.is_empty()
+                            {
+                                self.start_async_launcher_update(cat.launcher);
+                                return;
+                            } else {
+                                self.refresh_engines();
+                                self.status_note = format!("Catalog refreshed (v{} up to date).", hub::LAUNCHER_VERSION);
+                            }
+                        } else {
+                            self.status_note = "Offline: could not reach releases-v1.json.".to_owned();
+                        }
+                        self.page = Page::Home;
                     }
-                    self.page = Page::Home;
                 } else {
+                    if let Some(active) = self.active_engine().cloned() {
+                        if active.wup_installed {
+                            if let Some(tid) = active.manifest.parsed_title_id() {
+                                let urc = unsafe { horizon_wup_uninstall_title(tid) };
+                                if urc == 0 {
+                                    self.status_note = format!(
+                                        "Uninstalled {} WUP title (worlds/mods/assets kept on SD).",
+                                        active.manifest.display_name
+                                    );
+                                    self.refresh_engines();
+                                } else {
+                                    self.status_note =
+                                        format!("WUP uninstall failed (rc=0x{:08x}).", urc as u32);
+                                }
+                                return;
+                            }
+                        }
+                    }
                     self.page = Page::About;
                 }
             }
@@ -1632,6 +1815,32 @@ impl NightLauncherState {
                         self.mods_page = (page + 1) % total_pages;
                     }
                 } else {
+                    self.page = Page::Home;
+                }
+            }
+            Page::SigpatchesModal => {
+                if idx == 0 {
+                    if self.sigpatches_reboot_only {
+                        report("Horizon Night: user confirmed Wii U reboot for sigpatches");
+                        self.media.shutdown();
+                        unsafe { horizon_wiiu_audio_shutdown() };
+                        let rc = unsafe { horizon_wiiu_reboot_console() };
+                        if rc != 0 {
+                            unsafe { horizon_wiiu_audio_claim() };
+                            self.status_note =
+                                "Please restart your Wii U manually to activate sigpatches."
+                                    .to_owned();
+                        } else {
+                            self.status_note = "Restarting Wii U into Aroma...".to_owned();
+                        }
+                        self.sigpatches_modal_dismissed = true;
+                        self.page = Page::Home;
+                    } else {
+                        self.sigpatches_modal_dismissed = true;
+                        self.start_async_sigpatches_install();
+                    }
+                } else {
+                    self.sigpatches_modal_dismissed = true;
                     self.page = Page::Home;
                 }
             }
@@ -1948,6 +2157,24 @@ impl NightLauncherState {
         // before Aroma chain-loads the engine RPX.
         self.media.shutdown();
         unsafe { horizon_wiiu_audio_shutdown() };
+        if engine.wup_installed {
+            if let Some(tid) = engine.manifest.parsed_title_id() {
+                report(&format!(
+                    "Horizon Night: launch step SYSLaunchTitle({tid:016x}) for {}",
+                    engine.manifest.display_name
+                ));
+                let rc = unsafe { horizon_wup_launch_title(tid) };
+                if rc == 0 {
+                    return AROMA_HANDOFF;
+                }
+                unsafe { horizon_wiiu_audio_claim() };
+                self.status_note = format!(
+                    "WUP launch failed (rc={rc}) for {}.",
+                    engine.manifest.display_name
+                );
+                return FAILED;
+            }
+        }
         report(&format!(
             "Horizon Night: launch step pre-launch cleanup done -> calling RL_LaunchHomebrew({})",
             engine.engine_rpx_rel
