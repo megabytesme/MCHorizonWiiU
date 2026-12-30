@@ -302,13 +302,17 @@ int32_t horizon_wup_uninstall_title(uint64_t tid) {
    return (int32_t)urc;
 }
 
+extern int32_t horizon_wiiu_aroma_unmount_current_bundle(void);
+
 int32_t horizon_wup_launch_title(uint64_t tid) {
    if (tid == 0) return -10;
-   OSReport("Horizon WUP: launching engine title %016llx via SYSLaunchTitle\n",
+   OSReport("Horizon WUP: launching engine title %016llx via _SYSLaunchTitleWithStdArgsInNoSplash\n",
             (unsigned long long)tid);
    horizon_wiiu_audio_shutdown();
    horizon_gx2_hud_set_gx2_active(0);
-   SYSLaunchTitle(tid);
+   int32_t um = horizon_wiiu_aroma_unmount_current_bundle();
+   OSReport("Horizon WUP: unmount bundle rc=%d\n", (int)um);
+   _SYSLaunchTitleWithStdArgsInNoSplash(tid, NULL);
    return 0;
 }
 

@@ -6,12 +6,12 @@
     "release_tag": "v1.0.9",
     "abi_version": 1,
     "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.9/MCHorizonWiiU.wuhb",
-    "sha256": "b349c2b7c056f40a2378eed577e532a97f06a9fcd370ab8903ac1e8633185fd5",
-    "size_bytes": 6384560,
+    "sha256": "d771f5eeae751df906813b48aa467eaed32e10a9a3294db5fc162e01239a43ec",
+    "size_bytes": 6384640,
     "changelog": [
       "Add opt-in missing-sigpatches modal with verified HTTPS download of 01_sigpatches.rpx v1.2 and clean OSLaunchTitlel full console reboot",
       "Add full in-app WUP engine install/uninstall (MCP_InstallTitleAsync with USB/NAND target + live progress, MCP_UninstallTitleAsync)",
-      "Detect installed WUP engine titles via MCP_GetTitleInfo and launch via launch-ticket.json + AXQuit() + SYSLaunchTitle(engine_tid)"
+      "Unmount current Aroma bundle and use _SYSLaunchTitleWithStdArgsInNoSplash when launching WUP engines from Horizon Night to prevent hbm panic"
     ]
   },
   "engines": [
@@ -36,15 +36,15 @@
       "size_bytes": 65788859,
       "install_format": "wup",
       "title_id": "00050000104D4301",
-      "max_codesize_hex": "0x0E000000",
+      "max_codesize_hex": "0x09000000",
       "wup_zip_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.5/horizon-engine-26.4.1-wup.zip",
-      "wup_zip_sha256": "cca96837888f7e0bcb52e775a8fa75eda47671138f67180ed2b43faa8f9dd114",
+      "wup_zip_sha256": "6bde326e5ba35d9380c473cf259181629968d6118fa7583d285b637c57a3253f",
       "wup_zip_size_bytes": 70754568,
       "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.5/horizon-oracles-26.4.1.zip",
       "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
       "changelog": [
         "Compile entire engine at opt-level = 3 (lto=fat, codegen-units=1, panic=abort) with upstream wasmparser intact and 19 RPL imports",
-        "Package as installable WUP engine title (00050000104D4301) with dynamic cos.xml max_codesize = 0x07C00000 (124 MiB)"
+        "Package as hidden installable WUP engine title (00050000104D4301, invisible_flag=1) with tightened cos.xml max_codesize = 0x09000000 (144 MiB)"
       ],
       "capabilities": {
         "content_mods": true,
@@ -74,15 +74,15 @@
       "size_bytes": 63324003,
       "install_format": "wup",
       "title_id": "00050000104D4302",
-      "max_codesize_hex": "0x0E000000",
+      "max_codesize_hex": "0x08C00000",
       "wup_zip_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.5/horizon-engine-26.3-wup.zip",
-      "wup_zip_sha256": "09cb37f50a8a14812e5c5d4b460c5bc2694f6de873c0aa464836838bf2446f39",
+      "wup_zip_sha256": "55a94e14d485a8b06d8bfdb4eaa620c12e78b2224a65cf6212cb9802d676de2b",
       "wup_zip_size_bytes": 68296968,
       "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.5/horizon-oracles-26.3.zip",
       "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
       "changelog": [
         "Compile entire engine at opt-level = 3 (lto=fat, codegen-units=1, panic=abort) with upstream wasmparser intact and 19 RPL imports",
-        "Package as installable WUP engine title (00050000104D4302) with dynamic cos.xml max_codesize = 0x07400000 (116 MiB)"
+        "Package as hidden installable WUP engine title (00050000104D4302, invisible_flag=1) with tightened cos.xml max_codesize = 0x08C00000 (140 MiB)"
       ],
       "capabilities": {
         "content_mods": true,

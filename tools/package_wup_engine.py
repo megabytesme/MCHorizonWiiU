@@ -41,8 +41,9 @@ DEFAULT_TITLE_IDS = {
 def compute_max_codesize(rpx_path: Path, code_heap_json: Path | None = None) -> tuple[int, dict]:
     """Return (max_codesize_bytes, metrics_dict).
 
-    Always use the full 224 MiB (0x0E000000) CafeOS ceiling so COS places
-    .text at 0x02000000 instead of high top-down virtual addresses above 0x0E000000.
+    CafeOS shifts .text top-down from 0x0E000000 by (0x0E000000 - max_codesize),
+    so max_codesize must be >= 0x02000000 + uncompressed_text + margin so .text
+    stays strictly below the 0x0E000000 IBAT limit (while maximizing free RAM).
     """
     if code_heap_json and code_heap_json.is_file():
         data = json.loads(code_heap_json.read_text(encoding="utf-8"))
@@ -50,17 +51,21 @@ def compute_max_codesize(rpx_path: Path, code_heap_json: Path | None = None) -> 
         reloc_bytes = int(data.get("stored_relocation_bytes", 0))
         if text_bytes > 0:
             raw = text_bytes + reloc_bytes + FOUR_MIB
-            if raw > MAX_CODESIZE_CEILING:
+            # Place .text at least 4 MiB below 0x0E000000 (IBAT limit).
+            min_for_ibat = 0x02000000 + text_bytes + FOUR_MIB
+            needed = max(raw, min_for_ibat)
+            rounded = ((needed + FOUR_MIB - 1) // FOUR_MIB) * FOUR_MIB
+            if rounded > MAX_CODESIZE_CEILING:
                 raise SystemExit(
-                    f"Required code heap 0x{raw:08X} exceeds ceiling 0x{MAX_CODESIZE_CEILING:08X}"
+                    f"Required code heap 0x{rounded:08X} exceeds ceiling 0x{MAX_CODESIZE_CEILING:08X}"
                 )
-            return MAX_CODESIZE_CEILING, {
+            return rounded, {
                 "uncompressed_text_bytes": text_bytes,
                 "relocation_bytes": reloc_bytes,
                 "safety_margin_bytes": FOUR_MIB,
                 "raw_total_bytes": raw,
-                "max_codesize_bytes": MAX_CODESIZE_CEILING,
-                "max_codesize_hex": f"{MAX_CODESIZE_CEILING:08X}",
+                "max_codesize_bytes": rounded,
+                "max_codesize_hex": f"{rounded:08X}",
             }
 
     # Direct big-endian ELF32/RPL section header parse fallback
@@ -294,7 +299,7 @@ def main() -> int:
   <mastering_date type="string" length="32"></mastering_date>
   <logo_type type="unsignedInt" length="4">0</logo_type>
   <app_launch_type type="hexBinary" length="4">00000000</app_launch_type>
-  <invisible_flag type="hexBinary" length="4">00000000</invisible_flag>
+  <invisible_flag type="hexBinary" length="4">00000001</invisible_flag>
   <no_managed_flag type="hexBinary" length="4">00000000</no_managed_flag>
   <no_event_log type="hexBinary" length="4">00000000</no_event_log>
   <no_icon_database type="hexBinary" length="4">00000000</no_icon_database>
