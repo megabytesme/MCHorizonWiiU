@@ -131,6 +131,7 @@ pub struct DiscoveredEngine {
     pub data_bytes: u64,
     pub has_engine: bool,
     pub has_data: bool,
+    pub has_sounds: bool,
     pub abi_compatible: bool,
 }
 
@@ -152,8 +153,10 @@ impl DiscoveredEngine {
             (true, false) => "Mods",
             _ => "Vanilla",
         };
-        if self.has_engine && self.has_data {
+        if self.has_engine && self.has_data && self.has_sounds {
             format!("Ready ({mb:.1} MB | {mods})")
+        } else if self.has_engine && self.has_data {
+            format!("Audio needed ({mb:.1} MB | {mods})")
         } else if self.has_engine {
             format!(
                 "Assets needed ({})",
@@ -285,6 +288,11 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
         0
     };
     let has_data = registries_bytes > 0;
+    let has_sounds = resources_dir
+        .join("assets")
+        .join("minecraft")
+        .join("sounds.json")
+        .is_file();
 
     Some(DiscoveredEngine {
         engine_rpx_rel: strip_sd_prefix(&engine_rpx_path),
@@ -295,6 +303,7 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
         data_bytes,
         has_engine,
         has_data,
+        has_sounds,
         abi_compatible,
     })
 }

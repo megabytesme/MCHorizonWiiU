@@ -11,10 +11,11 @@ use crate::engine_registry::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "1.0.7";
+pub const LAUNCHER_VERSION: &str = "1.0.8";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_INDEX_URL: &str =
@@ -392,10 +393,10 @@ pub fn http_agent() -> &'static ureq::Agent {
             .timeout_connect(Duration::from_secs(15))
             .timeout_read(Duration::from_secs(120))
             .max_idle_connections(16)
-            .max_idle_connections_per_host(4)
+            .max_idle_connections_per_host(8)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.3")
+            .user_agent("HorizonNight-WiiU/1.0.8")
             .build()
     })
 }
@@ -410,7 +411,7 @@ fn catalog_http_agent() -> &'static ureq::Agent {
             .max_idle_connections_per_host(2)
             .no_delay(true)
             .tls_config(cafe_tls_config())
-            .user_agent("HorizonNight-WiiU/1.0.3")
+            .user_agent("HorizonNight-WiiU/1.0.8")
             .build()
     })
 }
@@ -495,9 +496,9 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
-            release_tag: "v1.0.7".to_owned(),
+            release_tag: "v1.0.8".to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.7/MCHorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.8/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
             size_bytes: 0,
             changelog: Vec::new(),
@@ -983,7 +984,7 @@ pub fn prepare_assets_with_progress(
     let oracle_zip = resources_dir.join("horizon-oracles.zip");
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("[1/3] Downloading Minecraft {minecraft_version} parity data...");
+            g.detail = format!("[1/4] Downloading Minecraft {minecraft_version} parity data...");
             g.received = 0;
             g.total = 0;
         }
@@ -994,13 +995,13 @@ pub fn prepare_assets_with_progress(
         &resources_dir,
         |name| name != "registries.json",
         progress.as_ref(),
-        "[1/3] Extracting parity data",
+        "[1/4] Extracting parity data",
     )?;
 
     // Phase 2: Fetch Mojang official manifest & stream client.jar
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("[2/3] Fetching Mojang manifest for {minecraft_version}...");
+            g.detail = format!("[2/4] Fetching Mojang manifest for {minecraft_version}...");
             g.received = 0;
             g.total = 0;
         }
@@ -1043,7 +1044,7 @@ pub fn prepare_assets_with_progress(
 
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("[2/3] Downloading Minecraft {minecraft_version} assets...");
+            g.detail = format!("[2/4] Downloading Minecraft {minecraft_version} assets...");
             g.total = client_size;
             g.received = 0;
         }
@@ -1058,7 +1059,7 @@ pub fn prepare_assets_with_progress(
     let pano_overrides = download_panorama_overrides(&resources_dir, progress.as_ref());
     if let Some(p) = &progress {
         if let Ok(mut g) = p.lock() {
-            g.detail = format!("[3/3] Packing horizon-data.bin for {minecraft_version}...");
+            g.detail = format!("[3/4] Packing horizon-data.bin for {minecraft_version}...");
             g.received = 0;
             g.total = 0;
             g.speed_bps = 0;
@@ -1100,8 +1101,305 @@ pub fn prepare_assets_with_progress(
     let _ = fs::remove_file(&jar_path);
     let _ = fs::remove_file(&oracle_zip);
 
+    // Phase 4: Download Minecraft game sounds & music from Mojang CDN.
+    download_game_sounds_with_progress(app_root, minecraft_version, progress.clone())?;
+
     Ok(format!(
-        "Minecraft {minecraft_version} assets ready ({count} entries packed)!"
+        "Minecraft {minecraft_version} assets & audio ready ({count} entries packed)!"
+    ))
+}
+
+/// Ensures `.local/horizon-client/<ver>/asset-index.json` exists, fetching it from Mojang
+/// if it wasn't already extracted from `horizon-oracles-<ver>.zip`.
+fn ensure_asset_index(resources_dir: &Path, minecraft_version: &str) -> Result<PathBuf, String> {
+    let idx_path = resources_dir.join("asset-index.json");
+    if idx_path.is_file() {
+        return Ok(idx_path);
+    }
+    let agent = http_agent();
+    let manifest_text = agent
+        .get(MOJANG_MANIFEST_URL)
+        .call()
+        .map_err(|e| format!("Mojang manifest fetch failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Mojang manifest read failed: {e}"))?;
+    let manifest_json: serde_json::Value =
+        serde_json::from_str(&manifest_text).map_err(|e| format!("parse manifest: {e}"))?;
+    let ver_url = manifest_json
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(minecraft_version))
+        })
+        .and_then(|v| v.get("url").and_then(|s| s.as_str()))
+        .ok_or_else(|| format!("Minecraft {minecraft_version} not found in Mojang manifest"))?;
+
+    let ver_text = agent
+        .get(ver_url)
+        .call()
+        .map_err(|e| format!("version json fetch failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("version json read failed: {e}"))?;
+    let ver_json: serde_json::Value =
+        serde_json::from_str(&ver_text).map_err(|e| format!("parse version json: {e}"))?;
+    let idx_url = ver_json
+        .pointer("/assetIndex/url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing assetIndex.url".to_owned())?;
+    let idx_text = agent
+        .get(idx_url)
+        .call()
+        .map_err(|e| format!("asset index fetch failed: {e}"))?
+        .into_string()
+        .map_err(|e| format!("asset index read failed: {e}"))?;
+    fs::create_dir_all(resources_dir).map_err(|e| format!("mkdir resources: {e}"))?;
+    let part = resources_dir.join("asset-index.json.part");
+    fs::write(&part, &idx_text).map_err(|e| format!("write asset-index.json: {e}"))?;
+    let _ = fs::remove_file(&idx_path);
+    fs::rename(&part, &idx_path).map_err(|e| format!("rename asset-index.json: {e}"))?;
+    Ok(idx_path)
+}
+
+/// Downloads Minecraft sound effects and music (`minecraft/sounds/*` + `minecraft/sounds.json`)
+/// from Mojang's CDN into `.local/horizon-client/<ver>/assets/minecraft/...`.
+///
+/// - Resumable: skips any `.ogg` already on disk with matching byte size.
+/// - Parallel: runs 6 concurrent keep-alive HTTPS workers spread across Core 0 & Core 2.
+/// - Atomic readiness gate: writes `assets/minecraft/sounds.json` LAST only after all `.ogg`
+///   files are present, matching Horizon's `sounds_present()` check.
+pub fn download_game_sounds_with_progress(
+    app_root: &Path,
+    minecraft_version: &str,
+    progress: Option<Arc<Mutex<ProgressState>>>,
+) -> Result<String, String> {
+    if !valid_id(minecraft_version) {
+        return Err("invalid minecraft version".to_owned());
+    }
+    let resources_dir = app_root
+        .join(".local")
+        .join("horizon-client")
+        .join(minecraft_version);
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!("Reading sound index for {minecraft_version}...");
+            g.received = 0;
+            g.total = 0;
+            g.speed_bps = 0;
+        }
+    }
+    let idx_path = ensure_asset_index(&resources_dir, minecraft_version)?;
+    let idx_text =
+        fs::read_to_string(&idx_path).map_err(|e| format!("read asset-index.json: {e}"))?;
+    let idx_json: serde_json::Value =
+        serde_json::from_str(&idx_text).map_err(|e| format!("parse asset-index.json: {e}"))?;
+    let objects = idx_json
+        .get("objects")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "asset-index.json missing objects map".to_owned())?;
+
+    let assets_dir = resources_dir.join("assets");
+    let mut pending_jobs: Vec<(String, String, u64)> = Vec::new();
+    let mut sounds_json_entry: Option<(String, u64)> = None;
+    let mut total_sound_files = 0usize;
+    let mut already_present = 0usize;
+
+    for (key, val) in objects {
+        let Some(hash) = val.get("hash").and_then(|h| h.as_str()) else {
+            continue;
+        };
+        if hash.len() < 4 {
+            continue;
+        }
+        let size = val.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+        if key == "minecraft/sounds.json" {
+            sounds_json_entry = Some((hash.to_owned(), size));
+            total_sound_files += 1;
+        } else if key.starts_with("minecraft/sounds/") {
+            total_sound_files += 1;
+            let dest = assets_dir.join(key);
+            let exists_ok = fs::metadata(&dest)
+                .map(|m| m.is_file() && ((size == 0 && m.len() > 0) || m.len() == size))
+                .unwrap_or(false);
+            if exists_ok {
+                already_present += 1;
+            } else {
+                pending_jobs.push((key.clone(), hash.to_owned(), size));
+            }
+        }
+    }
+
+    if total_sound_files == 0 {
+        return Err(format!(
+            "No sound entries found in asset-index.json for {minecraft_version}"
+        ));
+    }
+
+    crate::report(&format!(
+        "Horizon Night: audio download {minecraft_version}: total={total_sound_files} cached={already_present} pending={}",
+        pending_jobs.len()
+    ));
+
+    let started = Instant::now();
+    if let Some(p) = &progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!(
+                "Downloading audio ({already_present}/{total_sound_files})..."
+            );
+            g.received = already_present as u64;
+            g.total = total_sound_files as u64;
+            g.speed_bps = 0;
+        }
+    }
+
+    let done_count = Arc::new(AtomicUsize::new(already_present));
+    let failed_count = Arc::new(AtomicUsize::new(0));
+    let downloaded_bytes = Arc::new(Mutex::new(0u64));
+
+    if !pending_jobs.is_empty() {
+        let jobs = Arc::new(pending_jobs);
+        let next_idx = Arc::new(AtomicUsize::new(0));
+        let created_dirs = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+        let last_report_ms = Arc::new(AtomicUsize::new(0));
+        let workers = jobs.len().min(6);
+        let mut handles = Vec::with_capacity(workers);
+
+        for worker_idx in 0..workers {
+            let jobs = Arc::clone(&jobs);
+            let next_idx = Arc::clone(&next_idx);
+            let created_dirs = Arc::clone(&created_dirs);
+            let done_count = Arc::clone(&done_count);
+            let failed_count = Arc::clone(&failed_count);
+            let downloaded_bytes = Arc::clone(&downloaded_bytes);
+            let last_report_ms = Arc::clone(&last_report_ms);
+            let assets_root = assets_dir.clone();
+            let prog = progress.clone();
+
+            if let Ok(h) = std::thread::Builder::new()
+                .name(format!("night-snd-{worker_idx}"))
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    spread_worker_core(worker_idx as u32);
+                    let agent = http_agent();
+                    let mut buf = Vec::with_capacity(64 * 1024);
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some((rel, hash, expected_size)) = jobs.get(idx) else {
+                            break;
+                        };
+                        let url = format!(
+                            "https://resources.download.minecraft.net/{}/{hash}",
+                            &hash[..2]
+                        );
+                        let dest = assets_root.join(rel);
+                        if let Some(parent) = dest.parent() {
+                            let need_mkdir = created_dirs
+                                .lock()
+                                .map(|mut s| s.insert(parent.to_path_buf()))
+                                .unwrap_or(true);
+                            if need_mkdir {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                        }
+
+                        let mut ok = false;
+                        for attempt in 0..3 {
+                            buf.clear();
+                            let fetch_ok = match agent.get(&url).call() {
+                                Ok(resp) => resp.into_reader().read_to_end(&mut buf).is_ok(),
+                                Err(_) => false,
+                            };
+                            if fetch_ok
+                                && (*expected_size == 0 || buf.len() as u64 == *expected_size)
+                                && !buf.is_empty()
+                            {
+                                if fs::write(&dest, &buf).is_ok() {
+                                    if let Ok(mut b) = downloaded_bytes.lock() {
+                                        *b += buf.len() as u64;
+                                    }
+                                    ok = true;
+                                    break;
+                                }
+                                let _ = fs::remove_file(&dest);
+                            }
+                            if attempt < 2 {
+                                std::thread::sleep(Duration::from_millis(150));
+                            }
+                        }
+
+                        if ok {
+                            let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
+                            let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+                            let elapsed_usize = elapsed_ms.min(usize::MAX as u64) as usize;
+                            let prev_ms = last_report_ms.load(Ordering::Relaxed);
+                            if done == total_sound_files
+                                || elapsed_usize.saturating_sub(prev_ms) >= 250
+                            {
+                                last_report_ms.store(elapsed_usize, Ordering::Relaxed);
+                                let dl_bytes = downloaded_bytes.lock().map(|b| *b).unwrap_or(0);
+                                let bps = dl_bytes.saturating_mul(1000) / elapsed_ms;
+                                let dl_mb = dl_bytes as f64 / (1024.0 * 1024.0);
+                                if let Some(p) = &prog {
+                                    if let Ok(mut g) = p.lock() {
+                                        g.detail = format!(
+                                            "Downloading audio ({done}/{total_sound_files} | {dl_mb:.1} MB)..."
+                                        );
+                                        g.received = done as u64;
+                                        g.total = total_sound_files as u64;
+                                        g.speed_bps = bps;
+                                    }
+                                }
+                            }
+                        } else {
+                            failed_count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+            {
+                handles.push(h);
+            }
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+
+    let failed = failed_count.load(Ordering::Relaxed);
+    if failed > 0 {
+        return Err(format!(
+            "Audio download incomplete ({failed} file(s) failed); press [A] to resume."
+        ));
+    }
+
+    // Write `assets/minecraft/sounds.json` LAST as the atomic readiness gate.
+    if let Some((hash, size)) = sounds_json_entry {
+        let dest = assets_dir.join("minecraft").join("sounds.json");
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let url = format!(
+            "https://resources.download.minecraft.net/{}/{hash}",
+            &hash[..2]
+        );
+        if let Some(p) = &progress {
+            if let Ok(mut g) = p.lock() {
+                g.detail = "Finalizing sounds.json...".to_owned();
+            }
+        }
+        let (bytes, _) = download_verified_cafe_progress(&url, &dest, "", size, None)?;
+        if let Ok(mut b) = downloaded_bytes.lock() {
+            *b += bytes;
+        }
+        done_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let total_mb = downloaded_bytes.lock().map(|b| *b).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+    let secs = started.elapsed().as_secs();
+    crate::report(&format!(
+        "Horizon Night: audio ready for {minecraft_version} ({total_sound_files} files, {total_mb:.1} MB downloaded in {secs}s)"
+    ));
+    Ok(format!(
+        "Minecraft {minecraft_version} audio ready ({total_sound_files} files)!"
     ))
 }
 

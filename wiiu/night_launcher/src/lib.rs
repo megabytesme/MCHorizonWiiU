@@ -481,6 +481,37 @@ impl NightLauncherState {
             });
     }
 
+    fn start_async_sound_download(&mut self, mc_ver: String) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Downloading Minecraft {mc_ver} Audio"),
+                detail: "Reading sound index...".to_owned(),
+                refresh_engines: true,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-sounds".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                hub::spread_worker_core(0);
+                let res = hub::download_game_sounds_with_progress(&base, &mc_ver, Some(Arc::clone(&prog)));
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    match res {
+                        Ok(msg) => g.result_message = Some(msg),
+                        Err(e) => g.error = Some(e),
+                    }
+                }
+            });
+    }
+
     fn start_async_launcher_update(&mut self, release: hub::LauncherRelease) {
         if let Ok(mut g) = self.progress.lock() {
             *g = hub::ProgressState {
@@ -737,6 +768,11 @@ impl NightLauncherState {
                     let resources_rel = format!(".local/horizon-client/{}", entry.minecraft_version);
                     let resources_dir = self.base.join(&resources_rel);
                     let has_data = resources_dir.join("registries.json").is_file();
+                    let has_sounds = resources_dir
+                        .join("assets")
+                        .join("minecraft")
+                        .join("sounds.json")
+                        .is_file();
                     let engine_rpx_path = self
                         .base
                         .join("engines")
@@ -783,6 +819,7 @@ impl NightLauncherState {
                         data_bytes: 0,
                         has_engine: false,
                         has_data,
+                        has_sounds,
                         abi_compatible: entry.abi_compatible(),
                     });
                 }
@@ -801,11 +838,12 @@ impl NightLauncherState {
         ));
         for (i, e) in self.engines.iter().enumerate() {
             report(&format!(
-                "Horizon Night:   [{i}] id={} ver={} rpx={} data={} abi_ok={}",
+                "Horizon Night:   [{i}] id={} ver={} rpx={} data={} sounds={} abi_ok={}",
                 e.manifest.id,
                 e.manifest.minecraft_version,
                 e.has_engine,
                 e.has_data,
+                e.has_sounds,
                 e.abi_compatible
             ));
         }
@@ -912,7 +950,8 @@ impl NightLauncherState {
         out.profile = Text::new(&prof_name);
 
         if let Some(engine) = self.active_engine() {
-            let ready_to_play = engine.is_ready() && self.mods_need_precompile == 0;
+            let ready_to_play =
+                engine.is_ready() && engine.has_sounds && self.mods_need_precompile == 0;
             out.ready = u8::from(ready_to_play);
             out.engine_pill = Text::new(&format!("< {} >", engine.manifest.display_name));
             let cta = if !engine.abi_compatible {
@@ -921,6 +960,8 @@ impl NightLauncherState {
                 "[A] Download Engine"
             } else if !engine.has_data {
                 "[A] Prepare Assets"
+            } else if !engine.has_sounds {
+                "[A] Download Audio"
             } else if self.mods_need_precompile > 0 {
                 "[A] Compile Mods"
             } else {
@@ -1800,6 +1841,10 @@ impl NightLauncherState {
         }
         if !engine.has_data {
             self.start_async_asset_prepare(engine.manifest.minecraft_version);
+            return;
+        }
+        if !engine.has_sounds {
+            self.start_async_sound_download(engine.manifest.minecraft_version);
             return;
         }
         if self.mods_need_precompile > 0 {

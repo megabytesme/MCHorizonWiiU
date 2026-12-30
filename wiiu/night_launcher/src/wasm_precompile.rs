@@ -65,6 +65,8 @@ fn build_pulley32be_engine() -> Result<Engine, String> {
     config.shared_memory(false);
     config.cranelift_opt_level(OptLevel::None);
     config.compiler_inlining(Inlining::No);
+    config.debug_info(false);
+    config.generate_address_map(false);
     config
         .target("pulley32be")
         .map_err(|e| format!("target pulley32be: {e}"))?;

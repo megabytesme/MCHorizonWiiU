@@ -1,82 +1,83 @@
 {
-    "schema_version": 1,
-    "platform": "wiiu",
-    "launcher": {
-        "version": "1.0.7",
-        "release_tag": "v1.0.7",
-        "abi_version": 1,
-        "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.7/MCHorizonWiiU.wuhb",
-        "sha256": "0c657299027f4188b888a7b70c2e1ced7274b6e266efeb4b9a4475de204fcd9f",
-        "size_bytes": 6126208,
-        "changelog": [
-            "Parallelize pulley32be WASM mod compilation across all 3 Wii U Espresso cores (Core 0, Core 2, and Core 1 low-priority) via scoped 2 MiB work-stealing workers + Inlining::No",
-            "Add real-time per-function compilation progress (done / total funcs | 3 cores | m:ss) with animated progress bar and spinner on Page::Progress"
-        ]
-    },
-    "engines": [
-        {
-            "id": "26.4.1",
-            "engine_version": "1.0.3",
-            "release_tag": "engine-26.4.1-v1.0.3",
-            "display_name": "Minecraft 26.4.1 Engine v1.0.3",
-            "channel": "latest",
-            "default": true,
-            "minecraft_version": "26.4.1",
-            "protocol_version": 779,
-            "data_version": 5141,
-            "horizon_commit": "02ad9d395e",
-            "launcher_abi_min": 1,
-            "launcher_abi_max": 1,
-            "resource_schema": 7,
-            "archive_format": "hzdata-v2",
-            "entrypoint": "horizon-engine-26.4.1.rpx",
-            "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-engine-26.4.1.rpx",
-            "sha256": "468ac589004df9bbe63785dbe70de65894bfe3d2812b5bcfaeac79199dab2898",
-            "size_bytes": 42588116,
-            "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-oracles-26.4.1.zip",
-            "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
-            "changelog": [
-                "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
-                "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
-            ],
-            "capabilities": {
-                "content_mods": true,
-                "wasm_mods": true,
-                "shader_packs": false,
-                "baked_native_mods": []
-            }
-        },
-        {
-            "id": "26.3",
-            "engine_version": "1.0.3",
-            "release_tag": "engine-26.3-v1.0.3",
-            "display_name": "Minecraft 26.3 Engine v1.0.3",
-            "channel": "legacy-mods",
-            "default": false,
-            "minecraft_version": "26.3",
-            "protocol_version": 777,
-            "data_version": 5023,
-            "horizon_commit": "c666da0ce8",
-            "launcher_abi_min": 1,
-            "launcher_abi_max": 1,
-            "resource_schema": 7,
-            "archive_format": "hzdata-v2",
-            "entrypoint": "horizon-engine-26.3.rpx",
-            "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-engine-26.3.rpx",
-            "sha256": "0873b7e80649b833f5274a0841abdc9bc4197cd23bfed60eba64509da1313519",
-            "size_bytes": 40894610,
-            "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-oracles-26.3.zip",
-            "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
-            "changelog": [
-                "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
-                "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
-            ],
-            "capabilities": {
-                "content_mods": true,
-                "wasm_mods": true,
-                "shader_packs": false,
-                "baked_native_mods": []
-            }
-        }
+  "schema_version": 1,
+  "platform": "wiiu",
+  "launcher": {
+    "version": "1.0.8",
+    "release_tag": "v1.0.8",
+    "abi_version": 1,
+    "download_url": "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.8/MCHorizonWiiU.wuhb",
+    "sha256": "c13945329b6c8e5c14cb6fb68bdda29bce708ffefec0bbf902ec8b6d2b72deee",
+    "size_bytes": 6360992,
+    "changelog": [
+      "Compile Cranelift/Wasmtime at opt-level 3 + strip debug_info/address_map for faster on-device WASM mod compilation",
+      "Download Minecraft game sounds & music (assets/minecraft/sounds/* + sounds.json) during asset prep and via [A] Download Audio",
+      "Resumable 6-worker parallel audio downloader across Wii U cores with live progress"
     ]
+  },
+  "engines": [
+    {
+      "id": "26.4.1",
+      "engine_version": "1.0.3",
+      "release_tag": "engine-26.4.1-v1.0.3",
+      "display_name": "Minecraft 26.4.1 Engine v1.0.3",
+      "channel": "latest",
+      "default": true,
+      "minecraft_version": "26.4.1",
+      "protocol_version": 779,
+      "data_version": 5141,
+      "horizon_commit": "02ad9d395e",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.4.1.rpx",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-engine-26.4.1.rpx",
+      "sha256": "468ac589004df9bbe63785dbe70de65894bfe3d2812b5bcfaeac79199dab2898",
+      "size_bytes": 42588116,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-oracles-26.4.1.zip",
+      "oracles_sha256": "59621194acfe49f2d3f8c7d852960a4866e6c54fa335368d108b40bd81c3a2dc",
+      "changelog": [
+        "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
+        "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+      ],
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    },
+    {
+      "id": "26.3",
+      "engine_version": "1.0.3",
+      "release_tag": "engine-26.3-v1.0.3",
+      "display_name": "Minecraft 26.3 Engine v1.0.3",
+      "channel": "legacy-mods",
+      "default": false,
+      "minecraft_version": "26.3",
+      "protocol_version": 777,
+      "data_version": 5023,
+      "horizon_commit": "c666da0ce8",
+      "launcher_abi_min": 1,
+      "launcher_abi_max": 1,
+      "resource_schema": 7,
+      "archive_format": "hzdata-v2",
+      "entrypoint": "horizon-engine-26.3.rpx",
+      "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-engine-26.3.rpx",
+      "sha256": "0873b7e80649b833f5274a0841abdc9bc4197cd23bfed60eba64509da1313519",
+      "size_bytes": 40894610,
+      "oracles_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-oracles-26.3.zip",
+      "oracles_sha256": "7c94a2565337ecb7278e9f46dd97b0712dddda2a673765f071a09ff90874561b",
+      "changelog": [
+        "Integrate SVOX PicoTTS (en-GB, Apache-2.0) offline narrator on Core 0/2 with 2.5 MiB MEM2 pool and <3ms interrupt flush",
+        "Guard GX2DrawDone on ProcUI foreground release and exit transitions"
+      ],
+      "capabilities": {
+        "content_mods": true,
+        "wasm_mods": true,
+        "shader_packs": false,
+        "baked_native_mods": []
+      }
+    }
+  ]
 }
