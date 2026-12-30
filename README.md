@@ -19,8 +19,8 @@ Horizon Night downloads engines and parity oracles automatically in-app, or you 
 
 | Engine | Channel | Release | Direct RPX |
 | --- | --- | --- | --- |
-| **Minecraft 26.4.1** | `latest` | [`engine-26.4.1-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.4.1-v1.0.0) | [`horizon-engine-26.4.1.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.0/horizon-engine-26.4.1.rpx) |
-| **Minecraft 26.3 (Mod Ecosystem)** | `legacy-mods` | [`engine-26.3-v1.0.0`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.3-v1.0.0) | [`horizon-engine-26.3.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.0/horizon-engine-26.3.rpx) |
+| **Minecraft 26.4.1 Engine v1.0.3** | `latest` | [`engine-26.4.1-v1.0.3`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.4.1-v1.0.3) | [`horizon-engine-26.4.1.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.4.1-v1.0.3/horizon-engine-26.4.1.rpx) |
+| **Minecraft 26.3 Engine v1.0.3** | `legacy-mods` | [`engine-26.3-v1.0.3`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/tag/engine-26.3-v1.0.3) | [`horizon-engine-26.3.rpx`](https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/engine-26.3-v1.0.3/horizon-engine-26.3.rpx) |
 
 ---
 
@@ -54,7 +54,7 @@ sd:/wiiu/apps/HorizonWiiU/
 ```
 
 ### Key Features
-- **Version-Centric Home Dock (TV + GamePad):** Use `[ZL]` / `[ZR]` to switch engines on the Home pill (`Minecraft 26.4.1 [Latest]` by default, or `Minecraft 26.3 [Mod Ecosystem]`), press `[Y]` or tap the pill to open the Engine Picker/Downloader, and press `[A]` for the contextual action (`Download Engine` -> `Prepare Assets` -> `PLAY`).
+- **Version-Centric Home Dock (TV + GamePad):** Use `[ZL]` / `[ZR]` to switch engines on the Home pill (`Minecraft 26.4.1 Engine v1.0.3` by default, or `Minecraft 26.3 Engine v1.0.3`), press `[Y]` or tap the pill to open the Engine Picker/Downloader, and press `[A]` for the contextual action (`Download Engine` -> `Prepare Assets` -> `PLAY`).
 - **In-App Engine & Launcher Downloads:** Fetches `catalog/releases-v1.json` on startup (with graceful offline fallback) and downloads engine `.rpx` files or `HorizonWiiU.wuhb` updates over HTTPS with SHA-256 verification and CafeOS-safe unlink-before-rename.
 - **Night-Precompiled `pulley32be` WASM Mods:** `HorizonWiiU.wuhb` precompiles `.hmod` `mod.wasm` modules to `cache/pulley32be/<sha256>.cwasm` before chain-loading, keeping Cranelift out of the game engine `.rpx`s so `horizon-engine-26.3.rpx` and `horizon-engine-26.4.1.rpx` run sandboxed WASM mods inside the physical `WUP-N-HASP` code-heap budget (`19` RPL imports).
 - **On-Device Streaming `HZDATA v2` Asset Preparer & Mod Browser:** Prepare Minecraft assets directly on-console from Mojang's CDN (with a bounded `<= 64 MiB` working RAM window, or import PC-prepared `horizon-data.bin`) and browse/install compatible mods from `horizon-rust/horizon-mods`.

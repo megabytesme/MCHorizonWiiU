@@ -67,22 +67,22 @@ impl<const N: usize> Text<N> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct LocalRow {
-    pub label: Text<46>,
-    pub detail: Text<64>,
+    pub label: Text<96>,
+    pub detail: Text<96>,
     pub state: u8,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct LocalMenu {
-    pub title: Text<30>,
-    pub description: Text<100>,
-    pub profile: Text<28>,
-    pub play_detail: Text<52>,
-    pub play_cta: Text<24>,
-    pub engine_pill: Text<36>,
-    pub worlds_summary: Text<32>,
-    pub mods_summary: Text<32>,
+    pub title: Text<96>,
+    pub description: Text<160>,
+    pub profile: Text<64>,
+    pub play_detail: Text<96>,
+    pub play_cta: Text<64>,
+    pub engine_pill: Text<64>,
+    pub worlds_summary: Text<64>,
+    pub mods_summary: Text<64>,
     pub rows: [LocalRow; ROWS],
     pub count: u8,
     pub mode: u8,

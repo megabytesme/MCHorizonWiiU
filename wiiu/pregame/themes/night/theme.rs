@@ -142,6 +142,71 @@ impl Font {
     fn right(self, canvas: &mut Canvas<'_>, [x, y]: [f32; 2], px: f32, color: Color, text: &str) {
         self.draw(canvas, [x - self.advance(text, px), y], px, color, text);
     }
+
+    fn draw_ellipsized(
+        self,
+        canvas: &mut Canvas<'_>,
+        position: [f32; 2],
+        px: f32,
+        color: Color,
+        text: &str,
+        max_px: f32,
+    ) {
+        let mut buf = [0u8; 256];
+        let fitted = fit_or_ellipsize(text, self, px, max_px, &mut buf);
+        self.draw(canvas, position, px, color, fitted);
+    }
+
+    fn right_ellipsized(
+        self,
+        canvas: &mut Canvas<'_>,
+        [x, y]: [f32; 2],
+        px: f32,
+        color: Color,
+        text: &str,
+        max_px: f32,
+    ) {
+        let mut buf = [0u8; 256];
+        let fitted = fit_or_ellipsize(text, self, px, max_px, &mut buf);
+        self.right(canvas, [x, y], px, color, fitted);
+    }
+}
+
+fn fit_or_ellipsize<'a>(
+    text: &'a str,
+    font: Font,
+    px: f32,
+    max_px: f32,
+    buf: &'a mut [u8],
+) -> &'a str {
+    if max_px <= 0.0 || text.is_empty() {
+        return "";
+    }
+    if font.advance(text, px) <= max_px {
+        return text;
+    }
+    const ELLIPSIS: &str = "...";
+    let ellipsis_w = font.advance(ELLIPSIS, px);
+    if ellipsis_w >= max_px || buf.len() < ELLIPSIS.len() {
+        return "";
+    }
+    let avail_w = max_px - ellipsis_w;
+    let max_copy = buf.len() - ELLIPSIS.len();
+    let mut best = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_copy {
+            break;
+        }
+        if font.advance(&text[..next], px) <= avail_w {
+            best = next;
+        } else {
+            break;
+        }
+    }
+    buf[..best].copy_from_slice(&text.as_bytes()[..best]);
+    buf[best..best + ELLIPSIS.len()].copy_from_slice(ELLIPSIS.as_bytes());
+    core::str::from_utf8(&buf[..best + ELLIPSIS.len()]).unwrap_or(ELLIPSIS)
 }
 
 fn char_to_glyph_slot(character: char) -> usize {
@@ -212,17 +277,17 @@ impl Layout {
             Page::Home if view.local.is_some() && index == 0 => {
                 // Engine Version Pill immediately to the left of [A] PLAY on Home dock.
                 if self.display == Display::Tv {
-                    Rect::new(self.inset, 294.0, 354.0, 76.0)
+                    Rect::new(self.inset, 294.0, 400.0, 76.0)
                 } else {
-                    Rect::new(self.inset, 215.0, 440.0, 76.0)
+                    Rect::new(self.inset, 215.0, 560.0, 76.0)
                 }
             }
             Page::Home if view.local.is_some() && index == 1 => {
                 // Primary contextual CTA ([A] PLAY / Download Engine / Prepare Assets) right of Pill.
                 if self.display == Display::Tv {
-                    Rect::new(self.inset + 370.0, 294.0, 290.0, 76.0)
+                    Rect::new(self.inset + 414.0, 294.0, 248.0, 76.0)
                 } else {
-                    Rect::new(self.inset + 456.0, 215.0, 320.0, 76.0)
+                    Rect::new(self.inset + 580.0, 215.0, 340.0, 76.0)
                 }
             }
             Page::Home if view.local.is_some() => {
@@ -387,6 +452,8 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout, media: MediaOverl
     };
     let max_text_w = if detail_shot {
         (layout.width() - 344.0).max(320.0)
+    } else if view.page == Page::Home && layout.display == Display::Tv {
+        (layout.home_rows().x - x - 20.0).max(320.0)
     } else {
         layout.width()
     };
@@ -471,13 +538,15 @@ fn button(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool) {
         23.0
     };
     let max_w = (rect.w - offset - 18.0).max(40.0);
-    let px = (max_w / Font::Ui.advance(row.label, 1.0).max(1.0)).min(31.0);
-    Font::Ui.draw(
+    let fitted_px = (max_w / Font::Ui.advance(row.label, 1.0).max(1.0)).min(31.0);
+    let draw_px = fitted_px.max(16.0);
+    Font::Ui.draw_ellipsized(
         canvas,
-        [rect.x + offset, rect.y + rect.h / 2.0 + px * 0.32],
-        px,
+        [rect.x + offset, rect.y + rect.h / 2.0 + draw_px * 0.32],
+        draw_px,
         if enabled { INK } else { MUTED },
         row.label,
+        max_w,
     );
 }
 
@@ -527,15 +596,18 @@ fn list_row(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool, ic
     } else {
         0.0
     };
-    let detail_width = Font::Mono.advance(row.detail, 21.0).min(rect.w * 0.57);
+    let detail_width = Font::Mono.advance(row.detail, 21.0).min(rect.w * 0.48);
     let label_width = (rect.w - detail_width - 72.0 - icon_indent).max(80.0);
-    let label_size = (label_width / Font::Ui.advance(row.label, 1.0).max(1.0)).min(29.0);
-    Font::Ui.draw(
+    let label_size = (label_width / Font::Ui.advance(row.label, 1.0).max(1.0))
+        .min(29.0)
+        .max(16.0);
+    Font::Ui.draw_ellipsized(
         canvas,
         [rect.x + 17.0 + icon_indent, baseline],
         label_size,
         label,
         row.label,
+        label_width,
     );
 
     let detail_right = if selected {
@@ -543,12 +615,16 @@ fn list_row(canvas: &mut Canvas<'_>, rect: Rect, row: Row<'_>, focused: bool, ic
     } else {
         rect.x + rect.w - 17.0
     };
-    Font::Mono.right(
+    let detail_size = (detail_width / Font::Mono.advance(row.detail, 1.0).max(1.0))
+        .min(21.0)
+        .max(13.0);
+    Font::Mono.right_ellipsized(
         canvas,
         [detail_right, baseline - 2.0],
-        (detail_width / Font::Mono.advance(row.detail, 1.0).max(1.0)).clamp(1.0, 21.0),
+        detail_size,
         SOFT,
         row.detail,
+        detail_width,
     );
     if selected {
         // An ink-colored check identifies the saved selection even when
@@ -696,8 +772,29 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
             let modal = Rect::new(140.0, 84.0, 1000.0, 540.0);
             rounded(canvas, Rect::new(modal.x - 3.0, modal.y - 3.0, modal.w + 6.0, modal.h + 6.0), 22.0, FOCUS);
             rounded(canvas, modal, 20.0, PLATE);
-            Font::Display.draw(canvas, [modal.x + 28.0, modal.y + 62.0], 42.0, INK, local.title.as_str());
-            Font::Ui.draw(canvas, [modal.x + 28.0, modal.y + 98.0], 22.0, SOFT, local.description.as_str());
+            let modal_text_w = modal.w - 56.0;
+            let modal_title_px = (modal_text_w / Font::Display.advance(local.title.as_str(), 1.0).max(1.0))
+                .min(42.0)
+                .max(20.0);
+            Font::Display.draw_ellipsized(
+                canvas,
+                [modal.x + 28.0, modal.y + 62.0],
+                modal_title_px,
+                INK,
+                local.title.as_str(),
+                modal_text_w,
+            );
+            let modal_desc_px = (modal_text_w / Font::Ui.advance(local.description.as_str(), 1.0).max(1.0))
+                .min(22.0)
+                .max(14.0);
+            Font::Ui.draw_ellipsized(
+                canvas,
+                [modal.x + 28.0, modal.y + 98.0],
+                modal_desc_px,
+                SOFT,
+                local.description.as_str(),
+                modal_text_w,
+            );
             canvas.solid(Rect::new(modal.x + 24.0, modal.y + 114.0, modal.w - 48.0, 1.0), RULE);
 
             let body_box = Rect::new(modal.x + 24.0, modal.y + 126.0, modal.w - 48.0, 304.0);

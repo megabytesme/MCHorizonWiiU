@@ -245,7 +245,7 @@ fn inspect_engine_dir(app_root: &Path, dir_name: &str, dir_path: &Path) -> Optio
             id: dir_name.to_owned(),
             engine_version: default_engine_version(),
             release_tag: String::new(),
-            display_name: format!("Minecraft {dir_name}"),
+            display_name: format!("Minecraft {dir_name} Engine v{}", default_engine_version()),
             channel: "latest".to_owned(),
             minecraft_version: dir_name.to_owned(),
             protocol_version: 0,

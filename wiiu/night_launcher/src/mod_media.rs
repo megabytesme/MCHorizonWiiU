@@ -106,6 +106,7 @@ impl CacheInner {
 pub struct ModMediaManager {
     cache: Arc<Mutex<CacheInner>>,
     tx: Option<Sender<MediaRequest>>,
+    worker: Option<std::thread::JoinHandle<()>>,
     // Track what is currently uploaded to the 4 GX2 atlas slots so we only patch on change.
     uploaded_icons: [Option<String>; 3],
     uploaded_shot: Option<String>,
@@ -117,7 +118,7 @@ impl ModMediaManager {
         let cache_dir = app_root.join("cache").join("mod_media");
         let (tx, rx) = mpsc::channel::<MediaRequest>();
         let worker_cache = cache.clone();
-        let spawn_ok = std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("night-media".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
@@ -136,13 +137,24 @@ impl ModMediaManager {
                     }
                 }
             })
-            .is_ok();
+            .ok();
 
+        let has_worker = worker.is_some();
         Self {
             cache,
-            tx: spawn_ok.then_some(tx),
+            tx: has_worker.then_some(tx),
+            worker,
             uploaded_icons: [None, None, None],
             uploaded_shot: None,
+        }
+    }
+
+    /// Signals the background `night-media` thread to exit by closing its channel
+    /// and waits for it to terminate cleanly so CafeOS logs no active-thread warning.
+    pub fn shutdown(&mut self) {
+        self.tx.take();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
         }
     }
 

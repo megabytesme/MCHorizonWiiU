@@ -256,6 +256,10 @@ impl NightLauncherState {
             mcp_service: None,
         };
         // Clean up any leftover staging artifacts from prior updates.
+        report(&format!(
+            "Horizon Night startup version: v{}",
+            hub::LAUNCHER_VERSION
+        ));
         let _ = fs::remove_file(state.base.join("MCHorizonWiiU.part"));
         let _ = fs::remove_file(state.base.join("cache").join("updater.rpx"));
         // Stage bundled SVOX PicoTTS en-GB lingware from /vol/content/tts/en-GB/ to SD if missing/mismatched.
@@ -785,10 +789,7 @@ impl NightLauncherState {
 
         if let Some(engine) = self.active_engine() {
             out.ready = u8::from(engine.is_ready());
-            out.engine_pill = Text::new(&format!(
-                "< Minecraft {} >",
-                engine.manifest.minecraft_version
-            ));
+            out.engine_pill = Text::new(&format!("< {} >", engine.manifest.display_name));
             let cta = if !engine.abi_compatible {
                 "Update Launcher"
             } else if !engine.has_engine {
@@ -876,8 +877,8 @@ impl NightLauncherState {
                         };
                         if let Some(ce) = update_note {
                             out.description = Text::new(&format!(
-                                "Update available: {} (v{} -> v{}) - Open Versions to update",
-                                engine.manifest.display_name, engine.manifest.engine_version, ce.engine_version
+                                "Update Minecraft {} Engine (v{} -> v{}) - Open Versions to update",
+                                engine.manifest.minecraft_version, engine.manifest.engine_version, ce.engine_version
                             ));
                         } else {
                             out.description = Text::new(&format!(
@@ -1075,8 +1076,8 @@ impl NightLauncherState {
                                     && engine_registry::is_newer_version(&ce.engine_version, &e.manifest.engine_version)
                             }) {
                                 body.push_str(&format!(
-                                    "{} Engine: v{} -> v{}\n",
-                                    e.manifest.display_name, e.manifest.engine_version, ce.engine_version
+                                    "Minecraft {} Engine: v{} -> v{}\n",
+                                    e.manifest.minecraft_version, e.manifest.engine_version, ce.engine_version
                                 ));
                                 for line in &ce.changelog {
                                     body.push_str(&format!("* {}\n", hub::ascii_fold(line)));
@@ -1242,6 +1243,7 @@ impl NightLauncherState {
             }
             if command == SHUTDOWN {
                 self.online.shutdown();
+                self.media.shutdown();
                 return;
             }
             if self.online.command(command, index, input) {
@@ -1353,6 +1355,7 @@ impl NightLauncherState {
             }
             SHUTDOWN => {
                 self.online.shutdown();
+                self.media.shutdown();
             }
             _ => {}
         }
