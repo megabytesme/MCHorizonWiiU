@@ -213,6 +213,7 @@ struct NightLauncherState {
     media: mod_media::ModMediaManager,
     progress: Arc<Mutex<hub::ProgressState>>,
     selected_engine: usize,
+    mods_need_precompile: usize,
     worlds: Vec<String>,
     selected_world: Option<String>,
     page: Page,
@@ -249,6 +250,7 @@ impl NightLauncherState {
             media,
             progress: Arc::new(Mutex::new(hub::ProgressState::default())),
             selected_engine: 0,
+            mods_need_precompile: 0,
             worlds: Vec::new(),
             selected_world: None,
             page: Page::Home,
@@ -291,6 +293,7 @@ impl NightLauncherState {
             });
         state.refresh_engines();
         state.refresh_worlds();
+        state.refresh_precompile_status();
         state
     }
 
@@ -520,6 +523,65 @@ impl NightLauncherState {
             });
     }
 
+    fn refresh_precompile_status(&mut self) {
+        self.mods_need_precompile = if let Some(e) = self.active_engine() {
+            if e.is_ready() {
+                wasm_precompile::count_uncached_engine_mods(&self.base, &e.manifest.id)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+    }
+
+    fn start_async_mod_precompile(&mut self, engine_id: String, count: usize) {
+        if let Ok(mut g) = self.progress.lock() {
+            *g = hub::ProgressState {
+                active: true,
+                title: format!("Compiling {count} Mod(s) for Wii U"),
+                detail: "Preparing pulley32be WASM cache (one-time per mod)...".to_owned(),
+                received: 0,
+                total: count as u64,
+                speed_bps: 0,
+                done: false,
+                error: None,
+                result_message: None,
+                refresh_engines: true,
+            };
+        }
+        self.page = Page::Progress;
+        let base = self.base.clone();
+        let prog = Arc::clone(&self.progress);
+        let _ = std::thread::Builder::new()
+            .name("night-precompile".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                hub::spread_worker_core(0);
+                let rep = wasm_precompile::precompile_engine_mods_with_progress(
+                    &base,
+                    &engine_id,
+                    Some(Arc::clone(&prog)),
+                );
+                if let Ok(mut g) = prog.lock() {
+                    g.active = false;
+                    g.done = true;
+                    if rep.errors.is_empty() {
+                        g.result_message = Some(format!(
+                            "Compiled {} mod(s) ({} cached). Press [A] PLAY!",
+                            rep.compiled, rep.cached
+                        ));
+                    } else {
+                        g.result_message = Some(format!(
+                            "Compiled {} mod(s) with {} warning(s). Press [A] PLAY!",
+                            rep.compiled,
+                            rep.errors.len()
+                        ));
+                    }
+                }
+            });
+    }
+
     fn start_async_mod_install(&mut self, engine_id: String, entry: hub::CatalogModEntry) {
         if let Ok(mut g) = self.progress.lock() {
             *g = hub::ProgressState {
@@ -664,8 +726,10 @@ impl NightLauncherState {
                     self.status_note = msg;
                     if need_refresh {
                         self.refresh_engines();
+                        self.refresh_precompile_status();
                         self.page = Page::Home;
                     } else {
+                        self.refresh_precompile_status();
                         self.start_async_mods_fetch();
                         self.page = Page::Mods;
                     }
@@ -858,7 +922,8 @@ impl NightLauncherState {
         out.profile = Text::new(&prof_name);
 
         if let Some(engine) = self.active_engine() {
-            out.ready = u8::from(engine.is_ready());
+            let ready_to_play = engine.is_ready() && self.mods_need_precompile == 0;
+            out.ready = u8::from(ready_to_play);
             out.engine_pill = Text::new(&format!("< {} >", engine.manifest.display_name));
             let cta = if !engine.abi_compatible {
                 "Update Launcher"
@@ -866,6 +931,8 @@ impl NightLauncherState {
                 "[A] Download Engine"
             } else if !engine.has_data {
                 "[A] Prepare Assets"
+            } else if self.mods_need_precompile > 0 {
+                "[A] Compile Mods"
             } else {
                 "[A] PLAY"
             };
@@ -1352,6 +1419,7 @@ impl NightLauncherState {
                         let _ = write_selected_engine(&self.base, &e.manifest.id);
                         self.status_note = format!("Selected {}.", e.manifest.display_name);
                     }
+                    self.refresh_precompile_status();
                 }
             }
             CYCLE_ENGINE_NEXT => {
@@ -1361,6 +1429,7 @@ impl NightLauncherState {
                         let _ = write_selected_engine(&self.base, &e.manifest.id);
                         self.status_note = format!("Selected {}.", e.manifest.display_name);
                     }
+                    self.refresh_precompile_status();
                 }
             }
             HOME_CTA => {
@@ -1487,6 +1556,7 @@ impl NightLauncherState {
                     } else if chosen.has_engine {
                         self.selected_engine = idx;
                         let _ = write_selected_engine(&self.base, &chosen.manifest.id);
+                        self.refresh_precompile_status();
                         self.status_note = format!("Selected {}.", chosen.manifest.display_name);
                         self.page = Page::Home;
                     } else if let Some(ce) = cat_entry {
@@ -1673,6 +1743,7 @@ impl NightLauncherState {
                     }
                 }
                 self.status_note = format!("Removed {mod_name}.");
+                self.refresh_precompile_status();
                 report(&format!("Horizon Night: uninstalled mod {mod_id} from {engine_id}"));
             }
             Err(e) => {
@@ -1739,6 +1810,10 @@ impl NightLauncherState {
         }
         if !engine.has_data {
             self.start_async_asset_prepare(engine.manifest.minecraft_version);
+            return;
+        }
+        if self.mods_need_precompile > 0 {
+            self.start_async_mod_precompile(engine.manifest.id, self.mods_need_precompile);
             return;
         }
     }

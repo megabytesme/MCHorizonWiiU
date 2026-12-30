@@ -6,11 +6,14 @@
 //! and `horizon-wasm-std.wasm`, precompiling any new or changed `.wasm` module
 //! into `<app_root>/cache/pulley32be/<sha256>.cwasm`.
 
+use crate::hub::ProgressState;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use wasmtime::{Config, Engine};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use wasmtime::{Config, Engine, OptLevel};
 
 #[cfg(target_os = "cafe")]
 mod cafe_wasmtime_tls {
@@ -49,6 +52,7 @@ fn build_pulley32be_engine() -> Result<Engine, String> {
     const CAFE_HOST_HEADROOM_BYTES: usize = 128 * 1024;
     let mut config = Config::new();
     config.shared_memory(false);
+    config.cranelift_opt_level(OptLevel::None);
     config
         .target("pulley32be")
         .map_err(|e| format!("target pulley32be: {e}"))?;
@@ -82,20 +86,50 @@ fn precompile_one(
     engine: &Engine,
     cache_dir: &Path,
     label: &str,
+    digest: &str,
     wasm_bytes: &[u8],
+    idx: usize,
+    total_uncached: usize,
+    progress: Option<&Arc<Mutex<ProgressState>>>,
     report: &mut PrecompileReport,
 ) {
-    report.scanned += 1;
-    let digest = format!("{:x}", Sha256::digest(wasm_bytes));
     let dest = cache_dir.join(format!("{digest}.cwasm"));
-    if fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        report.cached += 1;
-        return;
+    let kb = (wasm_bytes.len() / 1024).max(1);
+    crate::report(&format!(
+        "Horizon Night pulley32be [{}/{}]: compiling {} ({} KB wasm)...",
+        idx + 1,
+        total_uncached,
+        label,
+        kb
+    ));
+    if let Some(p) = progress {
+        if let Ok(mut g) = p.lock() {
+            g.detail = format!(
+                "[{}/{}] Compiling {} ({} KB)...",
+                idx + 1,
+                total_uncached,
+                label,
+                kb
+            );
+            g.received = idx as u64;
+            g.total = total_uncached as u64;
+            g.speed_bps = 0;
+        }
     }
+    let started = Instant::now();
     match engine.precompile_module(wasm_bytes) {
         Ok(cwasm) => match atomic_write_cafe(&dest, &cwasm) {
             Ok(()) => {
                 report.compiled += 1;
+                let secs = started.elapsed().as_secs_f32();
+                crate::report(&format!(
+                    "Horizon Night pulley32be [{}/{}]: compiled {} -> {} KB .cwasm in {:.1}s",
+                    idx + 1,
+                    total_uncached,
+                    label,
+                    cwasm.len() / 1024,
+                    secs
+                ));
             }
             Err(e) => {
                 report
@@ -107,6 +141,12 @@ fn precompile_one(
             report
                 .errors
                 .push(format!("{label}: precompile failed: {e}"));
+        }
+    }
+    if let Some(p) = progress {
+        if let Ok(mut g) = p.lock() {
+            g.received = (idx + 1) as u64;
+            g.total = total_uncached as u64;
         }
     }
 }
@@ -127,14 +167,24 @@ fn extract_mod_wasm_from_hmod(hmod_path: &Path) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(bytes))
 }
 
-/// Precompile `horizon-wasm-std.wasm` and all `mod.wasm` entries inside
-/// `<app_root>/mods/<engine_id>/*.hmod` into `<app_root>/cache/pulley32be/<sha256>.cwasm`.
-pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileReport {
-    let mut report = PrecompileReport::default();
+fn collect_engine_wasm_targets(
+    app_root: &Path,
+    engine_id: &str,
+    report: &mut PrecompileReport,
+) -> Vec<(String, String, Vec<u8>)> {
+    let mut targets: Vec<(String, String, Vec<u8>)> = Vec::new();
     let cache_dir = app_root.join("cache").join("pulley32be");
-    let _ = fs::create_dir_all(&cache_dir);
 
-    let mut targets: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut check_and_push = |label: String, bytes: Vec<u8>| {
+        report.scanned += 1;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let dest = cache_dir.join(format!("{digest}.cwasm"));
+        if fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            report.cached += 1;
+        } else {
+            targets.push((label, digest, bytes));
+        }
+    };
 
     // 1. Optional shared Rust std wasm next to engine or app root.
     let std_candidates: [PathBuf; 2] = [
@@ -147,7 +197,7 @@ pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileRep
     for std_path in &std_candidates {
         if let Ok(bytes) = fs::read(std_path) {
             if !bytes.is_empty() {
-                targets.push(("horizon-wasm-std.wasm".to_owned(), bytes));
+                check_and_push("horizon-wasm-std.wasm".to_owned(), bytes);
                 break;
             }
         }
@@ -169,7 +219,7 @@ pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileRep
                     .unwrap_or("mod.hmod")
                     .to_owned();
                 match extract_mod_wasm_from_hmod(&path) {
-                    Ok(Some(bytes)) => targets.push((label, bytes)),
+                    Ok(Some(bytes)) => check_and_push(label, bytes),
                     Ok(None) => {}
                     Err(e) => report.errors.push(e),
                 }
@@ -177,7 +227,63 @@ pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileRep
         }
     }
 
-    if targets.is_empty() {
+    targets
+}
+
+/// Fast check returning how many WASM mods in `mods/<engine_id>/` lack a cached `.cwasm`.
+/// Never constructs `wasmtime::Engine`.
+pub fn count_uncached_engine_mods(app_root: &Path, engine_id: &str) -> usize {
+    let mut report = PrecompileReport::default();
+    collect_engine_wasm_targets(app_root, engine_id, &mut report).len()
+}
+
+/// Precompiles a single `.hmod` right after installation (with live UI progress).
+pub fn precompile_single_hmod(
+    app_root: &Path,
+    hmod_path: &Path,
+    label: &str,
+    progress: Option<Arc<Mutex<ProgressState>>>,
+) {
+    let Ok(Some(bytes)) = extract_mod_wasm_from_hmod(hmod_path) else {
+        return;
+    };
+    let cache_dir = app_root.join("cache").join("pulley32be");
+    let _ = fs::create_dir_all(&cache_dir);
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let dest = cache_dir.join(format!("{digest}.cwasm"));
+    if fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return;
+    }
+    let Ok(engine) = build_pulley32be_engine() else {
+        return;
+    };
+    let mut report = PrecompileReport::default();
+    precompile_one(
+        &engine,
+        &cache_dir,
+        label,
+        &digest,
+        &bytes,
+        0,
+        1,
+        progress.as_ref(),
+        &mut report,
+    );
+}
+
+/// Precompile `horizon-wasm-std.wasm` and all uncached `mod.wasm` entries inside
+/// `<app_root>/mods/<engine_id>/*.hmod` into `<app_root>/cache/pulley32be/<sha256>.cwasm`.
+pub fn precompile_engine_mods_with_progress(
+    app_root: &Path,
+    engine_id: &str,
+    progress: Option<Arc<Mutex<ProgressState>>>,
+) -> PrecompileReport {
+    let mut report = PrecompileReport::default();
+    let cache_dir = app_root.join("cache").join("pulley32be");
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let uncached = collect_engine_wasm_targets(app_root, engine_id, &mut report);
+    if uncached.is_empty() {
         return report;
     }
 
@@ -189,11 +295,26 @@ pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileRep
         }
     };
 
-    for (label, bytes) in targets {
-        precompile_one(&engine, &cache_dir, &label, &bytes, &mut report);
+    let total = uncached.len();
+    for (idx, (label, digest, bytes)) in uncached.into_iter().enumerate() {
+        precompile_one(
+            &engine,
+            &cache_dir,
+            &label,
+            &digest,
+            &bytes,
+            idx,
+            total,
+            progress.as_ref(),
+            &mut report,
+        );
     }
 
     report
+}
+
+pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileReport {
+    precompile_engine_mods_with_progress(app_root, engine_id, None)
 }
 
 /// Removes the precompiled `cache/pulley32be/<sha256>.cwasm` artifact associated
