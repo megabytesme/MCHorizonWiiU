@@ -39,25 +39,28 @@ DEFAULT_TITLE_IDS = {
 
 
 def compute_max_codesize(rpx_path: Path, code_heap_json: Path | None = None) -> tuple[int, dict]:
-    """Return (max_codesize_bytes, metrics_dict)."""
+    """Return (max_codesize_bytes, metrics_dict).
+
+    Always use the full 224 MiB (0x0E000000) CafeOS ceiling so COS places
+    .text at 0x02000000 instead of high top-down virtual addresses above 0x0E000000.
+    """
     if code_heap_json and code_heap_json.is_file():
         data = json.loads(code_heap_json.read_text(encoding="utf-8"))
         text_bytes = int(data.get("expanded_executable_bytes", 0))
         reloc_bytes = int(data.get("stored_relocation_bytes", 0))
         if text_bytes > 0:
             raw = text_bytes + reloc_bytes + FOUR_MIB
-            rounded = ((raw + FOUR_MIB - 1) // FOUR_MIB) * FOUR_MIB
-            if rounded > MAX_CODESIZE_CEILING:
+            if raw > MAX_CODESIZE_CEILING:
                 raise SystemExit(
-                    f"Computed max_codesize 0x{rounded:08X} exceeds ceiling 0x{MAX_CODESIZE_CEILING:08X}"
+                    f"Required code heap 0x{raw:08X} exceeds ceiling 0x{MAX_CODESIZE_CEILING:08X}"
                 )
-            return rounded, {
+            return MAX_CODESIZE_CEILING, {
                 "uncompressed_text_bytes": text_bytes,
                 "relocation_bytes": reloc_bytes,
                 "safety_margin_bytes": FOUR_MIB,
                 "raw_total_bytes": raw,
-                "max_codesize_bytes": rounded,
-                "max_codesize_hex": f"{rounded:08X}",
+                "max_codesize_bytes": MAX_CODESIZE_CEILING,
+                "max_codesize_hex": f"{MAX_CODESIZE_CEILING:08X}",
             }
 
     # Direct big-endian ELF32/RPL section header parse fallback
