@@ -2,16 +2,15 @@
     "schema_version": 1,
     "platform": "wiiu",
     "launcher": {
-        "version": "1.0.6",
-        "release_tag": "v1.0.6",
+        "version": "1.0.7",
+        "release_tag": "v1.0.7",
         "abi_version": 1,
-        "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.6/MCHorizonWiiU.wuhb",
-        "sha256": "503fed963229782a7c600d5f45f07d4ac77e74c0c2d3ebfc0fd00e393255e4ef",
-        "size_bytes": 6093232,
+        "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.7/MCHorizonWiiU.wuhb",
+        "sha256": "0c657299027f4188b888a7b70c2e1ced7274b6e266efeb4b9a4475de204fcd9f",
+        "size_bytes": 6126208,
         "changelog": [
-            "Fix apparent PLAY freeze when uncompiled WASM mods are present: compile uncached mods on Page::Progress ([A] Compile Mods + during mod install) with live progress bar and per-mod OSReport timing",
-            "Speed up Wii U Espresso pulley32be WASM precompilation with Cranelift OptLevel::None and skip Engine::new when all .cwasm files are cached (instant PLAY)",
-            "Clean Aroma ProcUI handoff (AROMA_HANDOFF=6) after RL_LaunchHomebrew without recreating GX2/AX"
+            "Parallelize pulley32be WASM mod compilation across all 3 Wii U Espresso cores (Core 0, Core 2, and Core 1 low-priority) via scoped 2 MiB work-stealing workers + Inlining::No",
+            "Add real-time per-function compilation progress (done / total funcs | 3 cores | m:ss) with animated progress bar and spinner on Page::Progress"
         ]
     },
     "engines": [

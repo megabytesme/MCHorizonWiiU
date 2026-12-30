@@ -9,11 +9,38 @@ use crate::{Config, RRConfig};
 use alloc::sync::Arc;
 use core::ptr::NonNull;
 #[cfg(target_has_atomic = "64")]
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(feature = "cranelift", feature = "winch"))]
 use object::write::{Object, StandardSegment};
 #[cfg(feature = "std")]
-use std::{fs::File, path::Path};
+use std::{fs::File, path::Path, sync::OnceLock};
+
+static COMPILE_PROGRESS_DONE: AtomicUsize = AtomicUsize::new(0);
+static COMPILE_PROGRESS_TOTAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "std")]
+static COMPILE_WORKER_HOOK: OnceLock<fn(u32)> = OnceLock::new();
+
+/// Returns `(completed_functions, total_functions)` for the active compilation pass.
+pub fn compile_progress() -> (usize, usize) {
+    (
+        COMPILE_PROGRESS_DONE.load(Ordering::Acquire),
+        COMPILE_PROGRESS_TOTAL.load(Ordering::Acquire),
+    )
+}
+
+/// Resets the compilation function progress counters to `(0, 0)`.
+pub fn reset_compile_progress() {
+    COMPILE_PROGRESS_DONE.store(0, Ordering::Release);
+    COMPILE_PROGRESS_TOTAL.store(0, Ordering::Release);
+}
+
+/// Registers a platform worker-thread hook invoked once per parallel compile worker
+/// (e.g., to pin CafeOS Espresso worker threads across Core 0, Core 2, and Core 1).
+#[cfg(feature = "std")]
+pub fn set_compile_worker_hook(hook: fn(u32)) {
+    let _ = COMPILE_WORKER_HOOK.set(hook);
+}
 use wasmparser::WasmFeatures;
 use wasmtime_environ::{FlagValue, ObjectKind, TripleExt, Tunables};
 
@@ -223,6 +250,67 @@ impl Engine {
                     .collect::<Vec<Result<B, E>>>()
                     .into_iter()
                     .collect::<Result<Vec<B>, E>>();
+            }
+            #[cfg(all(feature = "std", not(feature = "parallel-compilation")))]
+            {
+                let total = input.len();
+                let track = total >= 16;
+                if track {
+                    COMPILE_PROGRESS_DONE.store(0, Ordering::Release);
+                    COMPILE_PROGRESS_TOTAL.store(total, Ordering::Release);
+                }
+                if total >= 8 {
+                    let workers = total.min(3);
+                    let queue = std::sync::Mutex::new(input.into_iter().enumerate());
+                    let f_ref = &f;
+                    let mut buckets: Vec<Vec<(usize, Result<B, E>)>> =
+                        std::thread::scope(|scope| {
+                            let mut handles = Vec::with_capacity(workers);
+                            for worker_idx in 0..workers {
+                                let q = &queue;
+                                let h = std::thread::Builder::new()
+                                    .name(format!("wasm-cc-{worker_idx}"))
+                                    .stack_size(2 * 1024 * 1024)
+                                    .spawn_scoped(scope, move || {
+                                        if let Some(hook) = COMPILE_WORKER_HOOK.get() {
+                                            hook(worker_idx as u32);
+                                        }
+                                        let mut local = Vec::new();
+                                        loop {
+                                            let next = q.lock().ok().and_then(|mut it| it.next());
+                                            let Some((idx, item)) = next else {
+                                                break;
+                                            };
+                                            let res = f_ref(item);
+                                            if track {
+                                                COMPILE_PROGRESS_DONE.fetch_add(1, Ordering::Relaxed);
+                                            }
+                                            local.push((idx, res));
+                                        }
+                                        local
+                                    });
+                                if let Ok(handle) = h {
+                                    handles.push(handle);
+                                }
+                            }
+                            let mut out = Vec::with_capacity(handles.len());
+                            for h in handles {
+                                if let Ok(v) = h.join() {
+                                    out.push(v);
+                                }
+                            }
+                            out
+                        });
+                    let mut flat: Vec<(usize, Result<B, E>)> = Vec::with_capacity(total);
+                    for mut b in buckets.drain(..) {
+                        flat.append(&mut b);
+                    }
+                    flat.sort_unstable_by_key(|(idx, _)| *idx);
+                    return flat
+                        .into_iter()
+                        .map(|(_, res)| res)
+                        .collect::<Result<Vec<B>, E>>();
+                }
             }
         }
 

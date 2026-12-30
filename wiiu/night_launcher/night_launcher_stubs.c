@@ -33,6 +33,39 @@ uint32_t horizon_cafe_spread_worker_core(uint32_t slot) {
    return core;
 }
 
+uint32_t horizon_cafe_pin_compile_worker(uint32_t worker_idx) {
+   OSThread *cur = OSGetCurrentThread();
+   if (cur) {
+      uint32_t mask;
+      int32_t prio = 16;
+      switch (worker_idx % 3u) {
+         case 0u:
+            mask = OS_THREAD_ATTRIB_AFFINITY_CPU0;
+            break;
+         case 1u:
+            mask = OS_THREAD_ATTRIB_AFFINITY_CPU2;
+            break;
+         default:
+            /* Core 1 runs the 60 FPS GX2 UI at priority 16; pin worker 2 to
+             * Core 1 at lower priority 20 so UI VSync always preempts cleanly. */
+            mask = OS_THREAD_ATTRIB_AFFINITY_CPU1;
+            prio = 20;
+            break;
+      }
+      OSSetThreadAffinity(cur, mask);
+      OSSetThreadPriority(cur, prio);
+      OSYieldThread();
+   }
+   uint32_t core = OSGetCoreId();
+   uint32_t bit = 1u << (core & 7u);
+   uint32_t prev = __atomic_fetch_or(&s_night_seen_cores, bit, __ATOMIC_ACQ_REL);
+   if ((prev & bit) == 0u) {
+      OSReport("Horizon Night 3-core compile worker: core=%u idx=%u (seen_mask=0x%x)\n",
+               (unsigned)core, (unsigned)worker_idx, (unsigned)(prev | bit));
+   }
+   return core;
+}
+
 void horizon_wiiu_audio_claim(void) {
    uint32_t main_core = OSGetCoreId();
    uint32_t main_bit = 1u << (main_core & 7u);

@@ -422,13 +422,10 @@ impl NightLauncherState {
                 active: true,
                 title: format!("Downloading {}", entry.display_name),
                 detail: "Connecting to GitHub Releases...".to_owned(),
-                received: 0,
                 total: entry.size_bytes,
-                speed_bps: 0,
-                done: false,
-                error: None,
-                result_message: None,
                 refresh_engines: true,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
             };
         }
         self.page = Page::Progress;
@@ -460,13 +457,9 @@ impl NightLauncherState {
                 active: true,
                 title: format!("Preparing Minecraft {mc_ver}"),
                 detail: "Fetching Mojang manifest...".to_owned(),
-                received: 0,
-                total: 0,
-                speed_bps: 0,
-                done: false,
-                error: None,
-                result_message: None,
                 refresh_engines: true,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
             };
         }
         self.page = Page::Progress;
@@ -494,13 +487,9 @@ impl NightLauncherState {
                 active: true,
                 title: format!("Updating Horizon Night to v{}", release.version),
                 detail: "Connecting to GitHub Releases...".to_owned(),
-                received: 0,
                 total: release.size_bytes,
-                speed_bps: 0,
-                done: false,
-                error: None,
-                result_message: None,
-                refresh_engines: false,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
             };
         }
         self.page = Page::Progress;
@@ -540,14 +529,12 @@ impl NightLauncherState {
             *g = hub::ProgressState {
                 active: true,
                 title: format!("Compiling {count} Mod(s) for Wii U"),
-                detail: "Preparing pulley32be WASM cache (one-time per mod)...".to_owned(),
-                received: 0,
-                total: count as u64,
-                speed_bps: 0,
-                done: false,
-                error: None,
-                result_message: None,
+                detail: "Preparing 3-core pulley32be WASM cache...".to_owned(),
                 refresh_engines: true,
+                started_at: Some(std::time::Instant::now()),
+                is_compiling: true,
+                compile_mod_total: count,
+                ..Default::default()
             };
         }
         self.page = Page::Progress;
@@ -588,13 +575,8 @@ impl NightLauncherState {
                 active: true,
                 title: format!("Installing {}", entry.name),
                 detail: format!("Downloading {} v{}...", entry.name, entry.version),
-                received: 0,
-                total: 0,
-                speed_bps: 0,
-                done: false,
-                error: None,
-                result_message: None,
-                refresh_engines: false,
+                started_at: Some(std::time::Instant::now()),
+                ..Default::default()
             };
         }
         self.page = Page::Progress;
@@ -658,6 +640,14 @@ impl NightLauncherState {
         }
         if self.page == Page::Progress {
             let finished = self.progress.lock().ok().and_then(|mut g| {
+                g.spinner_tick = g.spinner_tick.wrapping_add(1);
+                if g.active && g.is_compiling {
+                    let (done_funcs, total_funcs) = wasmtime::compile_progress();
+                    if total_funcs > 0 {
+                        g.received = done_funcs as u64;
+                        g.total = total_funcs as u64;
+                    }
+                }
                 if g.done && g.error.is_none() {
                     let msg = g.result_message.take().unwrap_or_else(|| "Done.".to_owned());
                     let refresh = g.refresh_engines;

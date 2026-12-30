@@ -22,7 +22,7 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/megabytesme/MCHorizonWiiU/releases/latest/download/releases-v1.json";
 pub const RELEASES_URL: &str =
     "https://raw.githubusercontent.com/megabytesme/MCHorizonWiiU/master/catalog/releases-v1.json";
-pub const LAUNCHER_VERSION: &str = "1.0.6";
+pub const LAUNCHER_VERSION: &str = "1.0.7";
 const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const HORIZON_MODS_INDEX_URL: &str =
@@ -42,6 +42,12 @@ pub struct ProgressState {
     pub error: Option<String>,
     pub result_message: Option<String>,
     pub refresh_engines: bool,
+    pub started_at: Option<Instant>,
+    pub is_compiling: bool,
+    pub compile_mod_index: usize,
+    pub compile_mod_total: usize,
+    pub compile_mod_label: String,
+    pub spinner_tick: u32,
 }
 
 fn format_speed(bps: u64) -> String {
@@ -55,58 +61,99 @@ fn format_speed(bps: u64) -> String {
 }
 
 impl ProgressState {
+    pub fn elapsed_text(&self) -> String {
+        let Some(started) = self.started_at else {
+            return String::new();
+        };
+        let secs = started.elapsed().as_secs();
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+
     pub fn bar_text(&self) -> String {
         let width = 18usize;
+        let spin = match self.spinner_tick % 4 {
+            0 => '|',
+            1 => '/',
+            2 => '-',
+            _ => '\\',
+        };
         if self.total > 0 {
             let pct = ((self.received.saturating_mul(100)) / self.total).min(100);
             let filled = ((pct as usize) * width) / 100;
-            let mut bar = String::with_capacity(width + 10);
+            let mut bar = String::with_capacity(width + 14);
             bar.push('[');
             for i in 0..width {
                 bar.push(if i < filled { '#' } else { '-' });
             }
-            bar.push_str(&format!("] {pct}%"));
+            if self.active {
+                bar.push_str(&format!("] {pct}% {spin}"));
+            } else {
+                bar.push_str(&format!("] {pct}%"));
+            }
             bar
         } else {
-            "[######------------] ...".to_owned()
+            let pos = (self.spinner_tick as usize) % width;
+            let mut bar = String::with_capacity(width + 10);
+            bar.push('[');
+            for i in 0..width {
+                let d = (i + width - pos) % width;
+                bar.push(if d < 4 { '#' } else { '-' });
+            }
+            bar.push_str(&format!("] {spin}"));
+            bar
         }
     }
 
     pub fn size_text(&self) -> String {
-        let speed = format_speed(self.speed_bps);
-        if self.total > 0 && self.total < 65_536 {
-            if speed.is_empty() {
-                format!("{} / {}", self.received, self.total)
+        let elapsed = self.elapsed_text();
+        if self.is_compiling {
+            if self.total > 0 {
+                if elapsed.is_empty() {
+                    format!("{} / {} funcs (3 cores)", self.received, self.total)
+                } else {
+                    format!("{} / {} funcs | 3 cores | {elapsed}", self.received, self.total)
+                }
+            } else if !elapsed.is_empty() {
+                format!("Parsing WASM... | 3 cores | {elapsed}")
             } else {
-                format!("{} / {} ({speed})", self.received, self.total)
+                "Parsing WASM... (3 cores)".to_owned()
             }
-        } else if self.total > 0 {
-            if speed.is_empty() {
-                format!(
-                    "{:.1} / {:.1} MB",
-                    self.received as f64 / (1024.0 * 1024.0),
-                    self.total as f64 / (1024.0 * 1024.0)
-                )
-            } else {
-                format!(
-                    "{:.1} / {:.1} MB ({speed})",
-                    self.received as f64 / (1024.0 * 1024.0),
-                    self.total as f64 / (1024.0 * 1024.0)
-                )
-            }
-        } else if self.received > 0 {
-            if speed.is_empty() {
-                format!("{:.1} MB", self.received as f64 / (1024.0 * 1024.0))
-            } else {
-                format!(
-                    "{:.1} MB ({speed})",
-                    self.received as f64 / (1024.0 * 1024.0)
-                )
-            }
-        } else if !self.detail.is_empty() {
-            self.detail.clone()
         } else {
-            "Connecting...".to_owned()
+            let speed = format_speed(self.speed_bps);
+            if self.total > 0 && self.total < 65_536 {
+                if speed.is_empty() {
+                    format!("{} / {}", self.received, self.total)
+                } else {
+                    format!("{} / {} ({speed})", self.received, self.total)
+                }
+            } else if self.total > 0 {
+                if speed.is_empty() {
+                    format!(
+                        "{:.1} / {:.1} MB",
+                        self.received as f64 / (1024.0 * 1024.0),
+                        self.total as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!(
+                        "{:.1} / {:.1} MB ({speed})",
+                        self.received as f64 / (1024.0 * 1024.0),
+                        self.total as f64 / (1024.0 * 1024.0)
+                    )
+                }
+            } else if self.received > 0 {
+                if speed.is_empty() {
+                    format!("{:.1} MB", self.received as f64 / (1024.0 * 1024.0))
+                } else {
+                    format!(
+                        "{:.1} MB ({speed})",
+                        self.received as f64 / (1024.0 * 1024.0)
+                    )
+                }
+            } else if !self.detail.is_empty() {
+                self.detail.clone()
+            } else {
+                "Connecting...".to_owned()
+            }
         }
     }
 }
@@ -448,9 +495,9 @@ pub fn builtin_default_catalog() -> ReleasesCatalog {
         platform: "wiiu".to_owned(),
         launcher: LauncherRelease {
             version: LAUNCHER_VERSION.to_owned(),
-            release_tag: "v1.0.6".to_owned(),
+            release_tag: "v1.0.7".to_owned(),
             abi_version: LAUNCHER_ABI,
-            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.6/MCHorizonWiiU.wuhb".to_owned(),
+            download_url: "https://github.com/megabytesme/MCHorizonWiiU/releases/download/v1.0.7/MCHorizonWiiU.wuhb".to_owned(),
             sha256: String::new(),
             size_bytes: 0,
             changelog: Vec::new(),

@@ -13,7 +13,17 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use wasmtime::{Config, Engine, OptLevel};
+use wasmtime::{Config, Engine, Inlining, OptLevel};
+
+unsafe extern "C" {
+    fn horizon_cafe_pin_compile_worker(worker_idx: u32) -> u32;
+}
+
+fn pin_worker_cb(worker_idx: u32) {
+    unsafe {
+        horizon_cafe_pin_compile_worker(worker_idx);
+    }
+}
 
 #[cfg(target_os = "cafe")]
 mod cafe_wasmtime_tls {
@@ -50,9 +60,11 @@ pub struct PrecompileReport {
 fn build_pulley32be_engine() -> Result<Engine, String> {
     const CAFE_WASM_STACK_BYTES: usize = 512 * 1024;
     const CAFE_HOST_HEADROOM_BYTES: usize = 128 * 1024;
+    wasmtime::set_compile_worker_hook(pin_worker_cb);
     let mut config = Config::new();
     config.shared_memory(false);
     config.cranelift_opt_level(OptLevel::None);
+    config.compiler_inlining(Inlining::No);
     config
         .target("pulley32be")
         .map_err(|e| format!("target pulley32be: {e}"))?;
@@ -95,8 +107,9 @@ fn precompile_one(
 ) {
     let dest = cache_dir.join(format!("{digest}.cwasm"));
     let kb = (wasm_bytes.len() / 1024).max(1);
+    wasmtime::reset_compile_progress();
     crate::report(&format!(
-        "Horizon Night pulley32be [{}/{}]: compiling {} ({} KB wasm)...",
+        "Horizon Night pulley32be [{}/{}] (3-core): compiling {} ({} KB wasm)...",
         idx + 1,
         total_uncached,
         label,
@@ -105,15 +118,22 @@ fn precompile_one(
     if let Some(p) = progress {
         if let Ok(mut g) = p.lock() {
             g.detail = format!(
-                "[{}/{}] Compiling {} ({} KB)...",
+                "[{}/{}] Compiling {} ({} KB, 3 cores)...",
                 idx + 1,
                 total_uncached,
                 label,
                 kb
             );
-            g.received = idx as u64;
-            g.total = total_uncached as u64;
+            g.is_compiling = true;
+            g.compile_mod_index = idx + 1;
+            g.compile_mod_total = total_uncached;
+            g.compile_mod_label = label.to_owned();
+            g.received = 0;
+            g.total = 0;
             g.speed_bps = 0;
+            if g.started_at.is_none() {
+                g.started_at = Some(Instant::now());
+            }
         }
     }
     let started = Instant::now();
@@ -123,7 +143,7 @@ fn precompile_one(
                 report.compiled += 1;
                 let secs = started.elapsed().as_secs_f32();
                 crate::report(&format!(
-                    "Horizon Night pulley32be [{}/{}]: compiled {} -> {} KB .cwasm in {:.1}s",
+                    "Horizon Night pulley32be [{}/{}] (3-core): compiled {} -> {} KB .cwasm in {:.1}s",
                     idx + 1,
                     total_uncached,
                     label,
@@ -143,8 +163,10 @@ fn precompile_one(
                 .push(format!("{label}: precompile failed: {e}"));
         }
     }
+    wasmtime::reset_compile_progress();
     if let Some(p) = progress {
         if let Ok(mut g) = p.lock() {
+            g.is_compiling = false;
             g.received = (idx + 1) as u64;
             g.total = total_uncached as u64;
         }
