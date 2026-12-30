@@ -10,6 +10,7 @@
 #include <sysapp/launch.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static bool s_night_ax_claimed = false;
@@ -142,24 +143,43 @@ int32_t horizon_wup_install_title(
    const char *wup_sd_dir,
    int32_t use_usb,
    uint64_t expected_tid,
-   void (*progress_cb)(uint64_t done, uint64_t total))
+   void (*progress_cb)(uint64_t done, uint64_t total),
+   char *err_buf,
+   uint32_t err_buf_len)
 {
-   if (!wup_sd_dir || !wup_sd_dir[0]) return -10;
+   if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+   if (!wup_sd_dir || !wup_sd_dir[0]) {
+      if (err_buf && err_buf_len > 0) {
+         snprintf(err_buf, err_buf_len, "Invalid WUP path");
+      }
+      return -10;
+   }
    int32_t mcp = MCP_Open();
-   if (mcp < 0) return mcp;
+   if (mcp < 0) {
+      OSReport("Horizon WUP: MCP_Open failed rc=0x%08x\n", (unsigned)mcp);
+      if (err_buf && err_buf_len > 0) {
+         snprintf(err_buf, err_buf_len, "MCP_Open rc=0x%08x", (unsigned)mcp);
+      }
+      return mcp;
+   }
 
    MCPInstallInfo __attribute__((aligned(0x40))) iinfo;
    memset(&iinfo, 0, sizeof(iinfo));
    MCPError irc = MCP_InstallGetInfo(mcp, wup_sd_dir, &iinfo);
    OSReport("Horizon WUP: MCP_InstallGetInfo(%s) rc=0x%08x\n", wup_sd_dir, (unsigned)irc);
    if (irc < 0) {
+      if (err_buf && err_buf_len > 0) {
+         snprintf(err_buf, err_buf_len, "irc=0x%08x (MCP_InstallGetInfo)", (unsigned)irc);
+      }
       MCP_Close(mcp);
       return (int32_t)irc;
    }
 
    MCPInstallTarget target = use_usb ? MCP_INSTALL_TARGET_USB : MCP_INSTALL_TARGET_MLC;
-   MCP_InstallSetTargetDevice(mcp, target);
-   MCP_InstallSetTargetUsb(mcp, use_usb ? 1 : 0);
+   MCPError trc = MCP_InstallSetTargetDevice(mcp, target);
+   MCPError urc = MCP_InstallSetTargetUsb(mcp, use_usb ? 1 : 0);
+   OSReport("Horizon WUP: target=%d SetTargetDevice=0x%08x SetTargetUsb=0x%08x\n",
+            (int)target, (unsigned)trc, (unsigned)urc);
 
    MCPInstallTitleInfo __attribute__((aligned(0x40))) tinfo;
    memset(&tinfo, 0, sizeof(tinfo));
@@ -167,42 +187,87 @@ int32_t horizon_wup_install_title(
    OSReport("Horizon WUP: MCP_InstallTitleAsync(%s, usb=%d) rc=0x%08x\n",
             wup_sd_dir, (int)use_usb, (unsigned)arc);
    if (arc != 0) {
+      if (err_buf && err_buf_len > 0) {
+         snprintf(err_buf, err_buf_len,
+                  "irc=0x%08x arc=0x%08x (MCP_InstallTitleAsync)",
+                  (unsigned)irc, (unsigned)arc);
+      }
       MCP_Close(mcp);
       return (int32_t)arc;
    }
 
    uint64_t last_total = 0;
    uint64_t last_done = 0;
+   uint32_t last_contents_done = 0;
+   uint32_t last_contents_total = 0;
+   MCPError last_prc = 0;
+   int saw_in_progress = 0;
+   /* Wait briefly for IOSU MCP worker to start before checking !inProgress,
+    * otherwise poll[0] (1 ms after MCP_InstallTitleAsync) exits early while
+    * MCP is still installing and the caller deletes stage_dir mid-copy. */
+   OSSleepTicks(OSMillisecondsToTicks(200));
    for (int i = 0; i < 6000; ++i) {
       MCPInstallProgress __attribute__((aligned(0x40))) prog;
       memset(&prog, 0, sizeof(prog));
       MCPError prc = MCP_InstallGetProgress(mcp, &prog);
+      last_prc = prc;
       if (prog.sizeTotal > 0) last_total = prog.sizeTotal;
       if (prog.sizeProgress > 0) last_done = prog.sizeProgress;
+      if (prog.contentsTotal > 0) last_contents_total = prog.contentsTotal;
+      if (prog.contentsProgress > 0) last_contents_done = prog.contentsProgress;
+      if (prog.inProgress || prog.sizeTotal > 0 || prog.contentsTotal > 0) {
+         saw_in_progress = 1;
+      }
       if (progress_cb && prog.sizeTotal > 0) {
          progress_cb(prog.sizeProgress, prog.sizeTotal);
       }
-      if (prc < 0 || !prog.inProgress) {
-         OSReport("Horizon WUP: install poll done prc=0x%08x inProg=%u %llu/%llu\n",
-                  (unsigned)prc, (unsigned)prog.inProgress,
-                  (unsigned long long)last_done, (unsigned long long)last_total);
+      if (i % 20 == 0 || prc < 0 || (saw_in_progress && !prog.inProgress)) {
+         OSReport("Horizon WUP: poll[%d] prc=0x%08x inProg=%u saw=%d contents=%u/%u bytes=%llu/%llu\n",
+                  i, (unsigned)prc, (unsigned)prog.inProgress, saw_in_progress,
+                  (unsigned)prog.contentsProgress, (unsigned)prog.contentsTotal,
+                  (unsigned long long)prog.sizeProgress,
+                  (unsigned long long)prog.sizeTotal);
+      }
+      if (prc < 0) {
+         break;
+      }
+      if (saw_in_progress && !prog.inProgress) {
+         break;
+      }
+      if (!saw_in_progress && i >= 100) {
+         /* 5 seconds elapsed with no progress; check if already finished or failed. */
+         OSReport("Horizon WUP: startup grace expired at poll[%d] with inProg=0\n", i);
          break;
       }
       OSSleepTicks(OSMillisecondsToTicks(50));
    }
 
    int32_t result = 0;
+   MCPError gti = 0;
    if (expected_tid != 0) {
       MCPTitleListType __attribute__((aligned(0x40))) ti;
-      memset(&ti, 0, sizeof(ti));
-      MCPError gti = MCP_GetTitleInfo(mcp, expected_tid, &ti);
-      OSReport("Horizon WUP: post-install MCP_GetTitleInfo(%016llx) rc=0x%08x\n",
-               (unsigned long long)expected_tid, (unsigned)gti);
-      if (gti != 0) {
-         result = (last_total == 0 && last_done == 0) ? -2 : (int32_t)gti;
+      for (int retry = 0; retry < 40; ++retry) {
+         memset(&ti, 0, sizeof(ti));
+         gti = MCP_GetTitleInfo(mcp, expected_tid, &ti);
+         if (gti == 0) break;
+         OSSleepTicks(OSMillisecondsToTicks(50));
       }
-   } else if (last_total == 0 && last_done == 0) {
-      result = -2;
+      OSReport("Horizon WUP: post-install MCP_GetTitleInfo(%016llx) rc=0x%08x path=%s\n",
+               (unsigned long long)expected_tid, (unsigned)gti, ti.path);
+      if (gti != 0) {
+         result = (int32_t)gti;
+      }
+   } else if (last_prc < 0) {
+      result = (int32_t)last_prc;
+   }
+
+   if (result != 0 && err_buf && err_buf_len > 0) {
+      snprintf(err_buf, err_buf_len,
+               "irc=0x%08x arc=0x%08x prc=0x%08x gti=0x%08x cnt=%u/%u bytes=%llu/%llu",
+               (unsigned)irc, (unsigned)arc, (unsigned)last_prc, (unsigned)gti,
+               (unsigned)last_contents_done, (unsigned)last_contents_total,
+               (unsigned long long)last_done, (unsigned long long)last_total);
+      OSReport("Horizon WUP: FAIL %s\n", err_buf);
    }
 
    MCP_Close(mcp);

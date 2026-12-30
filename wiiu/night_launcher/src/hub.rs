@@ -784,6 +784,8 @@ unsafe extern "C" {
         use_usb: i32,
         expected_tid: u64,
         progress_cb: Option<extern "C" fn(u64, u64)>,
+        err_buf: *mut std::ffi::c_char,
+        err_buf_len: u32,
     ) -> i32;
 }
 
@@ -881,6 +883,11 @@ pub fn download_engine_with_progress_target(
         && !entry.wup_zip_url.is_empty()
         && !entry.wup_zip_sha256.is_empty()
     {
+        // Pre-flight check BEFORE downloading wup.zip or calling MCP_InstallTitleAsync.
+        if !sigpatches_installed() {
+            return Ok("SIGPATCHES_NEEDED".to_owned());
+        }
+
         let stage_dir = app_root.join("cache").join("wup-stage").join(&entry.id);
         let _ = fs::remove_dir_all(&stage_dir);
         let extract_dir = stage_dir.join("wup");
@@ -941,6 +948,7 @@ pub fn download_engine_with_progress_target(
 
         let mcp_path = sd_to_mcp_path(&extract_dir);
         let expected_tid = crate::engine_registry::parse_title_id(&entry.title_id).unwrap_or(0);
+        let mut err_buf = [0u8; 256];
         #[cfg(target_os = "cafe")]
         let inst_rc = {
             let c_path =
@@ -951,12 +959,14 @@ pub fn download_engine_with_progress_target(
                     if use_usb { 1 } else { 0 },
                     expected_tid,
                     Some(wup_install_progress_cb),
+                    err_buf.as_mut_ptr().cast(),
+                    err_buf.len() as u32,
                 )
             }
         };
         #[cfg(not(target_os = "cafe"))]
         let inst_rc: i32 = {
-            let _ = (mcp_path, expected_tid, use_usb);
+            let _ = (mcp_path, expected_tid, use_usb, &mut err_buf);
             wup_install_progress_cb(0, 0);
             -1
         };
@@ -966,11 +976,14 @@ pub fn download_engine_with_progress_target(
         }
         let _ = fs::remove_dir_all(&stage_dir);
 
-        if inst_rc == -2 {
-            return Ok("SIGPATCHES_NEEDED".to_owned());
-        }
         if inst_rc != 0 {
-            return Err(format!("WUP install failed (MCP rc=0x{:08x})", inst_rc as u32));
+            let diag = std::ffi::CStr::from_bytes_until_nul(&err_buf)
+                .ok()
+                .and_then(|s| s.to_str().ok())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_owned())
+                .unwrap_or_else(|| format!("MCP rc=0x{:08x}", inst_rc as u32));
+            return Err(format!("WUP install failed: {diag}"));
         }
 
         let manifest = EngineManifest {

@@ -439,6 +439,14 @@ impl NightLauncherState {
     fn start_async_engine_download(&mut self, entry: hub::CatalogEngineEntry) {
         let is_wup = entry.install_format.eq_ignore_ascii_case("wup")
             && !entry.wup_zip_url.is_empty();
+        if is_wup && !hub::sigpatches_installed() {
+            report("Horizon Night: pre-flight check failed -> 01_sigpatches.rpx missing; skipping download");
+            self.sigpatches_reboot_only = false;
+            self.sigpatches_modal_dismissed = false;
+            self.scroll_y = 0;
+            self.page = Page::SigpatchesModal;
+            return;
+        }
         let total = if is_wup && entry.wup_zip_size_bytes > 0 {
             entry.wup_zip_size_bytes
         } else {

@@ -209,7 +209,7 @@ def main() -> int:
 
         (in_dir / "code" / "cos.xml").write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <app type="complex" access="777">
-  <version type="unsignedInt" length="4">19</version>
+  <version type="unsignedInt" length="4">1</version>
   <cmdFlags type="unsignedInt" length="4">0</cmdFlags>
   <argstr type="string" length="4096">{rpx_name}</argstr>
   <avail_size type="hexBinary" length="4">00000000</avail_size>
@@ -217,6 +217,68 @@ def main() -> int:
   <codegen_core type="hexBinary" length="4">00000001</codegen_core>
   <max_size type="hexBinary" length="4">40000000</max_size>
   <max_codesize type="hexBinary" length="4">{max_codesize_hex}</max_codesize>
+  <permissions type="complex">
+    <p0 type="complex">
+      <group type="unsignedInt" length="4">1</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p0>
+    <p1 type="complex">
+      <group type="unsignedInt" length="4">3</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p1>
+    <p2 type="complex">
+      <group type="unsignedInt" length="4">9</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p2>
+    <p3 type="complex">
+      <group type="unsignedInt" length="4">12</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p3>
+    <p4 type="complex">
+      <group type="unsignedInt" length="4">11</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p4>
+    <p5 type="complex">
+      <group type="unsignedInt" length="4">13</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p5>
+    <p6 type="complex">
+      <group type="unsignedInt" length="4">14</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p6>
+    <p7 type="complex">
+      <group type="unsignedInt" length="4">15</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p7>
+    <p8 type="complex">
+      <group type="unsignedInt" length="4">16</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p8>
+    <p9 type="complex">
+      <group type="unsignedInt" length="4">17</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p9>
+    <p10 type="complex">
+      <group type="unsignedInt" length="4">18</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p10>
+    <p11 type="complex">
+      <group type="unsignedInt" length="4">19</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p11>
+    <p12 type="complex">
+      <group type="unsignedInt" length="4">20</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p12>
+    <p13 type="complex">
+      <group type="unsignedInt" length="4">21</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p13>
+    <p14 type="complex">
+      <group type="unsignedInt" length="4">22</group>
+      <mask type="hexBinary" length="8">FFFFFFFFFFFFFFFF</mask>
+    </p14>
+  </permissions>
   <default_stack0_size type="hexBinary" length="4">00000000</default_stack0_size>
   <default_stack1_size type="hexBinary" length="4">00000000</default_stack1_size>
   <default_stack2_size type="hexBinary" length="4">00000000</default_stack2_size>
@@ -226,15 +288,6 @@ def main() -> int:
   <exception_stack0_size type="hexBinary" length="4">00001000</exception_stack0_size>
   <exception_stack1_size type="hexBinary" length="4">00001000</exception_stack1_size>
   <exception_stack2_size type="hexBinary" length="4">00001000</exception_stack2_size>
-  <sdk_type type="unsignedInt" length="4">0</sdk_type>
-  <address_space_type type="unsignedInt" length="4">0</address_space_type>
-  <max_title_id type="hexBinary" length="8">0000000000000000</max_title_id>
-  <permissions type="complex">
-    <group0 type="complex">
-      <group type="unsignedInt" length="4">0</group>
-      <mask type="hexBinary" length="8">0000000000000000</mask>
-    </group0>
-  </permissions>
 </app>
 """, encoding="utf-8")
 
@@ -249,12 +302,12 @@ def main() -> int:
   <title_id type="hexBinary" length="8">{tid_hex}</title_id>
   <group_id type="hexBinary" length="4">00004D43</group_id>
   <mastering_date type="string" length="32"/>
-  <logo_type type="unsignedInt" length="4">2</logo_type>
+  <logo_type type="unsignedInt" length="4">0</logo_type>
   <app_launch_type type="hexBinary" length="4">00000000</app_launch_type>
   <invisible_flag type="hexBinary" length="4">00000000</invisible_flag>
-  <no_managed_icon_flag type="hexBinary" length="4">00000000</no_managed_icon_flag>
+  <no_managed_flag type="hexBinary" length="4">00000000</no_managed_flag>
   <no_event_log type="hexBinary" length="4">00000000</no_event_log>
-  <no_icon_database type="hexBinary" length="4">00000001</no_icon_database>
+  <no_icon_database type="hexBinary" length="4">00000000</no_icon_database>
   <launching_flag type="hexBinary" length="4">00000004</launching_flag>
   <install_flag type="hexBinary" length="4">00000000</install_flag>
   <closing_msg type="unsignedInt" length="4">0</closing_msg>
