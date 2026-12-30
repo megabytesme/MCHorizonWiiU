@@ -119,7 +119,8 @@ def write_uncompressed_tga(png_path: Path, tga_path: Path, size: tuple[int, int]
         out[0::3] = raw[2::3]
         out[1::3] = raw[1::3]
         out[2::3] = raw[0::3]
-    tga_path.write_bytes(header + bytes(out))
+    tga_footer = b"\x00" * 8 + b"TRUEVISION-XFILE.\x00"
+    tga_path.write_bytes(header + bytes(out) + tga_footer)
 
 
 def sha256_file(path: Path) -> str:
@@ -359,6 +360,13 @@ def main() -> int:
         write_uncompressed_tga(boot_dir / "iconTex.png", in_dir / "meta" / "iconTex.tga", (128, 128), 32)
         write_uncompressed_tga(boot_dir / "bootTvTex.png", in_dir / "meta" / "bootTvTex.tga", (1280, 720), 24)
         write_uncompressed_tga(boot_dir / "bootDrcTex.png", in_dir / "meta" / "bootDrcTex.tga", (854, 480), 24)
+        write_uncompressed_tga(boot_dir / "iconTex.png", in_dir / "meta" / "bootLogoTex.tga", (170, 42), 32)
+        for movie_candidate in (boot_dir / "bootMovie.h264", args.tools_dir / "bootMovie.h264"):
+            if movie_candidate.is_file():
+                shutil.copy2(movie_candidate, in_dir / "meta" / "bootMovie.h264")
+                break
+        else:
+            raise SystemExit(f"bootMovie.h264 not found in {boot_dir} or {args.tools_dir}")
 
         # Invoke NUSPacker strictly without -encryptKeyWith so it reads its local file directly.
         # Capture and drop any output lines referencing keys so key material never reaches logs.
