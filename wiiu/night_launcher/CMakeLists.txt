@@ -131,39 +131,13 @@ add_custom_command(
       "${CARGO_EXECUTABLE}" "${CARGO_WIIU_EXECUTABLE}" "${POWERPC_OBJCOPY_EXECUTABLE}"
       "${READRPL_EXECUTABLE}" "${RELOCATION_NORMALIZER}"
    VERBATIM)
-set(UPDATER_CONTENT_DIR "${CMAKE_CURRENT_BINARY_DIR}/wuhb_content")
-set(UPDATER_ELF "${CMAKE_CURRENT_BINARY_DIR}/updater.elf")
-set(UPDATER_PACKAGE_ELF "${CMAKE_CURRENT_BINARY_DIR}/updater.package.elf")
-set(UPDATER_RPX "${UPDATER_CONTENT_DIR}/updater.rpx")
-add_custom_command(
-   OUTPUT "${UPDATER_RPX}"
-   COMMAND "${CMAKE_COMMAND}" -E make_directory "${UPDATER_CONTENT_DIR}"
-   COMMAND "${CMAKE_C_COMPILER}" -Os -mcpu=750 -meabi -mhard-float -DESPRESSO -D__WIIU__ -D__WUT__
-      -I "${WUT_ROOT}/include"
-      "${WUT_CRT0_OBJECT}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/updater.c"
-      "-specs=${LOCAL_WUT_SPECS}"
-      "-Wl,--defsym=__end__=ADDR(.bss)+SIZEOF(.bss)"
-      -L "${WUT_ROOT}/lib" -lwut -o "${UPDATER_ELF}"
-   COMMAND "${CMAKE_COMMAND}" -E copy "${UPDATER_ELF}" "${UPDATER_PACKAGE_ELF}"
-   COMMAND "${POWERPC_OBJCOPY_EXECUTABLE}" --strip-debug --remove-section=.note.GNU-stack
-      --redefine-sym __rplwrap_exit=exit "${UPDATER_PACKAGE_ELF}"
-   COMMAND "${PYTHON3_EXECUTABLE}" "${RELOCATION_NORMALIZER}" --allow-none "${UPDATER_PACKAGE_ELF}"
-   COMMAND "${CMAKE_COMMAND}" "-DCARGO=${CARGO_EXECUTABLE}" "-DPACKAGE_ELF=${UPDATER_PACKAGE_ELF}"
-      "-DREADRPL=${READRPL_EXECUTABLE}" "-DRPX=${UPDATER_RPX}"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/../package_rpx.cmake"
-   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/updater.c" "${WUT_CRT0_OBJECT}"
-      "${LOCAL_WUT_SPECS}" "${LOCAL_WUT_LINKER_SCRIPT}"
-      "${RELOCATION_NORMALIZER}" "${CMAKE_CURRENT_SOURCE_DIR}/../package_rpx.cmake"
-      "${CARGO_EXECUTABLE}" "${CARGO_WIIU_EXECUTABLE}"
-      "${POWERPC_OBJCOPY_EXECUTABLE}" "${READRPL_EXECUTABLE}"
-   VERBATIM)
+set(WUHB_CONTENT_DIR "${CMAKE_CURRENT_BINARY_DIR}/wuhb_content")
 set(PICO_LINGWARE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/svox-picotts/lang")
-set(PICO_LINGWARE_TA_DST "${UPDATER_CONTENT_DIR}/tts/en-GB/en-GB_ta.bin")
-set(PICO_LINGWARE_SG_DST "${UPDATER_CONTENT_DIR}/tts/en-GB/en-GB_kh0_sg.bin")
+set(PICO_LINGWARE_TA_DST "${WUHB_CONTENT_DIR}/tts/en-GB/en-GB_ta.bin")
+set(PICO_LINGWARE_SG_DST "${WUHB_CONTENT_DIR}/tts/en-GB/en-GB_kh0_sg.bin")
 add_custom_command(
    OUTPUT "${PICO_LINGWARE_TA_DST}" "${PICO_LINGWARE_SG_DST}"
-   COMMAND "${CMAKE_COMMAND}" -E make_directory "${UPDATER_CONTENT_DIR}/tts/en-GB"
+   COMMAND "${CMAKE_COMMAND}" -E make_directory "${WUHB_CONTENT_DIR}/tts/en-GB"
    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PICO_LINGWARE_SRC}/en-GB_ta.bin" "${PICO_LINGWARE_TA_DST}"
    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PICO_LINGWARE_SRC}/en-GB_kh0_sg.bin" "${PICO_LINGWARE_SG_DST}"
    DEPENDS "${PICO_LINGWARE_SRC}/en-GB_ta.bin" "${PICO_LINGWARE_SRC}/en-GB_kh0_sg.bin"
@@ -171,7 +145,7 @@ add_custom_command(
 add_custom_command(
    OUTPUT "${WUHB}"
    COMMAND "${WUHBTOOL_EXECUTABLE}" "${RPX}" "${WUHB}" "--name=MCHorizonWiiU" "--short-name=MCHorizonWiiU"
-      "--content=${UPDATER_CONTENT_DIR}" ${_wuhb_extra_args}
-   DEPENDS "${RPX}" "${UPDATER_RPX}" "${PICO_LINGWARE_TA_DST}" "${PICO_LINGWARE_SG_DST}"
+      "--content=${WUHB_CONTENT_DIR}" ${_wuhb_extra_args}
+   DEPENDS "${RPX}" "${PICO_LINGWARE_TA_DST}" "${PICO_LINGWARE_SG_DST}"
       "${WUHBTOOL_EXECUTABLE}" VERBATIM)
 add_custom_target(horizon_wiiu_night_wuhb ALL DEPENDS "${WUHB}")

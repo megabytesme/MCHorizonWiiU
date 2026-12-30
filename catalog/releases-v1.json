@@ -6,12 +6,14 @@
         "release_tag": "v1.0.4",
         "abi_version": 1,
         "download_url": "https://github.com/MegaBytesMe/MCHorizonWiiU/releases/download/v1.0.4/MCHorizonWiiU.wuhb",
-        "sha256": "64a2f5ff0c1a55c11d2cc3f20d60abbd68182785cb4054fe47a02da335077f9a",
-        "size_bytes": 6068664,
+        "sha256": "609ccf111f48efbdd9a5fc9ae53e2d9e4fb08a639da31056f26cfc0eb1a17cb9",
+        "size_bytes": 6086576,
         "changelog": [
-            "Fix missing glyphs in pregame Night Display font atlas (100% ASCII 0x20..=0x7E + UI symbols)",
-            "Fix physical Wii U post-foreground horizon_gx2_hud_destroy -> GX2DrawDone exit crash and harden updater.rpx (headless ProcUI + 4 RPL imports)",
-            "Bundle and auto-stage SVOX PicoTTS en-GB lingware (/vol/content/tts/en-GB/ -> resources/tts/en-GB/)"
+            "Replace updater.rpx with single in-process Aroma WUHB self-update (RL_UnmountCurrentRunningBundle -> swap -> RL_LaunchHomebrew) and Wii U Home Menu .ignore hygiene",
+            "Update WUHB Home Menu icon (full-bleed official Horizon logo), TV splash (Horizon logo over Night sky), and GamePad splash (Night sky backdrop)",
+            "Add in-launcher Mod Removal (Uninstall) on Mods tab ([X]) and Mod Detail ([A]/[X]) with .hmod, horizon-mods.txt, and pulley32be .cwasm cleanup",
+            "Remove scrollable text character/line caps and render all mod screenshots inline in a UV-clipped 2-up gallery on Mod Detail",
+            "Add GamePad touchscreen 1:1 drag scrolling (with draggable scrollbar thumb), full Left-Stick UI navigation (VPAD + KPAD), and proportional Right-Stick velocity scrolling"
         ]
     },
     "engines": [

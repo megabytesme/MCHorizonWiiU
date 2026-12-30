@@ -1,6 +1,7 @@
 /* WUT owns GX2 display targets. Rust owns the launcher and session state. */
 #include "hud.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <coreinit/debug.h>
@@ -9,6 +10,8 @@
 #include <coreinit/time.h>
 #include <coreinit/title.h>
 #include <gx2/surface.h>
+#include <padscore/kpad.h>
+#include <padscore/wpad.h>
 #include <proc_ui/procui.h>
 #include <sysapp/launch.h>
 #include <vpad/input.h>
@@ -20,7 +23,10 @@
 #endif
 
 enum { VIEW_WIDTH = 1280, VIEW_HEIGHT = 720, VPAD_CAPACITY = 16 };
-typedef struct LauncherSample { uint32_t buttons, touch, x, y; } LauncherSample;
+typedef struct LauncherSample {
+   uint32_t buttons, touch, x, y;
+   float lx, ly, rx, ry;
+} LauncherSample;
 static HorizonGx2Hud *view;
 static bool app_exiting;
 static bool gx2_foreground_owned = true;
@@ -186,7 +192,7 @@ void shell_stop_loading_music(void)
 }
 #endif
 
-static uint32_t map_buttons(uint32_t hold, uint32_t trigger, float rstick_y)
+static uint32_t map_buttons(uint32_t hold, uint32_t trigger)
 {
    return (hold & VPAD_BUTTON_UP ? 1 : 0) |
           (hold & VPAD_BUTTON_DOWN ? 2 : 0) |
@@ -197,10 +203,57 @@ static uint32_t map_buttons(uint32_t hold, uint32_t trigger, float rstick_y)
           (trigger & VPAD_BUTTON_ZL ? 64 : 0) |
           (trigger & VPAD_BUTTON_ZR ? 128 : 0) |
           (trigger & VPAD_BUTTON_Y ? 256 : 0) |
-          (rstick_y > 0.35f ? 512 : 0) |
-          (rstick_y < -0.35f ? 1024 : 0) |
           (trigger & VPAD_BUTTON_L ? 2048 : 0) |
-          (trigger & VPAD_BUTTON_R ? 4096 : 0);
+          (trigger & VPAD_BUTTON_R ? 4096 : 0) |
+          (trigger & VPAD_BUTTON_X ? 8192 : 0);
+}
+
+static void merge_kpad_input(uint32_t *buttons, float *lx, float *ly, float *rx, float *ry)
+{
+   KPADStatus kpad;
+   memset(&kpad, 0, sizeof(kpad));
+   if (KPADRead(WPAD_CHAN_0, &kpad, 1) <= 0)
+      return;
+   if (kpad.extensionType == WPAD_EXT_PRO_CONTROLLER) {
+      const uint32_t hold = kpad.pro.hold;
+      const uint32_t trig = kpad.pro.trigger;
+      *buttons |= (hold & WPAD_PRO_BUTTON_UP ? 1 : 0) |
+                  (hold & WPAD_PRO_BUTTON_DOWN ? 2 : 0) |
+                  (hold & WPAD_PRO_BUTTON_A ? 4 : 0) |
+                  (hold & WPAD_PRO_BUTTON_B ? 8 : 0) |
+                  (hold & WPAD_PRO_BUTTON_LEFT ? 16 : 0) |
+                  (hold & WPAD_PRO_BUTTON_RIGHT ? 32 : 0) |
+                  (trig & WPAD_PRO_TRIGGER_ZL ? 64 : 0) |
+                  (trig & WPAD_PRO_TRIGGER_ZR ? 128 : 0) |
+                  (trig & WPAD_PRO_BUTTON_Y ? 256 : 0) |
+                  (trig & WPAD_PRO_TRIGGER_L ? 2048 : 0) |
+                  (trig & WPAD_PRO_TRIGGER_R ? 4096 : 0) |
+                  (trig & WPAD_PRO_BUTTON_X ? 8192 : 0);
+      if (fabsf(kpad.pro.leftStick.x) > fabsf(*lx)) *lx = kpad.pro.leftStick.x;
+      if (fabsf(kpad.pro.leftStick.y) > fabsf(*ly)) *ly = kpad.pro.leftStick.y;
+      if (fabsf(kpad.pro.rightStick.x) > fabsf(*rx)) *rx = kpad.pro.rightStick.x;
+      if (fabsf(kpad.pro.rightStick.y) > fabsf(*ry)) *ry = kpad.pro.rightStick.y;
+   } else if (kpad.extensionType == WPAD_EXT_CLASSIC ||
+              kpad.extensionType == WPAD_EXT_MPLUS_CLASSIC) {
+      const uint32_t hold = kpad.classic.hold;
+      const uint32_t trig = kpad.classic.trigger;
+      *buttons |= (hold & WPAD_CLASSIC_BUTTON_UP ? 1 : 0) |
+                  (hold & WPAD_CLASSIC_BUTTON_DOWN ? 2 : 0) |
+                  (hold & WPAD_CLASSIC_BUTTON_A ? 4 : 0) |
+                  (hold & WPAD_CLASSIC_BUTTON_B ? 8 : 0) |
+                  (hold & WPAD_CLASSIC_BUTTON_LEFT ? 16 : 0) |
+                  (hold & WPAD_CLASSIC_BUTTON_RIGHT ? 32 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_ZL ? 64 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_ZR ? 128 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_Y ? 256 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_L ? 2048 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_R ? 4096 : 0) |
+                  (trig & WPAD_CLASSIC_BUTTON_X ? 8192 : 0);
+      if (fabsf(kpad.classic.leftStick.x) > fabsf(*lx)) *lx = kpad.classic.leftStick.x;
+      if (fabsf(kpad.classic.leftStick.y) > fabsf(*ly)) *ly = kpad.classic.leftStick.y;
+      if (fabsf(kpad.classic.rightStick.x) > fabsf(*rx)) *rx = kpad.classic.rightStick.x;
+      if (fabsf(kpad.classic.rightStick.y) > fabsf(*ry)) *ry = kpad.classic.rightStick.y;
+   }
 }
 
 int32_t shell_poll_input(LauncherSample *samples)
@@ -224,15 +277,33 @@ int32_t shell_poll_input(LauncherSample *samples)
       return 0;
    }
 #endif
-   if (error == VPAD_READ_NO_SAMPLES || error == VPAD_READ_BUSY)
+   if (error == VPAD_READ_NO_SAMPLES || error == VPAD_READ_BUSY) {
+      LauncherSample kpad_only = {0};
+      merge_kpad_input(&kpad_only.buttons, &kpad_only.lx, &kpad_only.ly,
+                       &kpad_only.rx, &kpad_only.ry);
+      if (kpad_only.buttons != 0 || fabsf(kpad_only.lx) > 0.05f || fabsf(kpad_only.ly) > 0.05f ||
+          fabsf(kpad_only.rx) > 0.05f || fabsf(kpad_only.ry) > 0.05f) {
+         samples[0] = kpad_only;
+         return 1;
+      }
       return 0;
+   }
    if (error != VPAD_READ_SUCCESS || count < 0 || count > VPAD_CAPACITY)
       return -1;
 
    /* WUT supplies newest first. Process all hardware samples in order. */
    for (int32_t index = 0; index < count; ++index) {
       const VPADStatus *sample = &batch[count - 1 - index];
-      LauncherSample out = {.buttons = map_buttons(sample->hold, sample->trigger, sample->rightStick.y)};
+      LauncherSample out = {
+         .buttons = map_buttons(sample->hold, sample->trigger),
+         .lx = sample->leftStick.x,
+         .ly = sample->leftStick.y,
+         .rx = sample->rightStick.x,
+         .ry = sample->rightStick.y,
+      };
+      if (index == count - 1) {
+         merge_kpad_input(&out.buttons, &out.lx, &out.ly, &out.rx, &out.ry);
+      }
       if (sample->tpNormal.touched) {
          VPADTouchData calibrated = {0};
          VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_1280X720, &calibrated, &sample->tpNormal);
@@ -250,8 +321,8 @@ int32_t shell_poll_input(LauncherSample *samples)
 }
 
 #define SHELL_ATLAS_WIDTH  1024u
-#define SHELL_ATLAS_HEIGHT 512u
-#define MAX_ATLAS_PATCHES  4u
+#define SHELL_ATLAS_HEIGHT 1024u
+#define MAX_ATLAS_PATCHES  16u
 
 static HorizonHudPatch pending_patches[MAX_ATLAS_PATCHES];
 static uint32_t pending_patch_count = 0;
@@ -394,6 +465,8 @@ int main(int argc, char **argv)
    (void)argv;
 #endif
    ProcUIInit(saves_ready);
+   KPADInit();
+   WPADEnableURCC(TRUE);
    if (!WHBGfxInit()) {
       shell_trace("gx2.init_failed");
       ProcUIShutdown();

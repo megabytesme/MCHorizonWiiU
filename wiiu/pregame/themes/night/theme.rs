@@ -5,7 +5,7 @@ use crate::session::SessionStatus;
 const ATLAS_WIDTH: u32 = 512;
 const ATLAS_HEIGHT: u32 = 512;
 const TEX_W: f32 = 1024.0;
-const TEX_H: f32 = 512.0;
+const TEX_H: f32 = 1024.0;
 const GLYPHS_PER_FACE: usize = 101;
 pub const ATLAS: Atlas = Atlas {
     width: ATLAS_WIDTH,
@@ -19,8 +19,16 @@ pub const ATLAS: Atlas = Atlas {
 pub struct MediaOverlay {
     pub icon_mask: u8,
     pub is_detail: u8,
-    pub has_screenshot: u8,
-    pub _pad: u8,
+    pub shot_count: u8,
+    pub shot_base: u8,
+    pub shot_mask: u16,
+    pub _pad: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct PaintMetrics {
+    pub max_scroll: f32,
+    pub body_box: Option<Rect>,
 }
 const GLYPHS: &[u8] = include_bytes!("night-fonts.bin");
 
@@ -345,8 +353,8 @@ impl Layout {
                         );
                     }
                     if !local.body.as_str().is_empty() {
-                        // Page with scrollable wrapped body card above action rows (e.g. Mod Detail).
-                        let y = 456.0;
+                        // Page with scrollable wrapped body + gallery card above action rows (e.g. Mod Detail).
+                        let y = 500.0;
                         let step = 58.0;
                         return Rect::new(
                             self.inset + 10.0,
@@ -426,14 +434,14 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout, media: MediaOverl
     canvas.solid(Rect::new(x, 101.0, layout.width(), 1.0), RULE);
 
     let baseline = if layout.display == Display::Tv {
-        194.0
+        178.0
     } else {
-        164.0
+        156.0
     };
     let detail_icon = media.is_detail != 0 && (media.icon_mask & 1) != 0;
-    let detail_shot = media.is_detail != 0 && media.has_screenshot != 0;
+    let detail_shot = media.is_detail != 0 && media.shot_count > 0 && (media.shot_mask & 1) != 0 && media.shot_base == 0;
     if detail_icon {
-        let icon_rect = Rect::new(x, baseline - 52.0, 64.0, 64.0);
+        let icon_rect = Rect::new(x, baseline - 48.0, 64.0, 64.0);
         rounded(canvas, Rect::new(icon_rect.x - 2.0, icon_rect.y - 2.0, 68.0, 68.0), 8.0, FOCUS);
         canvas.texture(icon_rect, art(512.0, 0.0, 64.0, 64.0), WHITE);
     }
@@ -451,16 +459,16 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout, media: MediaOverl
         x
     };
     let max_text_w = if detail_shot {
-        (layout.width() - 344.0).max(320.0)
+        (layout.width() - 210.0).max(320.0)
     } else if view.page == Page::Home && layout.display == Display::Tv {
         (layout.home_rows().x - x - 20.0).max(320.0)
     } else {
         layout.width()
     };
     let size: f32 = if layout.display == Display::Tv {
-        69.0
-    } else {
         64.0
+    } else {
+        58.0
     };
     let font = match view.session {
         _ if view.page == Page::Local => Font::Ui,
@@ -473,27 +481,23 @@ fn header(canvas: &mut Canvas<'_>, view: View, layout: Layout, media: MediaOverl
     let fitted_size = size.min(title_max_w / Font::Ui.advance(view.title(), 1.0).max(1.0));
     font.draw(canvas, [title_x, baseline], fitted_size, INK, view.title());
     let desc_px: f32 = if layout.display == Display::Tv {
-        28.0
+        26.0
     } else {
-        27.0
+        25.0
     };
     Font::Ui.draw(
         canvas,
-        [x, baseline + 40.0],
+        [x, baseline + 36.0],
         desc_px.min(max_text_w / Font::Ui.advance(view.description(), 1.0).max(1.0)),
         SOFT,
         view.description(),
     );
 
     if detail_shot {
-        let (shot_w, shot_h, shot_y) = if layout.display == Display::Tv {
-            (256.0, 144.0, 110.0)
-        } else {
-            (208.0, 117.0, 108.0)
-        };
+        let (shot_w, shot_h, shot_y) = (176.0, 99.0, 108.0);
         let shot_x = layout.right - shot_w;
-        rounded(canvas, Rect::new(shot_x - 3.0, shot_y - 3.0, shot_w + 6.0, shot_h + 6.0), 10.0, FOCUS);
-        canvas.texture(Rect::new(shot_x, shot_y, shot_w, shot_h), art(512.0, 64.0, 320.0, 180.0), WHITE);
+        rounded(canvas, Rect::new(shot_x - 2.0, shot_y - 2.0, shot_w + 4.0, shot_h + 4.0), 8.0, FOCUS);
+        canvas.texture(Rect::new(shot_x, shot_y, shot_w, shot_h), art(512.0, 64.0, 256.0, 144.0), WHITE);
     }
 
     if view.page == Page::Versions {
@@ -674,31 +678,18 @@ fn loading(canvas: &mut Canvas<'_>, view: View, layout: Layout, frame: u32) {
     Font::Mono.draw_bytes(canvas, [x + w - 87.0, y + 38.0], 26.0, INK, shown);
 }
 
-/// Pixel-measured word wrapping with viewport clipping and a visible scrollbar track/thumb.
-fn draw_wrapped_scrollable(
-    canvas: &mut Canvas<'_>,
-    rect: Rect,
-    px: f32,
-    line_h: f32,
-    color: Color,
-    text: &str,
-    scroll_y: i16,
-) {
-    let text_w = (rect.w - 28.0).max(80.0);
-    let mut lines: [(&str, usize); 64] = [("", 0); 64];
-    let mut line_count = 0usize;
-
+/// Streams wrapped lines for unlimited-length text without any fixed line/character ceiling.
+fn for_each_wrapped_line(text: &str, px: f32, text_w: f32, mut f: impl FnMut(usize, &str)) {
+    let mut line_idx = 0usize;
     for para in text.split('\n') {
         if para.trim().is_empty() {
-            if line_count < lines.len() {
-                lines[line_count] = ("", 0);
-                line_count += 1;
-            }
+            f(line_idx, "");
+            line_idx += 1;
             continue;
         }
         let bytes = para.as_bytes();
         let mut start = 0usize;
-        while start < bytes.len() && line_count < lines.len() {
+        while start < bytes.len() {
             while start < bytes.len() && bytes[start] == b' ' {
                 start += 1;
             }
@@ -708,7 +699,10 @@ fn draw_wrapped_scrollable(
             let mut end = start;
             let mut last_space = start;
             while end < bytes.len() {
-                let next = end + 1;
+                let mut next = end + 1;
+                while next < bytes.len() && !para.is_char_boundary(next) {
+                    next += 1;
+                }
                 if bytes[end] == b' ' {
                     last_space = end;
                 }
@@ -721,42 +715,160 @@ fn draw_wrapped_scrollable(
                 end = next;
             }
             if end == start {
-                end = (start + 1).min(bytes.len());
+                end = start + 1;
+                while end < bytes.len() && !para.is_char_boundary(end) {
+                    end += 1;
+                }
             }
-            lines[line_count] = (&para[start..end], end - start);
-            line_count += 1;
+            f(line_idx, &para[start..end]);
+            line_idx += 1;
             start = end;
         }
     }
+}
 
-    let content_h = (line_count as f32) * line_h;
+/// Unlimited-length word-wrapped scrollable container with optional inline multi-screenshot
+/// gallery (2-up grid, UV-clipped to `rect`) and interactive scrollbar track/thumb.
+/// Returns the computed `max_scroll` in logical pixels.
+fn draw_wrapped_scrollable(
+    canvas: &mut Canvas<'_>,
+    rect: Rect,
+    px: f32,
+    line_h: f32,
+    color: Color,
+    text: &str,
+    scroll_y: i32,
+    media: Option<MediaOverlay>,
+) -> f32 {
+    let text_w = (rect.w - 30.0).max(80.0);
+    let mut line_count = 0usize;
+    for_each_wrapped_line(text, px, text_w, |_, _| {
+        line_count += 1;
+    });
+
+    let text_h = (line_count as f32) * line_h;
+    let shot_count = media
+        .filter(|m| m.is_detail != 0)
+        .map_or(0usize, |m| usize::from(m.shot_count));
+
+    // Inline 2-column 16:9 screenshot gallery right below the full wrapped description.
+    let gap = 14.0;
+    let cols = 2usize;
+    let img_w = ((text_w - gap) / cols as f32).min(460.0).max(160.0);
+    let img_h = img_w * (9.0 / 16.0);
+    let caption_h = 22.0;
+    let gallery_header_h = if shot_count > 0 { 36.0 } else { 0.0 };
+    let shot_rows = if shot_count > 0 {
+        (shot_count + cols - 1) / cols
+    } else {
+        0
+    };
+    let gallery_h = if shot_count > 0 {
+        gallery_header_h + (shot_rows as f32) * (img_h + caption_h + gap)
+    } else {
+        0.0
+    };
+
+    let content_h = text_h + gallery_h + 12.0;
     let max_scroll = (content_h - rect.h).max(0.0);
-    let clamped_scroll = f32::from(scroll_y).max(0.0).min(max_scroll);
+    let clamped_scroll = (scroll_y as f32).max(0.0).min(max_scroll);
     let top_y = rect.y + px;
 
-    for i in 0..line_count {
+    // Pass 2: draw only lines visible within `rect`.
+    for_each_wrapped_line(text, px, text_w, |i, seg| {
         let baseline = top_y + (i as f32) * line_h - clamped_scroll;
         if baseline - px < rect.y - 2.0 || baseline > rect.y + rect.h + 2.0 {
-            continue;
+            return;
         }
-        let (seg, _) = lines[i];
         if !seg.is_empty() {
             Font::Ui.draw(canvas, [rect.x + 8.0, baseline], px, color, seg);
+        }
+    });
+
+    // Draw all mod screenshots inline inside the scrollable container with UV clipping.
+    if let Some(m) = media.filter(|m| m.is_detail != 0 && m.shot_count > 0) {
+        let gallery_y0 = rect.y + text_h + 14.0 - clamped_scroll;
+        let hdr_baseline = gallery_y0 + 18.0;
+        if hdr_baseline - 20.0 >= rect.y && hdr_baseline <= rect.y + rect.h {
+            canvas.solid_clipped(
+                Rect::new(rect.x + 8.0, gallery_y0 - 4.0, text_w, 1.0),
+                rect,
+                RULE,
+            );
+            Font::Mono.draw(
+                canvas,
+                [rect.x + 8.0, hdr_baseline],
+                18.0,
+                FOCUS,
+                "Mod Gallery",
+            );
+        }
+        let grid_y0 = gallery_y0 + gallery_header_h;
+        let shot_base = usize::from(m.shot_base);
+        for idx in 0..shot_count {
+            let row = idx / cols;
+            let col = idx % cols;
+            let sx = rect.x + 8.0 + (col as f32) * (img_w + gap);
+            let sy = grid_y0 + (row as f32) * (img_h + caption_h + gap);
+            if sy + img_h + caption_h < rect.y || sy > rect.y + rect.h {
+                continue;
+            }
+            let img_rect = Rect::new(sx, sy, img_w, img_h);
+            let border_rect = Rect::new(sx - 2.0, sy - 2.0, img_w + 4.0, img_h + 4.0);
+            let in_window = idx >= shot_base && idx < shot_base + 12;
+            let slot = idx.saturating_sub(shot_base);
+            let ready = in_window && ((m.shot_mask & (1u16 << slot)) != 0);
+            if ready {
+                canvas.solid_clipped(border_rect, rect, FOCUS);
+                let ax = 512.0 + ((slot % 2) as f32) * 256.0;
+                let ay = 64.0 + ((slot / 2) as f32) * 144.0;
+                canvas.texture_clipped(img_rect, art(ax, ay, 256.0, 144.0), rect, WHITE);
+            } else {
+                canvas.solid_clipped(border_rect, rect, RULE);
+                canvas.solid_clipped(img_rect, rect, RAISED);
+                let mid_y = sy + img_h * 0.5 + 6.0;
+                if mid_y - 18.0 >= rect.y && mid_y <= rect.y + rect.h {
+                    Font::Mono.draw(canvas, [sx + 14.0, mid_y], 17.0, MUTED, "Loading image...");
+                }
+            }
+            let cap_y = sy + img_h + 16.0;
+            if cap_y - 15.0 >= rect.y && cap_y <= rect.y + rect.h {
+                let n = (idx + 1) as u8;
+                let mut lbl = [b'I', b'm', b'a', b'g', b'e', b' ', b'0', b'0'];
+                let slice = if n >= 10 {
+                    lbl[6] = b'0' + (n / 10);
+                    lbl[7] = b'0' + (n % 10);
+                    &lbl[..]
+                } else {
+                    lbl[6] = b'0' + n;
+                    &lbl[..7]
+                };
+                Font::Mono.draw_bytes(canvas, [sx + 2.0, cap_y], 15.0, MUTED, slice);
+            }
         }
     }
 
     if max_scroll > 1.0 {
-        let track_x = rect.x + rect.w - 10.0;
+        let track_x = rect.x + rect.w - 12.0;
         let track_y = rect.y + 4.0;
         let track_h = (rect.h - 8.0).max(20.0);
-        canvas.solid(Rect::new(track_x, track_y, 5.0, track_h), RULE);
-        let thumb_h = (track_h * (rect.h / content_h)).max(24.0).min(track_h);
+        canvas.solid(Rect::new(track_x, track_y, 8.0, track_h), RULE);
+        let thumb_h = (track_h * (rect.h / content_h)).max(28.0).min(track_h);
         let thumb_y = track_y + (track_h - thumb_h) * (clamped_scroll / max_scroll);
-        canvas.solid(Rect::new(track_x, thumb_y, 5.0, thumb_h), FOCUS);
+        canvas.solid(Rect::new(track_x, thumb_y, 8.0, thumb_h), FOCUS);
     }
+
+    max_scroll
 }
 
-pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, media: MediaOverlay) {
+pub fn paint(
+    canvas: &mut Canvas<'_>,
+    view: View,
+    display: Display,
+    frame: u32,
+    media: MediaOverlay,
+) -> PaintMetrics {
+    let mut metrics = PaintMetrics::default();
     let layout = Layout::for_display(display);
     canvas.background = PAGE;
     canvas.texture(
@@ -799,15 +911,18 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
 
             let body_box = Rect::new(modal.x + 24.0, modal.y + 126.0, modal.w - 48.0, 304.0);
             rounded(canvas, body_box, 12.0, Color::rgba(14, 11, 34, 230));
-            draw_wrapped_scrollable(
+            let inner_box = Rect::new(body_box.x + 10.0, body_box.y + 8.0, body_box.w - 16.0, body_box.h - 16.0);
+            metrics.max_scroll = draw_wrapped_scrollable(
                 canvas,
-                Rect::new(body_box.x + 10.0, body_box.y + 8.0, body_box.w - 16.0, body_box.h - 16.0),
+                inner_box,
                 22.0,
                 30.0,
                 INK,
                 local.body.as_str(),
-                local.scroll_y,
+                view.scroll_y,
+                None,
             );
+            metrics.body_box = Some(body_box);
 
             for (index, row) in view.rows().enumerate() {
                 let rect = layout.row_rect(view, index);
@@ -820,9 +935,9 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
                 [layout.inset, 685.0],
                 20.0,
                 SOFT,
-                "A Update Now   B Remind Me Later   R-Stick / L / R Scroll",
+                "A Update Now   B Remind Me Later   R-Stick / Touch Scroll",
             );
-            return;
+            return metrics;
         }
     }
 
@@ -830,17 +945,20 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
 
     if let Some(local) = view.local {
         if view.page == Page::Local && !local.body.as_str().is_empty() {
-            let body_box = Rect::new(layout.inset, 248.0, layout.width(), 196.0);
+            let body_box = Rect::new(layout.inset, 224.0, layout.width(), 264.0);
             rounded(canvas, body_box, 14.0, PLATE);
-            draw_wrapped_scrollable(
+            let inner_box = Rect::new(body_box.x + 12.0, body_box.y + 10.0, body_box.w - 18.0, body_box.h - 20.0);
+            metrics.max_scroll = draw_wrapped_scrollable(
                 canvas,
-                Rect::new(body_box.x + 12.0, body_box.y + 10.0, body_box.w - 18.0, body_box.h - 20.0),
-                22.0,
-                29.0,
+                inner_box,
+                21.0,
+                28.0,
                 SOFT,
                 local.body.as_str(),
-                local.scroll_y,
+                view.scroll_y,
+                Some(media),
             );
+            metrics.body_box = Some(body_box);
         }
     }
 
@@ -910,4 +1028,5 @@ pub fn paint(canvas: &mut Canvas<'_>, view: View, display: Display, frame: u32, 
 
     canvas.solid(Rect::new(layout.inset, 653.0, layout.width(), 1.0), RULE);
     Font::Mono.draw(canvas, [layout.inset, 685.0], 20.0, SOFT, view.footer());
+    metrics
 }

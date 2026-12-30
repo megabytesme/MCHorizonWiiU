@@ -33,6 +33,9 @@ pub const SCROLL_UP: u8 = 20;
 pub const SCROLL_DOWN: u8 = 21;
 pub const PAGE_UP: u8 = 22;
 pub const PAGE_DOWN: u8 = 23;
+pub const REMOVE_MOD: u8 = 24;
+pub const MODS_PREV_PAGE: u8 = 25;
+pub const MODS_NEXT_PAGE: u8 = 26;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
@@ -72,6 +75,46 @@ pub struct LocalRow {
     pub state: u8,
 }
 
+/// Non-owning UTF-8 slice across the FFI boundary for unlimited-length scrollable body text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct BodySlice {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+impl Default for BodySlice {
+    fn default() -> Self {
+        Self {
+            ptr: core::ptr::null(),
+            len: 0,
+        }
+    }
+}
+
+impl BodySlice {
+    pub fn from_str(s: &str) -> Self {
+        if s.is_empty() {
+            Self::default()
+        } else {
+            Self {
+                ptr: s.as_ptr(),
+                len: s.len(),
+            }
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        if self.ptr.is_null() || self.len == 0 {
+            ""
+        } else {
+            // SAFETY: Constructed from a valid UTF-8 `&str` backed by `NightLauncherState.body_buf`
+            // on the single main thread, which remains stable for the duration of the frame.
+            unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.ptr, self.len)) }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct LocalMenu {
@@ -90,10 +133,10 @@ pub struct LocalMenu {
     pub settings: u8,
     pub input: Text<253>,
     pub input_limit: u16,
-    pub body: Text<1024>,
-    pub scroll_y: i16,
+    pub body: BodySlice,
+    pub scroll_y: i32,
     pub modal: u8,
-    pub _pad: u8,
+    pub _pad: [u8; 3],
 }
 
 impl core::fmt::Debug for LocalMenu {

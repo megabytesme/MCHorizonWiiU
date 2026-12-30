@@ -30,6 +30,9 @@ pub const RIGHT: u32 = 32;
 pub const ZL: u32 = 64;
 pub const ZR: u32 = 128;
 pub const BUTTON_Y: u32 = 256;
+pub const BUTTON_L: u32 = 2048;
+pub const BUTTON_R: u32 = 4096;
+pub const BUTTON_X: u32 = 8192;
 
 #[cfg(test)]
 mod font_atlas_tests {

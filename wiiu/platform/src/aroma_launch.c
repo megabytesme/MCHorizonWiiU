@@ -11,6 +11,47 @@
 #include <unistd.h>
 
 typedef int32_t (*RpxLoaderLaunchFn)(const char *path);
+typedef int32_t (*RpxLoaderUnmountFn)(void);
+typedef int32_t (*RpxLoaderGetVersionFn)(uint32_t *out_version);
+
+int32_t horizon_wiiu_aroma_unmount_current_bundle(void)
+{
+   OSDynLoad_Module handle = NULL;
+   OSDynLoad_Error err = OSDynLoad_Acquire("homebrew_rpx_loader", &handle);
+   if (err != OS_DYNLOAD_OK || !handle) {
+      OSReport("Horizon aroma: homebrew_rpx_loader unavailable for unmount (err=%d)\n",
+               (int)err);
+      return -1;
+   }
+
+   RpxLoaderGetVersionFn ver_fn = NULL;
+   if (OSDynLoad_FindExport(handle, OS_DYNLOAD_EXPORT_FUNC,
+                            "RL_GetVersion", (void **)&ver_fn) == OS_DYNLOAD_OK && ver_fn) {
+      uint32_t api_ver = 0;
+      int32_t vrc = ver_fn(&api_ver);
+      OSReport("Horizon aroma: homebrew_rpx_loader API version=%u (rc=%d)\n",
+               (unsigned)api_ver, (int)vrc);
+   }
+
+   RpxLoaderUnmountFn unmount_fn = NULL;
+   err = OSDynLoad_FindExport(handle, OS_DYNLOAD_EXPORT_FUNC,
+                              "RL_UnmountCurrentRunningBundle", (void **)&unmount_fn);
+   if (err != OS_DYNLOAD_OK || !unmount_fn) {
+      err = OSDynLoad_FindExport(handle, OS_DYNLOAD_EXPORT_FUNC,
+                                 "RPXLoader_UnmountCurrentRunningBundle", (void **)&unmount_fn);
+   }
+   if (err != OS_DYNLOAD_OK || !unmount_fn) {
+      OSReport("Horizon aroma: RL_UnmountCurrentRunningBundle export missing (err=%d)\n",
+               (int)err);
+      OSDynLoad_Release(handle);
+      return -1;
+   }
+
+   const int32_t rc = unmount_fn();
+   OSReport("Horizon aroma: RL_UnmountCurrentRunningBundle() rc=%d\n", (int)rc);
+   OSDynLoad_Release(handle);
+   return rc;
+}
 
 static const char *strip_sd_prefix(const char *path)
 {

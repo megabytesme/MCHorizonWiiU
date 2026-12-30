@@ -57,6 +57,7 @@ unsafe extern "C" {
     fn horizon_wiiu_app_root() -> *const std::ffi::c_char;
     fn horizon_wiiu_audio_claim();
     fn horizon_wiiu_audio_shutdown();
+    fn horizon_wiiu_aroma_unmount_current_bundle() -> i32;
     fn horizon_wiiu_aroma_launch_rpx(path: *const std::ffi::c_char) -> i32;
     fn horizon_wiiu_write_launch_ticket(
         app_root: *const std::ffi::c_char,
@@ -216,7 +217,8 @@ struct NightLauncherState {
     page: Page,
     prompt: TextPrompt,
     status_note: String,
-    scroll_y: i16,
+    body_buf: String,
+    scroll_y: i32,
     update_modal_dismissed: bool,
     mcp_service: Option<Service<NightMcpBackend>>,
 }
@@ -251,6 +253,7 @@ impl NightLauncherState {
             page: Page::Home,
             prompt: TextPrompt::None,
             status_note: String::new(),
+            body_buf: String::new(),
             scroll_y: 0,
             update_modal_dismissed: false,
             mcp_service: None,
@@ -261,7 +264,10 @@ impl NightLauncherState {
             hub::LAUNCHER_VERSION
         ));
         let _ = fs::remove_file(state.base.join("MCHorizonWiiU.part"));
+        let _ = fs::remove_file(state.base.join("MCHorizonWiiU.wuhb.pending"));
         let _ = fs::remove_file(state.base.join("cache").join("updater.rpx"));
+        let _ = fs::remove_file(state.base.join("cache").join("updater.log"));
+        Self::ensure_aroma_home_menu_ignore(&state.base);
         // Stage bundled SVOX PicoTTS en-GB lingware from /vol/content/tts/en-GB/ to SD if missing/mismatched.
         Self::stage_bundled_tts_lingware(&state.base);
         // Avoid synchronous HTTPS/TLS or MCP vault init on the CafeOS main thread during boot.
@@ -285,6 +291,40 @@ impl NightLauncherState {
         state.refresh_engines();
         state.refresh_worlds();
         state
+    }
+
+    fn ensure_aroma_home_menu_ignore(base: &PathBuf) {
+        let Some(apps_dir) = base.parent() else {
+            return;
+        };
+        if apps_dir.file_name().and_then(|s| s.to_str()) != Some("apps") {
+            return;
+        }
+        let app_folder = base
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("MCHorizonWiiU");
+        let pattern = format!("{app_folder}/engines/*");
+        let ignore_path = apps_dir.join(".ignore");
+        let existing = fs::read_to_string(&ignore_path).unwrap_or_default();
+        if existing
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(&pattern))
+        {
+            return;
+        }
+        let mut updated = existing;
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(&pattern);
+        updated.push('\n');
+        if fs::write(&ignore_path, updated).is_ok() {
+            report(&format!(
+                "Horizon Night: added '{pattern}' to {} for Wii U Home Menu hygiene",
+                ignore_path.display()
+            ));
+        }
     }
 
     fn stage_bundled_tts_lingware(base: &PathBuf) {
@@ -565,30 +605,59 @@ impl NightLauncherState {
                 }
             });
             if let Some((msg, need_refresh)) = finished {
-                if let Some(rest) = msg.strip_prefix("PENDING_UPDATER:") {
+                if let Some(rest) = msg.strip_prefix("APPLY_SELF_UPDATE:") {
                     let mut parts = rest.splitn(2, ':');
                     let ver = parts.next().unwrap_or("new");
                     let mb = parts.next().unwrap_or("?");
                     report(&format!(
-                        "Horizon Night: verified v{ver} ({mb} MB) -> chain-loading cache/updater.rpx"
+                        "Horizon Night: verified v{ver} ({mb} MB) -> unmounting bundle & swapping in-process"
                     ));
-                    unsafe { horizon_wiiu_audio_shutdown() };
-                    let c_upd = CString::new("wiiu/apps/MCHorizonWiiU/cache/updater.rpx").unwrap();
-                    let rc = unsafe { horizon_wiiu_aroma_launch_rpx(c_upd.as_ptr()) };
-                    if rc == 0 {
-                        self.status_note = format!("Applying Horizon Night v{ver} update...");
-                        self.page = Page::Home;
-                    } else {
-                        unsafe { horizon_wiiu_audio_claim() };
-                        // Non-Aroma fallback (e.g. Cemu): attempt direct swap, else leave .wuhb.pending
-                        let pending = self.base.join("MCHorizonWiiU.wuhb.pending");
-                        let dest = self.base.join("MCHorizonWiiU.wuhb");
-                        let _ = fs::remove_file(&dest);
-                        self.status_note = match fs::rename(&pending, &dest) {
-                            Ok(()) => format!("Updated Horizon Night to v{ver} ({mb} MB). Restart to apply."),
-                            Err(e) => format!("Verified v{ver} ({mb} MB) in .wuhb.pending (swap errno: {e})."),
-                        };
-                        self.page = Page::Home;
+                    // Release Aroma's wuhbrom: lock on MCHorizonWiiU.wuhb; do NOT read /vol/content after this!
+                    let unmount_rc = unsafe { horizon_wiiu_aroma_unmount_current_bundle() };
+                    report(&format!(
+                        "Horizon Night: RPXLoader_UnmountCurrentRunningBundle rc={unmount_rc}"
+                    ));
+                    let pending = self.base.join("MCHorizonWiiU.wuhb.pending");
+                    let dest = self.base.join("MCHorizonWiiU.wuhb");
+                    let rm_res = fs::remove_file(&dest);
+                    if let Err(ref e) = rm_res {
+                        report(&format!("Horizon Night: remove old .wuhb err={e}"));
+                    }
+                    match fs::rename(&pending, &dest) {
+                        Ok(()) => {
+                            if let Ok(f) = fs::File::open(&dest) {
+                                let _ = f.sync_all();
+                            }
+                            report(&format!(
+                                "Horizon Night: swapped MCHorizonWiiU.wuhb -> v{ver} ({mb} MB); relaunching"
+                            ));
+                            self.media.shutdown();
+                            unsafe { horizon_wiiu_audio_shutdown() };
+                            let c_wuhb =
+                                CString::new("wiiu/apps/MCHorizonWiiU/MCHorizonWiiU.wuhb").unwrap();
+                            let launch_rc =
+                                unsafe { horizon_wiiu_aroma_launch_rpx(c_wuhb.as_ptr()) };
+                            if launch_rc == 0 {
+                                self.status_note =
+                                    format!("Restarting into Horizon Night v{ver}...");
+                                self.page = Page::Home;
+                            } else {
+                                unsafe { horizon_wiiu_audio_claim() };
+                                self.status_note = format!(
+                                    "Updated Horizon Night to v{ver} ({mb} MB). Restart to apply."
+                                );
+                                self.page = Page::Home;
+                            }
+                        }
+                        Err(e) => {
+                            report(&format!(
+                                "Horizon Night: rename .pending -> .wuhb failed: {e} (unmount_rc={unmount_rc})"
+                            ));
+                            self.status_note = format!(
+                                "Update swap failed ({e}); .wuhb.pending kept on SD."
+                            );
+                            self.page = Page::Home;
+                        }
                     }
                 } else {
                     self.status_note = msg;
@@ -981,7 +1050,7 @@ impl NightLauncherState {
                     for m in filtered.iter().skip(page * per_page).take(per_page) {
                         let st = if m.installed { SELECTED } else { ACTIVE };
                         let detail = if m.installed {
-                            format!("Installed ({}) - [A] Details", m.kind)
+                            format!("Installed ({}) - [A] Info | [X] Remove", m.kind)
                         } else {
                             format!("{} v{} - [A] Details", m.kind, m.version)
                         };
@@ -1005,8 +1074,8 @@ impl NightLauncherState {
                 if let Some(m) = self.selected_mod.clone() {
                     let ver = self
                         .active_engine()
-                        .map(|e| e.manifest.minecraft_version.as_str())
-                        .unwrap_or("26.4.1");
+                        .map(|e| e.manifest.minecraft_version.clone())
+                        .unwrap_or_else(|| "26.4.1".to_owned());
                     out.title = Text::new(&format!("{} v{}", m.name, m.version));
                     let header_desc = if !m.summary.is_empty() {
                         m.summary.replace('\r', " ").replace('\n', " ")
@@ -1041,10 +1110,15 @@ impl NightLauncherState {
                         body.push_str("\n\n");
                     }
                     body.push_str(&full_desc);
-                    out.body = Text::new(&body);
+                    self.body_buf = body;
+                    out.body = BodySlice::from_str(&self.body_buf);
                     out.scroll_y = self.scroll_y;
                     if m.installed {
-                        push_row("Installed", &format!("mods/{ver}/{}.hmod", m.id), SELECTED);
+                        push_row(
+                            "Remove Mod (Uninstall)",
+                            &format!("[A]/[X] Delete mods/{ver}/{}.hmod", m.id),
+                            ACTIVE,
+                        );
                     } else {
                         push_row("Install Mod", &format!("Download for Minecraft {ver}"), ACTIVE);
                     }
@@ -1087,7 +1161,8 @@ impl NightLauncherState {
                         }
                     }
                 }
-                out.body = Text::new(body.trim());
+                self.body_buf = body.trim().to_owned();
+                out.body = BodySlice::from_str(&self.body_buf);
                 out.scroll_y = self.scroll_y;
                 push_row("[A] Update Now", "Download & install", SELECTED);
                 push_row("[B] Remind Me Later", "Continue to Night", ACTIVE);
@@ -1309,13 +1384,38 @@ impl NightLauncherState {
                 self.scroll_y = (self.scroll_y - 16).max(0);
             }
             SCROLL_DOWN => {
-                self.scroll_y = (self.scroll_y + 16).min(1200);
+                self.scroll_y = self.scroll_y.saturating_add(16);
             }
             PAGE_UP => {
-                self.scroll_y = (self.scroll_y - 110).max(0);
+                self.scroll_y = (self.scroll_y - 180).max(0);
             }
             PAGE_DOWN => {
-                self.scroll_y = (self.scroll_y + 110).min(1200);
+                self.scroll_y = self.scroll_y.saturating_add(180);
+            }
+            REMOVE_MOD => {
+                self.handle_remove_mod(usize::from(index));
+            }
+            MODS_PREV_PAGE => {
+                if self.page == Page::Mods {
+                    let filtered_len = self.filtered_mods().len();
+                    let total_pages = (filtered_len.max(1) + 2) / 3;
+                    if total_pages > 1 {
+                        self.mods_page = if self.mods_page == 0 {
+                            total_pages - 1
+                        } else {
+                            self.mods_page - 1
+                        };
+                    }
+                }
+            }
+            MODS_NEXT_PAGE => {
+                if self.page == Page::Mods {
+                    let filtered_len = self.filtered_mods().len();
+                    let total_pages = (filtered_len.max(1) + 2) / 3;
+                    if total_pages > 1 {
+                        self.mods_page = (self.mods_page + 1) % total_pages;
+                    }
+                }
             }
             TEXT_ACCEPTED => {
                 let text = input.trim();
@@ -1466,10 +1566,10 @@ impl NightLauncherState {
             Page::ModDetail => {
                 if idx == 0 {
                     if let (Some(eng), Some(m)) = (self.active_engine().cloned(), self.selected_mod.clone()) {
-                        if !m.installed {
-                            self.start_async_mod_install(eng.manifest.id, m);
+                        if m.installed {
+                            self.uninstall_mod_by_id(&eng.manifest.id, &m.id, &m.name);
                         } else {
-                            self.page = Page::Mods;
+                            self.start_async_mod_install(eng.manifest.id, m);
                         }
                     }
                 } else {
@@ -1555,6 +1655,62 @@ impl NightLauncherState {
             }
             Page::About => self.page = Page::Versions,
             Page::Home | Page::Microsoft => self.page = Page::Home,
+        }
+    }
+
+    fn uninstall_mod_by_id(&mut self, engine_id: &str, mod_id: &str, mod_name: &str) {
+        match hub::remove_mod_from_engine(&self.base, engine_id, mod_id) {
+            Ok(_) => {
+                for entry in &mut self.catalog_mods {
+                    if entry.id == mod_id {
+                        entry.installed = false;
+                    }
+                }
+                if let Some(sel) = &mut self.selected_mod {
+                    if sel.id == mod_id {
+                        sel.installed = false;
+                    }
+                }
+                self.status_note = format!("Removed {mod_name}.");
+                report(&format!("Horizon Night: uninstalled mod {mod_id} from {engine_id}"));
+            }
+            Err(e) => {
+                self.status_note = format!("Remove failed: {e}");
+                report(&format!("Horizon Night: uninstall mod {mod_id} failed: {e}"));
+            }
+        }
+    }
+
+    fn handle_remove_mod(&mut self, idx: usize) {
+        let Some(eng) = self.active_engine().cloned() else {
+            return;
+        };
+        match self.page {
+            Page::Mods => {
+                let filtered: Vec<hub::CatalogModEntry> =
+                    self.filtered_mods().into_iter().cloned().collect();
+                let per_page = 3usize;
+                let total_pages = (filtered.len().max(1) + per_page - 1) / per_page;
+                let page = self.mods_page.min(total_pages.saturating_sub(1));
+                let page_items: Vec<hub::CatalogModEntry> = filtered
+                    .into_iter()
+                    .skip(page * per_page)
+                    .take(per_page)
+                    .collect();
+                if let Some(m) = page_items.get(idx) {
+                    if m.installed {
+                        self.uninstall_mod_by_id(&eng.manifest.id, &m.id, &m.name);
+                    }
+                }
+            }
+            Page::ModDetail => {
+                if let Some(m) = self.selected_mod.clone() {
+                    if m.installed {
+                        self.uninstall_mod_by_id(&eng.manifest.id, &m.id, &m.name);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1720,13 +1876,16 @@ pub extern "C" fn horizon_hosted_game_run() -> i32 {
 pub struct NightMediaOverlay {
     pub icon_mask: u8,
     pub is_detail: u8,
-    pub has_screenshot: u8,
-    pub _pad: u8,
+    pub shot_count: u8,
+    pub shot_base: u8,
+    pub shot_mask: u16,
+    pub _pad: u16,
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn horizon_night_poll_media(
     out_overlay: *mut NightMediaOverlay,
+    scroll_y: i32,
     upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
 ) {
     if out_overlay.is_null() {
@@ -1759,16 +1918,31 @@ pub unsafe extern "C" fn horizon_night_poll_media(
             let u0 = urls.first().map(String::as_str).unwrap_or("");
             let u1 = urls.get(1).map(String::as_str).unwrap_or("");
             let u2 = urls.get(2).map(String::as_str).unwrap_or("");
-            let (mask, _) = guard.media.sync_slots([u0, u1, u2], "", upload_cb);
+            let (mask, _) = guard.media.sync_slots([u0, u1, u2], &[], 0, upload_cb);
             overlay.icon_mask = mask;
         }
         Page::ModDetail => {
             overlay.is_detail = 1;
             if let Some(m) = guard.selected_mod.clone() {
-                let shot = m.screenshots.first().map(String::as_str).unwrap_or("");
-                let (mask, has_shot) = guard.media.sync_slots([m.icon_url.as_str(), "", ""], shot, upload_cb);
+                let total = m.screenshots.len().min(255);
+                // If a mod has > 12 screenshots, slide the 12-slot window along scroll_y.
+                let shot_base = if total > mod_media::MAX_SHOT_SLOTS {
+                    let row_est = (scroll_y.max(0) as usize) / 210;
+                    let approx_idx = row_est.saturating_mul(2);
+                    approx_idx.min(total - mod_media::MAX_SHOT_SLOTS) & !1usize
+                } else {
+                    0
+                };
+                let (mask, shot_mask) = guard.media.sync_slots(
+                    [m.icon_url.as_str(), "", ""],
+                    &m.screenshots,
+                    shot_base,
+                    upload_cb,
+                );
                 overlay.icon_mask = mask & 1;
-                overlay.has_screenshot = if has_shot { 1 } else { 0 };
+                overlay.shot_count = total as u8;
+                overlay.shot_base = shot_base as u8;
+                overlay.shot_mask = shot_mask;
             }
         }
         _ => {}

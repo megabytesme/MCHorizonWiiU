@@ -195,3 +195,19 @@ pub fn precompile_engine_mods(app_root: &Path, engine_id: &str) -> PrecompileRep
 
     report
 }
+
+/// Removes the precompiled `cache/pulley32be/<sha256>.cwasm` artifact associated
+/// with a `.hmod` archive's `mod.wasm` (if present). Must be called before
+/// deleting the `.hmod` file.
+pub fn remove_mod_cwasm(app_root: &Path, hmod_path: &Path) {
+    let Ok(Some(wasm_bytes)) = extract_mod_wasm_from_hmod(hmod_path) else {
+        return;
+    };
+    let digest = format!("{:x}", Sha256::digest(&wasm_bytes));
+    let cwasm = app_root
+        .join("cache")
+        .join("pulley32be")
+        .join(format!("{digest}.cwasm"));
+    let _ = fs::remove_file(&cwasm);
+    let _ = fs::remove_file(cwasm.with_extension("cwasm.tmp"));
+}

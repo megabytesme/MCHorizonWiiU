@@ -211,13 +211,15 @@ pub struct CatalogModEntry {
 }
 
 /// Folds accented Latin characters and typographic punctuation into clean printable ASCII
-/// so the Wii U Night baked ASCII font never renders `?` for accented mod titles/descriptions.
-pub fn ascii_fold(input: &str) -> String {
+/// while preserving `\n` paragraph breaks for multi-paragraph scrollable descriptions.
+pub fn ascii_fold_multiline(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
             ' '..='~' => out.push(ch),
-            '\n' | '\r' | '\t' => out.push(' '),
+            '\n' => out.push('\n'),
+            '\r' => {}
+            '\t' => out.push(' '),
             'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => out.push('a'),
             'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' | 'Ā' => out.push('A'),
             'é' | 'è' | 'ê' | 'ë' | 'ē' => out.push('e'),
@@ -249,6 +251,37 @@ pub fn ascii_fold(input: &str) -> String {
         }
     }
     out
+}
+
+/// Folds accented Latin characters and typographic punctuation into single-line printable ASCII
+/// so the Wii U Night baked ASCII font never renders `?` for accented mod titles/labels.
+pub fn ascii_fold(input: &str) -> String {
+    ascii_fold_multiline(input).replace('\n', " ")
+}
+
+/// Extracts `![alt](https://...)` markdown image URLs embedded in mod descriptions/READMEs.
+fn extract_markdown_image_urls(text: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if bytes[i] == b'!' && bytes[i + 1] == b'[' {
+            if let Some(close_bracket) = text[i + 2..].find("](") {
+                let url_start = i + 2 + close_bracket + 2;
+                if let Some(close_paren) = text[url_start..].find(')') {
+                    let raw = text[url_start..url_start + close_paren].trim();
+                    let url = raw.split_whitespace().next().unwrap_or("");
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        urls.push(url.to_owned());
+                    }
+                    i = url_start + close_paren + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    urls
 }
 
 fn default_channel() -> String {
@@ -753,12 +786,12 @@ pub fn download_engine_from_catalog(
     with_large_stack(move || download_engine_with_progress(&root, &entry, None))?
 }
 
-/// Self-update of `MCHorizonWiiU.wuhb`:
-/// 1) Downloads & SHA-256-verifies to `MCHorizonWiiU.wuhb.pending` (avoiding EEXIST
-///    on Aroma's mounted `MCHorizonWiiU.wuhb` file handle).
-/// 2) Stages bundled `/vol/content/updater.rpx` to `cache/updater.rpx`.
-/// 3) Caller shuts down AX and chain-loads `cache/updater.rpx` via `homebrew_rpx_loader`
-///    to unmount, atomically swap `.pending -> .wuhb`, and relaunch Night.
+/// Single in-process self-update of `MCHorizonWiiU.wuhb`:
+/// 1) Downloads & SHA-256-verifies `MCHorizonWiiU.wuhb.pending` on SD.
+/// 2) Caller calls `RL_UnmountCurrentRunningBundle()` via `homebrew_rpx_loader`
+///    to release IOSU's `wuhbrom:` handle, swaps `.pending` -> `.wuhb` cleanly,
+///    shuts down `AXQuit()`, and calls `RL_LaunchHomebrew()` to restart into
+///    the new version in one hop.
 pub fn download_launcher_update_progress(
     app_root: &Path,
     release: &LauncherRelease,
@@ -776,36 +809,8 @@ pub fn download_launcher_update_progress(
         progress,
     )?;
 
-    // Stage updater.rpx from the WUHB's /vol/content/updater.rpx to cache/updater.rpx
-    let cache_dir = app_root.join("cache");
-    let _ = fs::create_dir_all(&cache_dir);
-    let staged_updater = cache_dir.join("updater.rpx");
-    let bundled_updater = Path::new("/vol/content/updater.rpx");
-    let has_updater = if bundled_updater.is_file() {
-        let _ = fs::remove_file(&staged_updater);
-        fs::copy(bundled_updater, &staged_updater).is_ok()
-    } else {
-        staged_updater.is_file()
-    };
-
     let mb = bytes as f64 / (1024.0 * 1024.0);
-    if has_updater {
-        Ok(format!("PENDING_UPDATER:{}:{mb:.1}", release.version))
-    } else {
-        // Fallback when running outside a WUHB (e.g. direct RPX): try direct swap.
-        let dest = app_root.join("MCHorizonWiiU.wuhb");
-        let _ = fs::remove_file(&dest);
-        match fs::rename(&pending, &dest) {
-            Ok(()) => Ok(format!(
-                "Updated MCHorizonWiiU to v{} ({mb:.1} MB). Restart to apply.",
-                release.version
-            )),
-            Err(e) => Ok(format!(
-                "Verified v{} ({mb:.1} MB) as .wuhb.pending (swap deferred: {e}).",
-                release.version
-            )),
-        }
-    }
+    Ok(format!("APPLY_SELF_UPDATE:{}:{mb:.1}", release.version))
 }
 
 /// Optional self-update of `MCHorizonWiiU.wuhb` via CafeOS-safe unlink-before-rename.
@@ -1424,11 +1429,11 @@ pub fn fetch_compatible_mods(
             .unwrap_or("");
         let name = ascii_fold(proj.get("name").and_then(|v| v.as_str()).unwrap_or(id));
         let summary = ascii_fold(proj.get("summary").and_then(|v| v.as_str()).unwrap_or(""));
-        let description = ascii_fold(
-            proj.get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&summary),
-        );
+        let raw_description = proj
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&summary);
+        let description = ascii_fold_multiline(raw_description);
         let license = ascii_fold(proj.get("license").and_then(|v| v.as_str()).unwrap_or(""));
         let authors = proj
             .get("authors")
@@ -1459,16 +1464,26 @@ pub fn fetch_compatible_mods(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
-        let screenshots = proj
-            .get("screenshots")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(str::to_owned))
-                    .take(4)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut screenshots: Vec<String> = Vec::new();
+        for field in ["screenshots", "gallery", "images"] {
+            if let Some(arr) = proj.get(field).and_then(|v| v.as_array()) {
+                for item in arr {
+                    let url = item
+                        .as_str()
+                        .or_else(|| item.get("url").and_then(|u| u.as_str()));
+                    if let Some(u) = url {
+                        if !u.is_empty() && !screenshots.iter().any(|s| s == u) {
+                            screenshots.push(u.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        for u in extract_markdown_image_urls(raw_description) {
+            if u != icon_url && !screenshots.iter().any(|s| s == &u) {
+                screenshots.push(u);
+            }
+        }
         let installed = mods_dir.join(format!("{id}.hmod")).is_file();
         results.push(CatalogModEntry {
             id: id.to_owned(),
@@ -1577,4 +1592,85 @@ pub fn install_mod_to_engine(
     let eid = engine_id.to_owned();
     let entry = entry.clone();
     with_large_stack(move || install_mod_to_engine_progress(&root, &eid, &entry, None))?
+}
+
+fn prune_mod_entry_from_file(mods_txt: &Path, mod_id: &str) {
+    let Ok(existing) = fs::read_to_string(mods_txt) else {
+        return;
+    };
+    let needle = format!("mod.{mod_id}:");
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed = false;
+    for line in existing.lines() {
+        if line.trim_start().starts_with(&needle) {
+            removed = true;
+        } else {
+            kept.push(line);
+        }
+    }
+    if removed {
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let part = mods_txt.with_extension("txt.part");
+        if fs::write(&part, &out).is_ok() {
+            let _ = fs::remove_file(mods_txt);
+            let _ = fs::rename(&part, mods_txt);
+        } else {
+            let _ = fs::write(mods_txt, &out);
+        }
+    }
+}
+
+/// Uninstalls a mod cleanly from Horizon Night:
+/// 1) Removes its precompiled `cache/pulley32be/<sha256>.cwasm` if it contains `mod.wasm`.
+/// 2) Deletes `mods/<engine_id>/<id>.hmod`, `horizon-mods/<id>.hmod`, and `game/horizon-mods/<id>.hmod`.
+/// 3) Prunes `mod.<id>:*` from `horizon-mods.txt` (and `game/horizon-mods.txt` if present).
+/// 4) Cleans up any stale mod-content staging marker/directory for `<id>`.
+pub fn remove_mod_from_engine(
+    app_root: &Path,
+    engine_id: &str,
+    mod_id: &str,
+) -> Result<String, String> {
+    if !valid_id(engine_id) || mod_id.is_empty() || mod_id.contains('/') || mod_id.contains('\\') {
+        return Err("invalid engine or mod id".to_owned());
+    }
+    let fname = format!("{mod_id}.hmod");
+    let engine_hmod = app_root.join("mods").join(engine_id).join(&fname);
+    let synced_hmod = app_root.join("horizon-mods").join(&fname);
+    let game_synced_hmod = app_root.join("game").join("horizon-mods").join(&fname);
+
+    // Clean precompiled pulley32be .cwasm before deleting the .hmod archive.
+    if engine_hmod.is_file() {
+        crate::wasm_precompile::remove_mod_cwasm(app_root, &engine_hmod);
+    } else if synced_hmod.is_file() {
+        crate::wasm_precompile::remove_mod_cwasm(app_root, &synced_hmod);
+    }
+
+    let _ = fs::remove_file(&engine_hmod);
+    let _ = fs::remove_file(&synced_hmod);
+    let _ = fs::remove_file(&game_synced_hmod);
+
+    // Re-sync horizon-mods/ and prune mod.<id> entries from horizon-mods.txt.
+    sync_mods_to_horizon_mods(app_root, engine_id);
+    prune_mod_entry_from_file(&app_root.join("horizon-mods.txt"), mod_id);
+    prune_mod_entry_from_file(&app_root.join("game").join("horizon-mods.txt"), mod_id);
+
+    // Clean any stale mod-content staging directory or marker.
+    let stale_dirs = [
+        app_root.join("cache").join("mod_content").join(mod_id),
+        app_root.join("cache").join("mod-content").join(mod_id),
+        app_root.join("horizon-mods").join(format!("{mod_id}.extracted")),
+        app_root.join("game").join("horizon-mods").join(format!("{mod_id}.extracted")),
+    ];
+    for p in &stale_dirs {
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(p);
+        } else if p.is_file() {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    Ok(format!("Removed mod {mod_id}"))
 }

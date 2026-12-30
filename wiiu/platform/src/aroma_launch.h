@@ -25,6 +25,12 @@ typedef struct HorizonDiscoveredEngine {
    uint8_t reserved[6];
 } HorizonDiscoveredEngine;
 
+/* Unmount the currently running .wuhb bundle via Aroma's homebrew_rpx_loader
+ * (RL_UnmountCurrentRunningBundle) to release IOSU's wuhbrom: handle before
+ * replacing the active .wuhb file on SD. Do NOT read /vol/content afterward.
+ * Returns 0 on success, or a negative RPXLoaderStatus / -1 when unavailable. */
+int32_t horizon_wiiu_aroma_unmount_current_bundle(void);
+
 /* Normalize a Cafe SD path (/vol/external01/...) to SD-relative and request
  * Aroma's homebrew_rpx_loader to chain-load the target .rpx/.wuhb.
  * Returns 0 on Aroma handoff success, or -1 when Aroma's loader is absent. */

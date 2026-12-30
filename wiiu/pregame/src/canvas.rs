@@ -2,7 +2,7 @@
 
 pub const WIDTH: f32 = 1280.0;
 pub const HEIGHT: f32 = 720.0;
-pub const CAPACITY: usize = 5120;
+pub const CAPACITY: usize = 16384;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Display {
@@ -94,6 +94,34 @@ impl<'a> Canvas<'a> {
     pub fn solid(&mut self, rect: Rect, color: Color) {
         let [u, v] = self.white;
         self.texture(rect, Rect::new(u, v, 0.0, 0.0), color);
+    }
+
+    pub fn solid_clipped(&mut self, rect: Rect, clip: Rect, color: Color) {
+        let [u, v] = self.white;
+        self.texture_clipped(rect, Rect::new(u, v, 0.0, 0.0), clip, color);
+    }
+
+    /// Draws a textured quad clipped cleanly to `clip` by proportionally adjusting UVs.
+    pub fn texture_clipped(&mut self, rect: Rect, uv: Rect, clip: Rect, color: Color) {
+        if rect.w <= 0.0 || rect.h <= 0.0 || clip.w <= 0.0 || clip.h <= 0.0 {
+            return;
+        }
+        let x0 = rect.x.max(clip.x);
+        let y0 = rect.y.max(clip.y);
+        let x1 = (rect.x + rect.w).min(clip.x + clip.w);
+        let y1 = (rect.y + rect.h).min(clip.y + clip.h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let u0 = uv.x + uv.w * ((x0 - rect.x) / rect.w);
+        let v0 = uv.y + uv.h * ((y0 - rect.y) / rect.h);
+        let uw = uv.w * ((x1 - x0) / rect.w);
+        let vh = uv.h * ((y1 - y0) / rect.h);
+        self.texture(
+            Rect::new(x0, y0, x1 - x0, y1 - y0),
+            Rect::new(u0, v0, uw, vh),
+            color,
+        );
     }
 
     /// The source rectangle is normalized from 0 to 1 in both atlas axes.

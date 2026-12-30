@@ -15,12 +15,13 @@ pub const ICON_W: u32 = 64;
 pub const ICON_H: u32 = 64;
 pub const ICON_BYTES: usize = (ICON_W * ICON_H * 4) as usize; // 16 KiB
 
-pub const SHOT_W: u32 = 320;
-pub const SHOT_H: u32 = 180;
-pub const SHOT_BYTES: usize = (SHOT_W * SHOT_H * 4) as usize; // 225 KiB
+pub const SHOT_W: u32 = 256;
+pub const SHOT_H: u32 = 144;
+pub const SHOT_BYTES: usize = (SHOT_W * SHOT_H * 4) as usize; // 144 KiB
+pub const MAX_SHOT_SLOTS: usize = 12;
 
-/// Strict in-RAM decoded thumbnail budget (8 MiB, well within the 16 MiB cap).
-const MAX_RAM_BYTES: usize = 8 * 1024 * 1024;
+/// Bounded in-RAM decoded thumbnail LRU (12 MiB, safe for MEM2).
+const MAX_RAM_BYTES: usize = 12 * 1024 * 1024;
 /// Maximum raw HTTP image download size to protect MEM2 during decode.
 const MAX_DOWNLOAD_BYTES: usize = 6 * 1024 * 1024;
 
@@ -107,9 +108,9 @@ pub struct ModMediaManager {
     cache: Arc<Mutex<CacheInner>>,
     tx: Option<Sender<MediaRequest>>,
     worker: Option<std::thread::JoinHandle<()>>,
-    // Track what is currently uploaded to the 4 GX2 atlas slots so we only patch on change.
+    // Track what is currently uploaded to the GX2 1024x1024 atlas slots so we only patch on change.
     uploaded_icons: [Option<String>; 3],
-    uploaded_shot: Option<String>,
+    uploaded_shots: [Option<String>; MAX_SHOT_SLOTS],
 }
 
 impl ModMediaManager {
@@ -145,7 +146,7 @@ impl ModMediaManager {
             tx: has_worker.then_some(tx),
             worker,
             uploaded_icons: [None, None, None],
-            uploaded_shot: None,
+            uploaded_shots: std::array::from_fn(|_| None),
         }
     }
 
@@ -181,15 +182,17 @@ impl ModMediaManager {
         None
     }
 
-    /// Synchronizes the 3 icon slots (at x=512, 576, 640, y=0) and 1 screenshot slot
-    /// (at x=512, y=64) with the GX2 HUD atlas via `upload_cb(x, y, w, h, rgba_ptr)`.
-    /// Returns `(icon_mask, has_screenshot)`.
+    /// Synchronizes the 3 icon slots (x=512, 576, 640, y=0) and up to 12 screenshot slots
+    /// (2 columns x 6 rows of 256x144 starting at x=512, y=64 in the 1024x1024 GX2 atlas)
+    /// via `upload_cb(x, y, w, h, rgba_ptr)`.
+    /// Returns `(icon_mask, shot_mask)`.
     pub fn sync_slots(
         &mut self,
         icon_urls: [&str; 3],
-        shot_url: &str,
+        shot_urls: &[String],
+        shot_base: usize,
         upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
-    ) -> (u8, bool) {
+    ) -> (u8, u16) {
         let mut icon_mask = 0u8;
         for (slot, url) in icon_urls.iter().enumerate() {
             if url.is_empty() {
@@ -206,19 +209,27 @@ impl ModMediaManager {
                 }
             }
         }
-        let mut has_shot = false;
-        if !shot_url.is_empty() {
-            if let Some(rgba) = self.request_or_get(MediaKind::Screenshot, shot_url) {
+        let mut shot_mask = 0u16;
+        for slot in 0..MAX_SHOT_SLOTS {
+            let Some(url) = shot_urls.get(shot_base + slot) else {
+                break;
+            };
+            if url.is_empty() {
+                continue;
+            }
+            if let Some(rgba) = self.request_or_get(MediaKind::Screenshot, url) {
                 if rgba.len() == SHOT_BYTES {
-                    if self.uploaded_shot.as_deref() != Some(shot_url) {
-                        unsafe { upload_cb(512, 64, SHOT_W, SHOT_H, rgba.as_ptr()) };
-                        self.uploaded_shot = Some(shot_url.to_owned());
+                    if self.uploaded_shots[slot].as_deref() != Some(url.as_str()) {
+                        let x = 512 + ((slot as u32) % 2) * SHOT_W;
+                        let y = 64 + ((slot as u32) / 2) * SHOT_H;
+                        unsafe { upload_cb(x, y, SHOT_W, SHOT_H, rgba.as_ptr()) };
+                        self.uploaded_shots[slot] = Some(url.clone());
                     }
-                    has_shot = true;
+                    shot_mask |= 1u16 << slot;
                 }
             }
         }
-        (icon_mask, has_shot)
+        (icon_mask, shot_mask)
     }
 }
 

@@ -7,7 +7,7 @@ use crate::config::Instance;
 use crate::config::Settings;
 #[cfg(horizon_wiiu_hosted)]
 use crate::hosted::CafeFactory;
-use crate::launcher::{Action, Launcher, Page, Touch, View};
+use crate::launcher::{Action, Launcher, Page, StickInput, Touch, View};
 #[cfg(horizon_wiiu_hosted)]
 use crate::local_wire;
 #[cfg(not(horizon_wiiu_hosted))]
@@ -24,6 +24,10 @@ struct Sample {
     touch: u32,
     x: u32,
     y: u32,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
 }
 
 extern "C" {
@@ -49,6 +53,7 @@ extern "C" {
     #[cfg(horizon_wiiu_hosted)]
     fn horizon_night_poll_media(
         out_overlay: *mut theme::MediaOverlay,
+        scroll_y: i32,
         upload_cb: unsafe extern "C" fn(u32, u32, u32, u32, *const u8),
     );
     fn shell_present(
@@ -278,18 +283,24 @@ extern "C" fn horizon_pregame_run() -> i32 {
                     keyboard_cancelled = sample.buttons & 64 != 0;
                     break;
                 }
-                let touch = match sample.touch {
-                    0 => Touch::Released,
-                    1 => Touch::Pressed(theme::hit_test(
-                        launcher.view(),
-                        Point {
+                let (touch, touch_pos) = match sample.touch {
+                    0 => (Touch::Released, None),
+                    1 => {
+                        let pt = Point {
                             x: sample.x as f32,
                             y: sample.y as f32,
-                        },
-                    )),
-                    _ => Touch::Invalid,
+                        };
+                        (Touch::Pressed(theme::hit_test(launcher.view(), pt)), Some((pt.x, pt.y)))
+                    }
+                    _ => (Touch::Invalid, None),
                 };
-                launcher.sample(sample.buttons, touch);
+                let sticks = StickInput {
+                    lx: sample.lx,
+                    ly: sample.ly,
+                    rx: sample.rx,
+                    ry: sample.ry,
+                };
+                launcher.sample_with_analog(sample.buttons, touch, touch_pos, sticks);
                 #[cfg(horizon_wiiu_hosted)]
                 if let Some((command, index)) = launcher.take_local_intent() {
                     let menu = crate::hosted::local_menu(command, index, "");
@@ -383,12 +394,16 @@ extern "C" fn horizon_pregame_run() -> i32 {
         let mut media = theme::MediaOverlay::default();
         #[cfg(horizon_wiiu_hosted)]
         if view.page == Page::Local {
-            unsafe { horizon_night_poll_media(&mut media, shell_queue_atlas_patch) };
+            unsafe { horizon_night_poll_media(&mut media, view.scroll_y, shell_queue_atlas_patch) };
         }
         // The fixture uses the launcher renderer for its live page. A real
         // host instead borrows live_driver() and gives it this foreground frame.
-        theme::paint(&mut tv, view, Display::Tv, frame, media);
-        theme::paint(&mut drc, view, Display::GamePad, frame, media);
+        let tv_metrics = theme::paint(&mut tv, view, Display::Tv, frame, media);
+        let drc_metrics = theme::paint(&mut drc, view, Display::GamePad, frame, media);
+        launcher.set_scroll_metrics(
+            tv_metrics.max_scroll.max(drc_metrics.max_scroll),
+            drc_metrics.body_box.map(|r| (r.x, r.y, r.w, r.h)),
+        );
 
         let (Some((tv_ptr, tv_count, tv_color)), Some((drc_ptr, drc_count, drc_color))) =
             (tv.output(), drc.output())

@@ -129,6 +129,7 @@ pub struct View {
     pub error: Option<StartError>,
     pub session: Option<SessionStatus>,
     pub local: Option<LocalMenu>,
+    pub scroll_y: i32,
 }
 
 impl View {
@@ -234,14 +235,24 @@ impl View {
     pub fn footer(self) -> &'static str {
         if self.page == Page::Home && self.local.is_some() {
             if self.settings.swap_buttons {
-                "Y Engine Picker   B Select"
+                "L-Stick/D-pad Move   Y Engine Picker   B Select"
             } else {
-                "Y Engine Picker   A Select"
+                "L-Stick/D-pad Move   Y Engine Picker   A Select"
+            }
+        } else if self.page == Page::Local
+            && self
+                .local
+                .is_some_and(|m| !m.body.as_str().is_empty())
+        {
+            if self.settings.swap_buttons {
+                "B Select   A Back   X Remove   R-Stick/Touch Scroll"
+            } else {
+                "A Select   B Back   X Remove   R-Stick/Touch Scroll"
             }
         } else if self.settings.swap_buttons {
-            "D-pad Move    B Select    A Back"
+            "L-Stick/D-pad Move   B Select   A Back"
         } else {
-            "D-pad Move    A Select    B Back"
+            "L-Stick/D-pad Move   A Select   B Back"
         }
     }
 
@@ -461,6 +472,36 @@ pub enum Touch {
     Invalid,
 }
 
+/// Continuous normalized analog stick axes (`-1.0..=1.0`, `+y` is up, `+x` is right).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StickInput {
+    pub lx: f32,
+    pub ly: f32,
+    pub rx: f32,
+    pub ry: f32,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut g = if x > 1.0 { x * 0.5 } else { 0.5 };
+    for _ in 0..5 {
+        g = 0.5 * (g + x / g);
+    }
+    g
+}
+
 pub struct Launcher<'a, F: SessionFactory> {
     factory: F,
     instance: Option<Instance<'a>>,
@@ -473,6 +514,17 @@ pub struct Launcher<'a, F: SessionFactory> {
     touch_ready: bool,
     touch_held: bool,
     touch_action: Option<Action>,
+    touch_start: Option<(f32, f32)>,
+    touch_last_y: f32,
+    touch_dragging: bool,
+    touch_on_scrollbar: bool,
+    touch_list_accum: f32,
+    scroll_y: f32,
+    scroll_max: f32,
+    body_box: Option<(f32, f32, f32, f32)>,
+    lstick_dir: u32,
+    lstick_repeat: u8,
+    rstick_list_accum: f32,
     local_intent: Option<(u8, u8)>,
     local_return: Option<Action>,
 }
@@ -503,6 +555,7 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
                 error: None,
                 session: None,
                 local: None,
+                scroll_y: 0,
             },
             pending: None,
             foreground: true,
@@ -511,6 +564,17 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             touch_ready: false,
             touch_held: false,
             touch_action: None,
+            touch_start: None,
+            touch_last_y: 0.0,
+            touch_dragging: false,
+            touch_on_scrollbar: false,
+            touch_list_accum: 0.0,
+            scroll_y: 0.0,
+            scroll_max: 0.0,
+            body_box: None,
+            lstick_dir: 0,
+            lstick_repeat: 0,
+            rstick_list_accum: 0.0,
             local_intent: None,
             local_return: None,
         }
@@ -518,6 +582,21 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
 
     pub fn view(&self) -> View {
         self.view
+    }
+
+    pub fn set_scroll_metrics(&mut self, max_scroll: f32, body_box: Option<(f32, f32, f32, f32)>) {
+        self.scroll_max = if max_scroll > 0.0 { max_scroll } else { 0.0 };
+        self.scroll_y = clamp_f32(self.scroll_y, 0.0, self.scroll_max);
+        self.view.scroll_y = self.scroll_y as i32;
+        self.body_box = body_box;
+    }
+
+    fn has_scrollable_body(&self) -> bool {
+        self.view.page == Page::Local
+            && self
+                .view
+                .local
+                .is_some_and(|m| !m.body.as_str().is_empty())
     }
 
     pub fn install_local_menu(&mut self, local: LocalMenu) {
@@ -533,6 +612,10 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
         };
         if local.title.as_str().is_empty() {
             if self.view.page == Page::Local || first {
+                self.scroll_y = 0.0;
+                self.scroll_max = 0.0;
+                self.view.scroll_y = 0;
+                self.body_box = None;
                 let focus = self.local_return.take();
                 self.show(Page::Home, focus);
             }
@@ -540,6 +623,11 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             || previous != Some(local.title)
             || !self.view.focused.is_some_and(|action| self.enabled(action))
         {
+            if previous != Some(local.title) || self.view.page != Page::Local {
+                self.scroll_y = 0.0;
+                self.scroll_max = 0.0;
+                self.view.scroll_y = 0;
+            }
             self.show(Page::Local, None);
         }
     }
@@ -584,9 +672,26 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
         self.touch_ready = false;
         self.touch_held = false;
         self.touch_action = None;
+        self.touch_start = None;
+        self.touch_dragging = false;
+        self.touch_on_scrollbar = false;
+        self.touch_list_accum = 0.0;
+        self.lstick_dir = 0;
+        self.lstick_repeat = 0;
+        self.rstick_list_accum = 0.0;
     }
 
     pub fn sample(&mut self, held: u32, touch: Touch) {
+        self.sample_with_analog(held, touch, None, StickInput::default());
+    }
+
+    pub fn sample_with_analog(
+        &mut self,
+        held: u32,
+        touch: Touch,
+        touch_pos: Option<(f32, f32)>,
+        sticks: StickInput,
+    ) {
         if !self.foreground || self.view.page == Page::Exiting {
             return;
         }
@@ -597,55 +702,184 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             if held == 0 {
                 self.previous_buttons = Some(0);
             }
-            self.handle_touch(touch);
+            self.handle_touch(touch, touch_pos);
             return;
         };
         self.previous_buttons = Some(held);
-        let pressed = held & !previous;
+        let mut pressed = held & !previous;
+
+        // Left Analog Stick full UI navigation (radial deadzone 0.22, crisp initial step + repeat).
+        let lmag = sqrt_f32(sticks.lx * sticks.lx + sticks.ly * sticks.ly);
+        if lmag >= 0.22 {
+            let dir = if sticks.ly.abs() >= sticks.lx.abs() {
+                if sticks.ly > 0.0 {
+                    UP
+                } else {
+                    DOWN
+                }
+            } else if sticks.lx > 0.0 {
+                crate::RIGHT
+            } else {
+                crate::LEFT
+            };
+            if dir != self.lstick_dir {
+                self.lstick_dir = dir;
+                self.lstick_repeat = 18;
+                pressed |= dir;
+            } else if self.lstick_repeat == 0 {
+                self.lstick_repeat = 8;
+                pressed |= dir;
+            } else {
+                self.lstick_repeat -= 1;
+            }
+        } else {
+            self.lstick_dir = 0;
+            self.lstick_repeat = 0;
+        }
+
         if pressed != 0 {
             self.touch_action = None;
             self.controller(pressed);
         }
-        // Continuous Right-Stick vertical scroll when viewing a scrollable local page/modal.
-        if self.view.page == Page::Local
-            && self
-                .view
-                .local
-                .is_some_and(|m| !m.body.as_str().is_empty())
-        {
-            if held & 512 != 0 {
-                self.local_intent = Some((local_wire::SCROLL_UP, 0));
-            } else if held & 1024 != 0 {
-                self.local_intent = Some((local_wire::SCROLL_DOWN, 0));
+
+        // Right Analog Stick proportional velocity scrolling (deadzone 0.12, norm^1.5 curve).
+        const RSTICK_DEADZONE: f32 = 0.12;
+        const RSTICK_MAX_PX_PER_SEC: f32 = 900.0;
+        let ry_abs = sticks.ry.abs();
+        if ry_abs > RSTICK_DEADZONE {
+            let norm = clamp_f32((ry_abs - RSTICK_DEADZONE) / (1.0 - RSTICK_DEADZONE), 0.0, 1.0);
+            let speed_px_per_sec = RSTICK_MAX_PX_PER_SEC * norm * sqrt_f32(norm);
+            let delta = (speed_px_per_sec / 60.0) * if sticks.ry > 0.0 { -1.0 } else { 1.0 };
+            if self.has_scrollable_body() {
+                self.scroll_y = clamp_f32(self.scroll_y + delta, 0.0, self.scroll_max);
+                self.view.scroll_y = self.scroll_y as i32;
+            } else {
+                self.rstick_list_accum += delta;
+                while self.rstick_list_accum >= 52.0 {
+                    self.rstick_list_accum -= 52.0;
+                    self.move_focus(true);
+                }
+                while self.rstick_list_accum <= -52.0 {
+                    self.rstick_list_accum += 52.0;
+                    self.move_focus(false);
+                }
             }
+        } else {
+            self.rstick_list_accum = 0.0;
         }
-        self.handle_touch(touch);
+
+        self.handle_touch(touch, touch_pos);
     }
 
-    fn handle_touch(&mut self, touch: Touch) {
+    fn handle_touch(&mut self, touch: Touch, touch_pos: Option<(f32, f32)>) {
         if !self.view.settings.touch_navigation {
             return;
         }
+        const DRAG_THRESHOLD_PX: f32 = 12.0;
         match touch {
             Touch::Invalid => {
                 self.touch_ready = false;
                 self.touch_held = false;
                 self.touch_action = None;
+                self.touch_start = None;
+                self.touch_dragging = false;
+                self.touch_on_scrollbar = false;
+                self.touch_list_accum = 0.0;
             }
             Touch::Released => {
                 self.touch_ready = true;
                 self.touch_held = false;
+                let was_drag = self.touch_dragging || self.touch_on_scrollbar;
+                self.touch_dragging = false;
+                self.touch_on_scrollbar = false;
+                self.touch_start = None;
+                self.touch_list_accum = 0.0;
                 if let Some(action) = self.touch_action.take() {
-                    self.dispatch(action);
+                    if !was_drag {
+                        self.dispatch(action);
+                    }
                 }
             }
             Touch::Pressed(action) if self.touch_ready => {
                 if self.touch_held {
-                    if action != self.touch_action {
+                    if let Some((tx, ty)) = touch_pos {
+                        if self.touch_on_scrollbar {
+                            if let Some((_, by, _, bh)) = self.body_box {
+                                if bh > 16.0 && self.scroll_max > 0.0 {
+                                    let frac = clamp_f32((ty - (by + 8.0)) / (bh - 16.0), 0.0, 1.0);
+                                    self.scroll_y = frac * self.scroll_max;
+                                    self.view.scroll_y = self.scroll_y as i32;
+                                }
+                            }
+                            self.touch_last_y = ty;
+                            return;
+                        }
+                        if let Some((sx, sy)) = self.touch_start {
+                            let dy_step = ty - self.touch_last_y;
+                            if !self.touch_dragging
+                                && ((tx - sx).abs() >= DRAG_THRESHOLD_PX
+                                    || (ty - sy).abs() >= DRAG_THRESHOLD_PX)
+                            {
+                                self.touch_dragging = true;
+                                self.touch_action = None;
+                            }
+                            if self.touch_dragging {
+                                let in_body = self.has_scrollable_body()
+                                    && self.body_box.is_some_and(|(bx, by, bw, bh)| {
+                                        sx >= bx && sx < bx + bw && sy >= by && sy < by + bh
+                                    });
+                                if in_body {
+                                    // 1:1 natural drag: dragging finger up scrolls content down.
+                                    self.scroll_y =
+                                        clamp_f32(self.scroll_y - dy_step, 0.0, self.scroll_max);
+                                    self.view.scroll_y = self.scroll_y as i32;
+                                } else {
+                                    self.touch_list_accum += dy_step;
+                                    while self.touch_list_accum <= -56.0 {
+                                        self.touch_list_accum += 56.0;
+                                        self.move_focus(true);
+                                    }
+                                    while self.touch_list_accum >= 56.0 {
+                                        self.touch_list_accum -= 56.0;
+                                        self.move_focus(false);
+                                    }
+                                }
+                            }
+                            self.touch_last_y = ty;
+                        }
+                    } else if action != self.touch_action {
                         self.touch_action = None;
                     }
                 } else {
                     self.touch_held = true;
+                    self.touch_dragging = false;
+                    self.touch_on_scrollbar = false;
+                    self.touch_list_accum = 0.0;
+                    self.touch_start = touch_pos;
+                    if let Some((tx, ty)) = touch_pos {
+                        self.touch_last_y = ty;
+                        // Hit-test draggable scrollbar track on right 32px edge of scrollable body.
+                        if self.has_scrollable_body() && self.scroll_max > 1.0 {
+                            if let Some((bx, by, bw, bh)) = self.body_box {
+                                if tx >= bx + bw - 32.0
+                                    && tx <= bx + bw + 8.0
+                                    && ty >= by
+                                    && ty <= by + bh
+                                {
+                                    self.touch_on_scrollbar = true;
+                                    self.touch_action = None;
+                                    let frac = clamp_f32(
+                                        (ty - (by + 8.0)) / (bh - 16.0).max(1.0),
+                                        0.0,
+                                        1.0,
+                                    );
+                                    self.scroll_y = frac * self.scroll_max;
+                                    self.view.scroll_y = self.scroll_y as i32;
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     self.touch_action = action.filter(|id| self.enabled(*id));
                     if self.touch_action.is_some() {
                         self.view.focused = self.touch_action;
@@ -674,12 +908,30 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
             return;
         }
         if self.view.page == Page::Local {
-            if pressed & 2048 != 0 {
-                self.local_intent = Some((local_wire::PAGE_UP, 0));
+            if pressed & crate::BUTTON_X != 0 {
+                let idx = match self.view.focused {
+                    Some(Action::Local(i)) => i,
+                    _ => 0,
+                };
+                self.local_intent = Some((local_wire::REMOVE_MOD, idx));
                 return;
             }
-            if pressed & 4096 != 0 {
-                self.local_intent = Some((local_wire::PAGE_DOWN, 0));
+            if pressed & crate::BUTTON_L != 0 {
+                if self.has_scrollable_body() {
+                    self.scroll_y = clamp_f32(self.scroll_y - 220.0, 0.0, self.scroll_max);
+                    self.view.scroll_y = self.scroll_y as i32;
+                } else {
+                    self.local_intent = Some((local_wire::MODS_PREV_PAGE, 0));
+                }
+                return;
+            }
+            if pressed & crate::BUTTON_R != 0 {
+                if self.has_scrollable_body() {
+                    self.scroll_y = clamp_f32(self.scroll_y + 220.0, 0.0, self.scroll_max);
+                    self.view.scroll_y = self.scroll_y as i32;
+                } else {
+                    self.local_intent = Some((local_wire::MODS_NEXT_PAGE, 0));
+                }
                 return;
             }
             if self.view.local.is_some_and(|m| m.modal != 0) {
@@ -720,6 +972,18 @@ impl<'a, F: SessionFactory> Launcher<'a, F> {
                     self.local_intent = Some((local_wire::CYCLE_ENGINE_NEXT, 0));
                     return;
                 }
+            } else if self.view.focused == Some(Action::Play) {
+                if pressed & crate::LEFT != 0 && self.enabled(Action::Versions) {
+                    self.view.focused = Some(Action::Versions);
+                    return;
+                }
+                if pressed & crate::RIGHT != 0 && self.enabled(Action::Profiles) {
+                    self.view.focused = Some(Action::Profiles);
+                    return;
+                }
+            } else if pressed & crate::LEFT != 0 && self.enabled(Action::Play) {
+                self.view.focused = Some(Action::Play);
+                return;
             }
             if pressed & crate::BUTTON_Y != 0 {
                 self.dispatch(Action::Versions);
